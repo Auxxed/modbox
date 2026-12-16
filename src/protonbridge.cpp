@@ -80,8 +80,10 @@ QStringList ProtonBridge::detectDllOverridesFromFiles(const QStringList &relativ
             found.insert(QStringLiteral("winhttp=n,b"));
         else if (loaderType == "UE4SS")
             found.insert(QStringLiteral("dwmapi=n,b"));
-        else if (loaderType == "Lovely")
+        else if (loaderType == "Lovely") {
             found.insert(QStringLiteral("version=n,b"));
+            found.insert(QStringLiteral("winmm=n,b"));
+        }
     }
 
     QStringList sorted = found.values();

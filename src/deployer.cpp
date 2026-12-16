@@ -561,7 +561,8 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
             *detectedKindOut = QStringLiteral("lovely");
         bool isInjector = false;
         for (const QString &f : stagedFiles) {
-            if (QFileInfo(f).fileName().compare("version.dll", Qt::CaseInsensitive) == 0) {
+            const QString base = QFileInfo(f).fileName().toLower();
+            if (base == "version.dll" || base == "winmm.dll") {
                 isInjector = true;
                 break;
             }
