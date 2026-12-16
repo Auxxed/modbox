@@ -160,7 +160,7 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                 bool ok = m_deployer.installFromPath(targetGame, prof, destPath, hint, nullptr, &err);
                 QFile::remove(destPath);
                 if (ok && inUse(targetGame.id, prof)) {
-                    const DeployResult res = m_deployer.deployProfile(targetGame, prof, true);
+                    const DeployResult res = deploy(targetGame, prof, true);
                     ok = res.ok;
                     err = res.message;
                 }
@@ -549,9 +549,7 @@ void Backend::confirmLaunchOption() {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
-    GameModState state = m_deployer.loadState(g->id);
-    state.launchOptionSet = true;
-    if (QString err; !m_deployer.saveState(state, &err))
+    if (QString err; !m_deployer.updateState(g->id, [](GameModState &state) { return state.launchOptionSet = true; }, &err))
         setStatus(err, true);
     reloadCurrentGameState();
 }
@@ -578,6 +576,18 @@ void Backend::findPrefix(const QString &gameId) {
 
 bool Backend::inUse(const QString &gameId, const QString &profile) const {
     return m_deployer.loadState(gameId).activeProfile == profile;
+}
+
+DeployResult Backend::deploy(const GameEntry &game, const QString &profile, bool autoPatchProton) {
+    const DeployResult res = m_deployer.deployProfile(game, profile, autoPatchProton);
+    m_notice = res.notice;
+    return res;
+}
+
+DeployResult Backend::undeploy(const GameEntry &game, bool unpatchProton) {
+    const DeployResult res = m_deployer.undeploy(game, unpatchProton);
+    m_notice = res.notice;
+    return res;
 }
 
 QString Backend::addedMessage(const GameEntry &game, const QString &profile, const QString &name) const {
@@ -608,7 +618,7 @@ bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QStr
     // Play Original may have been pressed while this was downloading; the mod then waits in its pack.
     if (ok && inUse(game.id, profile)) {
         const GameEntry now = gameById(game.id) ? *gameById(game.id) : game;
-        const DeployResult res = m_deployer.deployProfile(now, profile, m_autoPatchProton);
+        const DeployResult res = deploy(now, profile, m_autoPatchProton);
         ok = res.ok;
         err = res.message;
     }
@@ -841,6 +851,9 @@ void Backend::setNexusApiKey(const QString &typed) {
 
 void Backend::setStatus(const QString &message, bool isError) {
     m_statusMessage = message;
+    // Where a file went that the player may miss goes along with whatever is said next.
+    if (const QString notice = std::exchange(m_notice, {}); !notice.isEmpty() && !message.contains(notice))
+        m_statusMessage += "\n" + notice;
     m_statusError = isError;
     emit statusChanged();
 }
@@ -1094,7 +1107,7 @@ bool Backend::removeCustomGame(const QString &gameId) {
         return false;
     const GameEntry game = *g;
     // Its mods come out first: afterwards nothing in Modbox would know how.
-    if (const DeployResult res = m_deployer.undeploy(game, true); !res.ok) {
+    if (const DeployResult res = undeploy(game, true); !res.ok) {
         setStatus(res.message, true);
         return false;
     }
@@ -1117,16 +1130,21 @@ void Backend::updateGameSettings(const QString &thunderstoreSlug,
     if (!g)
         return;
     const QString title = g->title;
-    GameModState st = m_deployer.loadState(g->id);
     // The fields start out showing what Modbox matched; only a change is an override.
-    if (thunderstoreSlug.trimmed() != g->thunderstoreSlug)
-        st.thunderstoreSlugOverride = thunderstoreSlug.trimmed();
-    if (nexusDomain.trimmed() != g->nexusDomain)
-        st.nexusDomainOverride = nexusDomain.trimmed();
-    if (!loaderType.trimmed().isEmpty() && loaderType.trimmed() != g->loaderType)
-        st.loaderTypeOverride = loaderType.trimmed();
-    st.customLaunchCommand = launchCommand.trimmed();
-    m_deployer.saveState(st);
+    const auto change = [&](GameModState &st) {
+        if (thunderstoreSlug.trimmed() != g->thunderstoreSlug)
+            st.thunderstoreSlugOverride = thunderstoreSlug.trimmed();
+        if (nexusDomain.trimmed() != g->nexusDomain)
+            st.nexusDomainOverride = nexusDomain.trimmed();
+        if (!loaderType.trimmed().isEmpty() && loaderType.trimmed() != g->loaderType)
+            st.loaderTypeOverride = loaderType.trimmed();
+        st.customLaunchCommand = launchCommand.trimmed();
+        return true;
+    };
+    if (QString err; !m_deployer.updateState(g->id, change, &err)) {
+        setStatus(err, true);
+        return;
+    }
     clearStore();
     rescanGames(); // Clearing an override brings back what Modbox matched by itself
     setStatus(tr("Saved game settings for %1").arg(title));
@@ -1142,7 +1160,7 @@ void Backend::selectProfile(const QString &name) {
         return;
     }
     // Automatically apply the selected profile so users never have to remember a separate Deploy click.
-    const DeployResult res = m_deployer.deployProfile(*g, name, m_autoPatchProton);
+    const DeployResult res = deploy(*g, name, m_autoPatchProton);
     reloadCurrentGameState();
     if (!res.ok)
         setStatus(res.message, true);
@@ -1162,7 +1180,7 @@ bool Backend::createProfile(const QString &name, bool cloneCurrent) {
         setStatus(err, true);
         return false;
     }
-    const DeployResult res = m_deployer.deployProfile(GameEntry(*g), m_deployer.loadState(g->id).activeProfile, m_autoPatchProton);
+    const DeployResult res = deploy(GameEntry(*g), m_deployer.loadState(g->id).activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     if (!res.ok)
         setStatus(res.message, true);
@@ -1209,7 +1227,7 @@ void Backend::deleteProfile(const QString &name) {
     DeployResult res;
     res.ok = true;
     if (wasInUse)
-        res = m_deployer.deployProfile(game, m_deployer.loadState(game.id).activeProfile, m_autoPatchProton);
+        res = deploy(game, m_deployer.loadState(game.id).activeProfile, m_autoPatchProton);
     refreshGame(game.id);
     reloadCurrentGameState();
     if (res.ok)
@@ -1232,7 +1250,7 @@ void Backend::toggleMod(const QString &modId) {
                 return;
             }
             const QString name = m.name; // m belongs to the state reloaded below
-            const DeployResult res = m_deployer.deployProfile(*g, p->name, m_autoPatchProton);
+            const DeployResult res = deploy(*g, p->name, m_autoPatchProton);
             reloadCurrentGameState();
             if (!res.ok)
                 setStatus(res.message, true);
@@ -1252,10 +1270,10 @@ void Backend::moveMod(const QString &modId, int delta) {
         setStatus(err, true);
         return;
     }
-    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = deploy(*g, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
-    if (!res.ok)
-        setStatus(res.message, true);
+    if (!res.ok || !res.notice.isEmpty())
+        setStatus(res.message, !res.ok);
 }
 
 void Backend::removeMod(const QString &modId) {
@@ -1276,7 +1294,7 @@ void Backend::removeMod(const QString &modId) {
         setStatus(err, true);
         return;
     }
-    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = deploy(*g, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     emit storeChanged();
     if (!res.ok)
@@ -1322,7 +1340,7 @@ void Backend::deployActiveProfile() {
     if (!g)
         return;
     const GameEntry game = *g;
-    const DeployResult res = m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = deploy(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     setStatus(res.message, !res.ok);
 }
@@ -1332,7 +1350,7 @@ void Backend::undeployCurrentGame() {
     if (!g)
         return;
     const GameEntry game = *g;
-    const DeployResult res = m_deployer.undeploy(game, m_autoPatchProton);
+    const DeployResult res = undeploy(game, m_autoPatchProton);
     reloadCurrentGameState();
     setStatus(res.message, !res.ok);
 }
@@ -1343,7 +1361,7 @@ void Backend::launchCurrentGame() {
         return;
     findPrefix(QString(g->id));
     const GameEntry game = *selectedGame();
-    const DeployResult res = m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = deploy(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     if (!res.ok) {
         setStatus(res.message, true);
@@ -1352,19 +1370,21 @@ void Backend::launchCurrentGame() {
 
     const QString step = setupStep();
     const bool tellHow = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) != 0 && (step == "firstStart" || step == "launchOption");
+    QString text;
     if (!game.customLaunchCommand.isEmpty()) {
         QProcess::startDetached("/bin/sh", {"-c", game.customLaunchCommand}, game.installPath);
-        setStatus(tr("Launching %1...").arg(game.title));
+        text = tr("Launching %1...").arg(game.title);
     } else if (!game.appId.isEmpty() && game.source == "Steam") {
         QProcess::startDetached("steam", {"-applaunch", game.appId});
-        setStatus(tr("Launching %1 via Steam...").arg(game.title));
+        text = tr("Launching %1 via Steam...").arg(game.title);
     } else {
-        setStatus(tr("Mods applied for %1 — start the game from your launcher.").arg(game.title));
+        text = tr("Mods applied for %1 — start the game from your launcher.").arg(game.title);
     }
     if (tellHow && step == "firstStart")
-        setStatus(tr("%1 starts without mods this first time, so Proton can set it up. Quit it, then click Play with Mods again.").arg(game.title));
+        text = tr("%1 starts without mods this first time, so Proton can set it up. Quit it, then click Play with Mods again.").arg(game.title);
     else if (tellHow)
-        setStatus(tr("%1 starts without mods until its launcher has the launch option from My Mods.").arg(game.title), true);
+        text = tr("%1 starts without mods until its launcher has the launch option from My Mods.").arg(game.title);
+    setStatus(text, tellHow && step == "launchOption");
 }
 
 void Backend::launchWithMods() {
@@ -1416,9 +1436,14 @@ void Backend::unlinkThunderstore() {
         return;
     const QString title = g->title;
     const QString community = linkedCommunity();
-    GameModState st = m_deployer.loadState(g->id);
-    st.thunderstoreSlugOverride.clear();
-    m_deployer.saveState(st);
+    const auto unlink = [](GameModState &st) {
+        st.thunderstoreSlugOverride.clear();
+        return true;
+    };
+    if (QString err; !m_deployer.updateState(g->id, unlink, &err)) {
+        setStatus(err, true);
+        return;
+    }
     clearStore();
     rescanGames();
     setStatus(tr("%1 is no longer linked to %2.").arg(title, community));
@@ -1651,10 +1676,12 @@ void Backend::adoptLoaderType(const QList<StorePackage> &packages) {
                                                      : QString();
         if (type.isEmpty() || type == g->loaderType)
             continue;
-        GameModState state = m_deployer.loadState(g->id);
-        state.loaderTypeOverride = type;
-        if (m_deployer.saveState(state))
-            refreshGame(state.gameId);
+        const auto adopt = [&](GameModState &state) {
+            state.loaderTypeOverride = type;
+            return true;
+        };
+        if (m_deployer.updateState(g->id, adopt))
+            refreshGame(m_setup.gameId);
         return;
     }
 }
@@ -1731,14 +1758,13 @@ void Backend::finishSetup() {
     // Play Original may have been pressed meanwhile; then the loader waits in its pack.
     const bool active = inUse(game.id, run.profile);
     if (active) {
-        if (const DeployResult res = m_deployer.deployProfile(game, run.profile, true); !res.ok) {
+        if (const DeployResult res = deploy(game, run.profile, true); !res.ok) {
             failSetup(res.message);
             return;
         }
     }
-    GameModState state = m_deployer.loadState(game.id);
-    state.setupCompleted = true;
-    m_deployer.saveState(state);
+    m_deployer.updateState(game.id, [](GameModState &st) { return st.setupCompleted = true; });
+    const GameModState state = m_deployer.loadState(game.id);
 
     m_setup = {};
     setBusy(false);
@@ -1864,7 +1890,7 @@ void Backend::unpatchProtonPrefix() {
     if (!g || !m_protonReport.prefixExists)
         return;
     QString err;
-    if (!ProtonBridge::unpatchUserReg(m_protonReport.userRegPath, g->id, &err)) {
+    if (!ProtonBridge::unpatchUserReg(m_protonReport.userRegPath, g->id, &err, m_protonReport.effectiveOverrides)) {
         setStatus(err, true);
         return;
     }
@@ -1881,14 +1907,18 @@ void Backend::addManualDllOverride(const QString &dllOverride) {
         setStatus(tr("\"%1\" isn't a DLL override. Write it like dinput8=n,b.").arg(dllOverride.trimmed()), true);
         return;
     }
-    GameModState st = m_deployer.loadState(g->id);
-    if (ProfileEntry *p = st.findProfile(st.activeProfile)) {
-        if (!p->dllOverrides.contains(normalized))
+    const auto add = [&](GameModState &st) {
+        ProfileEntry *p = st.findProfile(st.activeProfile);
+        if (p && !p->dllOverrides.contains(normalized))
             p->dllOverrides << normalized;
-        m_deployer.saveState(st);
-        reloadCurrentGameState();
-        setStatus(tr("Added DLL override %1").arg(normalized));
+        return p != nullptr;
+    };
+    if (QString err; !m_deployer.updateState(g->id, add, &err)) {
+        setStatus(err, true);
+        return;
     }
+    reloadCurrentGameState();
+    setStatus(tr("Added DLL override %1").arg(normalized));
 }
 
 void Backend::removeManualDllOverride(const QString &dllOverride) {
@@ -1896,17 +1926,21 @@ void Backend::removeManualDllOverride(const QString &dllOverride) {
     if (!g)
         return;
     const GameEntry game = *g;
-    GameModState st = m_deployer.loadState(game.id);
-    ProfileEntry *p = st.findProfile(st.activeProfile);
-    if (!p || p->dllOverrides.removeAll(dllOverride) == 0)
-        return;
-    const QString profile = p->name;
-    if (QString err; !m_deployer.saveState(st, &err)) {
-        setStatus(err, true);
+    QString profile;
+    const auto take = [&](GameModState &st) {
+        ProfileEntry *p = st.findProfile(st.activeProfile);
+        if (!p || p->dllOverrides.removeAll(dllOverride) == 0)
+            return false;
+        profile = p->name;
+        return true;
+    };
+    if (QString err; !m_deployer.updateState(game.id, take, &err)) {
+        if (!err.isEmpty())
+            setStatus(err, true);
         return;
     }
     // Applying the pack also takes the entry out of the prefix.
-    const DeployResult res = m_deployer.deployProfile(game, profile, m_autoPatchProton);
+    const DeployResult res = deploy(game, profile, m_autoPatchProton);
     reloadCurrentGameState();
     setStatus(res.ok ? tr("Removed DLL override %1").arg(dllOverride) : res.message, !res.ok);
 }
@@ -2077,7 +2111,7 @@ void Backend::finishPackImport() {
     const bool active = m_deployer.loadState(game.id).activeProfile == done.profileName;
     DeployResult res;
     if (active)
-        res = m_deployer.deployProfile(game, done.profileName, m_autoPatchProton);
+        res = deploy(game, done.profileName, m_autoPatchProton);
     refreshGame(game.id);
     reloadCurrentGameState();
     emit storeChanged();
