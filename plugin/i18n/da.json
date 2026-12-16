@@ -1,0 +1,16 @@
+{
+  "title": "Modbox-profiler",
+  "open_app": "Åbn",
+  "tooltip_idle": "Modbox — klik for at skifte mod-profiler",
+  "tooltip_active": {
+    "one": "Modbox — %1 moddet spil aktivt (%2 mods)",
+    "other": "Modbox — %1 moddede spil aktive (%2 mods)"
+  },
+  "empty": "Ingen spil fundet endnu. Åbn Modbox for at tilføje et spil.",
+  "switching": "Udruller %1...",
+  "launching": "Starter spil...",
+  "done": "Profil opdateret.",
+  "action_failed": "Handling mislykkedes — åbn Modbox for detaljer.",
+  "cli_missing": "Installer modbox til ~/.local/bin for at styre profiler fra bjælken.",
+  "parse_error": "Kunne ikke læse modbox-status."
+}

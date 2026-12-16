@@ -1,0 +1,16 @@
+{
+  "title": "Modbox Profiles",
+  "open_app": "Open",
+  "tooltip_idle": "Modbox — click to switch mod profiles",
+  "tooltip_active": {
+    "one": "Modbox — %1 modded game active (%2 mods)",
+    "other": "Modbox — %1 modded games active (%2 mods)"
+  },
+  "empty": "No games detected yet. Open Modbox to add a game or recompilation.",
+  "switching": "Deploying %1...",
+  "launching": "Launching game...",
+  "done": "Profile updated.",
+  "action_failed": "Action failed — open Modbox for details.",
+  "cli_missing": "Install modbox to ~/.local/bin to drive profiles from the bar.",
+  "parse_error": "Could not read modbox status."
+}

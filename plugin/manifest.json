@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "auxxed.modbox",
+  "name": "Modbox",
+  "version": "0.1.0",
+  "author": "Auxxed",
+  "license": "MIT",
+  "description": "Quick game mod profile switcher in the Omarchy bar: switch between Vanilla and modded profiles, deploy with Proton wiring, or open Modbox.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Modbox",
+    "description": "Switch game mod profiles and deploy from the bar",
+    "category": "Tools",
+    "aliases": [
+      "mods",
+      "modbox",
+      "games",
+      "proton",
+      "thunderstore"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

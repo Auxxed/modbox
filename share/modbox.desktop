@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Modbox
+Comment=Omarchy-native mod manager for Steam, Proton, Omakade, Thunderstore, Nexus, and recompilations
+Comment[da]=Omarchy-native mod-administrator til Steam, Proton, Omakade, Thunderstore, Nexus og rekompileringer
+Exec=modbox
+Icon=modbox
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=true

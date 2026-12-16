@@ -1,0 +1,998 @@
+#include "backend.h"
+
+#include <QClipboard>
+#include <QDir>
+#include <QEventLoopLocker>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QProcess>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <algorithm>
+#include <memory>
+
+#include "configeditor.h"
+#include "protonbridge.h"
+
+Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool autoDiscover, QObject *parent)
+    : QObject(parent),
+      m_paths(paths),
+      m_deployer(dataRoot),
+      m_store(m_deployer.dataRoot() + "/cache", this),
+      m_packSync(this) {
+    m_settingsPath = m_deployer.dataRoot() + "/settings.json";
+    loadSettings();
+
+    connect(&m_store, &StoreClient::catalogReady, this,
+            [this](const QString &source, const QString &, const QList<StorePackage> &packages) {
+                m_storeLoading = false;
+                m_rawCatalog = packages;
+                m_storeStatus = tr("%1 packages loaded from %2").arg(packages.size()).arg(source);
+                emit storeChanged();
+            });
+
+    connect(&m_store, &StoreClient::catalogError, this, [this](const QString &, const QString &message) {
+        m_storeLoading = false;
+        m_rawCatalog.clear();
+        m_storeStatus = message;
+        emit storeChanged();
+    });
+
+    connect(&m_store, &StoreClient::downloadFinished, this, [this](const QString &destPath, const QVariantMap &ctx) {
+        const QString kind = ctx.value("kind").toString();
+        if (kind == "store_pkg") {
+            const GameEntry *g = selectedGame();
+            GameEntry targetGame = g ? *g : GameEntry();
+            const QString prof = ctx.value("profile").toString();
+            ModEntry hint;
+            hint.id = ctx.value("fullName").toString();
+            hint.name = ctx.value("name").toString();
+            hint.author = ctx.value("owner").toString();
+            hint.version = ctx.value("version").toString();
+            hint.description = ctx.value("description").toString();
+            hint.source = ctx.value("source", QStringLiteral("thunderstore")).toString();
+            hint.sourceRef = hint.id + "-" + hint.version;
+            hint.dependencies = ctx.value("dependencies").toStringList();
+
+            QString err;
+            if (m_deployer.installFromPath(targetGame, prof, destPath, hint, nullptr, &err)) {
+                setStatus(tr("Installed %1").arg(hint.name));
+                reloadCurrentGameState();
+                emit storeChanged();
+            } else {
+                setStatus(err, true);
+            }
+            processDownloadQueue();
+        } else if (kind == "url_mod") {
+            const GameEntry *g = selectedGame();
+            if (!g) {
+                setBusy(false);
+                return;
+            }
+            QString err;
+            ModEntry installed;
+            ModEntry hint;
+            hint.source = QStringLiteral("url");
+            hint.sourceRef = ctx.value("url").toString();
+            if (m_deployer.installFromPath(*g, m_currentState.activeProfile, destPath, hint, &installed, &err)) {
+                setStatus(tr("Installed %1 from URL").arg(installed.name));
+                reloadCurrentGameState();
+            } else {
+                setStatus(err, true);
+            }
+            setBusy(false);
+        } else if (kind == "bundle_pull") {
+            const GameEntry *g = selectedGame();
+            if (!g) {
+                setBusy(false);
+                return;
+            }
+            QString summary, err;
+            if (PackSync::importUniversalBundle(*g, ctx.value("profile").toString(), destPath, m_deployer, &summary, &err)) {
+                setStatus(summary);
+                reloadCurrentGameState();
+            } else {
+                setStatus(err, true);
+            }
+            setBusy(false);
+        }
+    });
+
+    connect(&m_store, &StoreClient::downloadError, this, [this](const QString &, const QString &message, const QVariantMap &ctx) {
+        setStatus(tr("Download failed: %1").arg(message), true);
+        if (ctx.value("kind").toString() == "store_pkg")
+            processDownloadQueue();
+        else
+            setBusy(false);
+    });
+
+    connect(&m_packSync, &PackSync::lanShareChanged, this, &Backend::syncChanged);
+    connect(&m_packSync, &PackSync::lanPeerDownloaded, this, [this](const QString &peer) {
+        setStatus(tr("LAN pack downloaded by %1").arg(peer));
+    });
+
+    if (autoDiscover)
+        rescanGames();
+}
+
+void Backend::loadSettings() {
+    QFile f(m_settingsPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+    m_autoPatchProton = obj.value("autoPatchProton").toBool(true);
+    m_nexusApiKey = obj.value("nexusApiKey").toString();
+}
+
+void Backend::saveSettings() const {
+    QDir().mkpath(QFileInfo(m_settingsPath).absolutePath());
+    QSaveFile out(m_settingsPath);
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly))
+        return;
+    const QJsonObject obj = {
+        {"autoPatchProton", m_autoPatchProton},
+        {"nexusApiKey", m_nexusApiKey},
+    };
+    out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    out.commit();
+}
+
+QList<GameEntry> Backend::filteredGames() const {
+    const QString needle = m_gameFilter.trimmed().toLower();
+    if (needle.isEmpty())
+        return m_allGames;
+    QList<GameEntry> out;
+    for (const GameEntry &g : m_allGames) {
+        if (g.title.toLower().contains(needle) || g.source.toLower().contains(needle)
+            || g.loaderType.toLower().contains(needle)) {
+            out.append(g);
+        }
+    }
+    return out;
+}
+
+const GameEntry *Backend::selectedGame() const {
+    const QList<GameEntry> list = filteredGames();
+    if (m_selectedGameIndex < 0 || m_selectedGameIndex >= list.size())
+        return nullptr;
+    const QString id = list[m_selectedGameIndex].id;
+    for (const GameEntry &g : m_allGames) {
+        if (g.id == id)
+            return &g;
+    }
+    return nullptr;
+}
+
+QVariantList Backend::games() const {
+    QVariantList out;
+    for (const GameEntry &g : filteredGames())
+        out.append(g.toVariantMap());
+    return out;
+}
+
+QVariantMap Backend::currentGame() const {
+    if (const GameEntry *g = selectedGame())
+        return g->toVariantMap();
+    return {};
+}
+
+QVariantList Backend::profiles() const {
+    QVariantList out;
+    for (const ProfileEntry &p : m_currentState.profiles) {
+        int enabled = 0;
+        for (const ModEntry &m : p.mods) {
+            if (m.enabled)
+                ++enabled;
+        }
+        out.append(QVariantMap{
+            {"name", p.name},
+            {"isVanilla", p.isVanilla},
+            {"modCount", p.mods.size()},
+            {"enabledCount", enabled},
+            {"isActive", p.name == m_currentState.activeProfile},
+            {"isDeployed", p.name == m_currentState.deployedProfile},
+        });
+    }
+    return out;
+}
+
+QString Backend::activeProfile() const {
+    return m_currentState.activeProfile;
+}
+
+QString Backend::deployedProfile() const {
+    return m_currentState.deployedProfile;
+}
+
+QVariantList Backend::mods() const {
+    QVariantList out;
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!p)
+        return out;
+    QList<ModEntry> sorted = p->mods;
+    std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
+        return a.priority < b.priority;
+    });
+    for (const ModEntry &m : sorted)
+        out.append(m.toVariantMap());
+    return out;
+}
+
+QVariantMap Backend::protonReport() const {
+    return m_protonReport.toVariantMap();
+}
+
+QVariantList Backend::storePackages() const {
+    QSet<QString> installedIds;
+    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : p->mods)
+            installedIds.insert(m.id.toLower());
+    }
+
+    const QList<StorePackage> filtered = StoreClient::filterAndSort(m_rawCatalog, m_storeQuery, m_storeSort);
+    QVariantList out;
+    const int limit = std::min<int>(filtered.size(), 80);
+    for (int i = 0; i < limit; ++i) {
+        StorePackage pkg = filtered[i];
+        pkg.installed = installedIds.contains(pkg.fullName.toLower());
+        out.append(pkg.toVariantMap());
+    }
+    return out;
+}
+
+QVariantList Backend::configFields() const {
+    QVariantList out;
+    for (const ConfigField &f : m_configFields)
+        out.append(f.toVariantMap());
+    return out;
+}
+
+void Backend::setSelectedGameIndex(int index) {
+    const QList<GameEntry> list = filteredGames();
+    if (list.isEmpty()) {
+        if (m_selectedGameIndex != -1) {
+            m_selectedGameIndex = -1;
+            emit selectionChanged();
+        }
+        return;
+    }
+    const int clamped = std::clamp(index, 0, static_cast<int>(list.size()) - 1);
+    if (m_selectedGameIndex == clamped)
+        return;
+    m_selectedGameIndex = clamped;
+    m_rawCatalog.clear();
+    m_storeStatus.clear();
+    reloadCurrentGameState();
+    emit selectionChanged();
+    emit storeChanged();
+}
+
+void Backend::setGameFilter(const QString &filter) {
+    if (m_gameFilter == filter)
+        return;
+    m_gameFilter = filter;
+    const QList<GameEntry> list = filteredGames();
+    m_selectedGameIndex = list.isEmpty() ? -1 : 0;
+    reloadCurrentGameState();
+    emit gamesChanged();
+    emit selectionChanged();
+}
+
+void Backend::setStoreSource(const QString &source) {
+    if (m_storeSource == source)
+        return;
+    m_storeSource = source;
+    m_rawCatalog.clear();
+    m_storeStatus.clear();
+    emit storeChanged();
+}
+
+void Backend::setStoreQuery(const QString &query) {
+    if (m_storeQuery == query)
+        return;
+    m_storeQuery = query;
+    emit storeChanged();
+}
+
+void Backend::setStoreSort(const QString &sort) {
+    if (m_storeSort == sort)
+        return;
+    m_storeSort = sort;
+    emit storeChanged();
+}
+
+void Backend::setSelectedConfigIndex(int index) {
+    if (m_configFiles.isEmpty()) {
+        m_selectedConfigIndex = 0;
+        m_configFields.clear();
+        emit configChanged();
+        return;
+    }
+    m_selectedConfigIndex = std::clamp(index, 0, static_cast<int>(m_configFiles.size()) - 1);
+    m_configFields = ConfigEditor::parseConfigFile(m_configFiles[m_selectedConfigIndex]);
+    emit configChanged();
+}
+
+void Backend::setAutoPatchProton(bool enabled) {
+    if (m_autoPatchProton == enabled)
+        return;
+    m_autoPatchProton = enabled;
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::setNexusApiKey(const QString &key) {
+    if (m_nexusApiKey == key)
+        return;
+    m_nexusApiKey = key;
+    saveSettings();
+    emit settingsChanged();
+}
+
+void Backend::setStatus(const QString &message, bool isError) {
+    m_statusMessage = message;
+    m_statusError = isError;
+    emit statusChanged();
+}
+
+void Backend::setBusy(bool busy) {
+    if (m_busy == busy)
+        return;
+    m_busy = busy;
+    emit statusChanged();
+}
+
+void Backend::clearStatus() {
+    m_statusMessage.clear();
+    m_statusError = false;
+    emit statusChanged();
+}
+
+void Backend::rescanGames() {
+    const QString prevId = selectedGame() ? selectedGame()->id : QString();
+    m_allGames = GameDiscovery::discoverAll(m_paths);
+
+    for (GameEntry &g : m_allGames) {
+        const GameModState st = m_deployer.loadState(g.id);
+        g.activeProfile = st.activeProfile;
+        g.deployedProfile = st.deployedProfile;
+        if (!st.thunderstoreSlugOverride.isEmpty())
+            g.thunderstoreSlug = st.thunderstoreSlugOverride;
+        if (!st.nexusDomainOverride.isEmpty())
+            g.nexusDomain = st.nexusDomainOverride;
+        if (!st.loaderTypeOverride.isEmpty())
+            g.loaderType = st.loaderTypeOverride;
+        if (!st.customLaunchCommand.isEmpty())
+            g.customLaunchCommand = st.customLaunchCommand;
+        if (const ProfileEntry *p = st.findProfile(st.activeProfile)) {
+            g.totalModCount = p->mods.size();
+            int enabled = 0, conflicts = 0;
+            for (const ModEntry &m : p->mods) {
+                if (m.enabled)
+                    ++enabled;
+                if (!m.conflicts.isEmpty())
+                    ++conflicts;
+            }
+            g.enabledModCount = enabled;
+            g.conflictCount = conflicts;
+        }
+    }
+
+    const QList<GameEntry> list = filteredGames();
+    m_selectedGameIndex = list.isEmpty() ? -1 : 0;
+    if (!prevId.isEmpty()) {
+        for (int i = 0; i < list.size(); ++i) {
+            if (list[i].id == prevId) {
+                m_selectedGameIndex = i;
+                break;
+            }
+        }
+    }
+
+    reloadCurrentGameState();
+    emit gamesChanged();
+    emit selectionChanged();
+}
+
+void Backend::reloadCurrentGameState() {
+    const GameEntry *g = selectedGame();
+    if (!g) {
+        m_currentState = GameModState();
+        m_protonReport = ProtonReport();
+        m_configFiles.clear();
+        m_configFields.clear();
+        emit profileStateChanged();
+        emit configChanged();
+        return;
+    }
+
+    m_currentState = m_deployer.loadState(g->id);
+    const ProfileEntry *active = m_currentState.findProfile(m_currentState.activeProfile);
+
+    // Keep cached counts on m_allGames up to date for the sidebar.
+    for (GameEntry &entry : m_allGames) {
+        if (entry.id == g->id) {
+            entry.activeProfile = m_currentState.activeProfile;
+            entry.deployedProfile = m_currentState.deployedProfile;
+            if (!m_currentState.thunderstoreSlugOverride.isEmpty())
+                entry.thunderstoreSlug = m_currentState.thunderstoreSlugOverride;
+            if (!m_currentState.nexusDomainOverride.isEmpty())
+                entry.nexusDomain = m_currentState.nexusDomainOverride;
+            if (!m_currentState.loaderTypeOverride.isEmpty())
+                entry.loaderType = m_currentState.loaderTypeOverride;
+            if (!m_currentState.customLaunchCommand.isEmpty())
+                entry.customLaunchCommand = m_currentState.customLaunchCommand;
+            if (active) {
+                entry.totalModCount = active->mods.size();
+                int enabled = 0, conflicts = 0;
+                for (const ModEntry &m : active->mods) {
+                    if (m.enabled)
+                        ++enabled;
+                    if (!m.conflicts.isEmpty())
+                        ++conflicts;
+                }
+                entry.enabledModCount = enabled;
+                entry.conflictCount = conflicts;
+            }
+            break;
+        }
+    }
+
+    m_protonReport = ProtonBridge::inspect(*selectedGame(),
+                                           active ? *active : ProfileEntry{},
+                                           m_deployer.dataRoot());
+    reloadConfigs();
+    emit gamesChanged();
+    emit selectionChanged();
+    emit profileStateChanged();
+}
+
+void Backend::reloadConfigs() {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *active = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !active) {
+        m_configFiles.clear();
+        m_configFields.clear();
+        emit configChanged();
+        return;
+    }
+    m_configFiles = ConfigEditor::discoverConfigFiles(*g, *active);
+    if (m_configFiles.isEmpty()) {
+        m_selectedConfigIndex = 0;
+        m_configFields.clear();
+    } else {
+        m_selectedConfigIndex = std::clamp(m_selectedConfigIndex, 0, static_cast<int>(m_configFiles.size()) - 1);
+        m_configFields = ConfigEditor::parseConfigFile(m_configFiles[m_selectedConfigIndex]);
+    }
+    emit configChanged();
+}
+
+bool Backend::addCustomGame(const QString &title,
+                            const QString &installPath,
+                            const QString &loaderType,
+                            const QString &thunderstoreSlug,
+                            const QString &nexusDomain,
+                            const QString &launchCommand) {
+    const QString cleanTitle = title.trimmed();
+    const QString cleanPath = QDir::cleanPath(installPath.trimmed());
+    if (cleanTitle.isEmpty() || cleanPath.isEmpty()) {
+        setStatus(tr("Title and folder path are required."), true);
+        return false;
+    }
+    if (!QDir(cleanPath).exists()) {
+        setStatus(tr("Folder does not exist: %1").arg(cleanPath), true);
+        return false;
+    }
+
+    QList<GameEntry> custom = GameDiscovery::loadCustomGames(m_paths.customGamesJson);
+    GameEntry g;
+    g.id = GameDiscovery::makeGameId("custom", cleanTitle);
+    g.title = cleanTitle;
+    g.source = loaderType == "Recomp" ? QStringLiteral("Recomp") : QStringLiteral("Custom");
+    g.installPath = cleanPath;
+    g.loaderType = loaderType.isEmpty() ? GameDiscovery::detectLoaderType(cleanPath, cleanTitle) : loaderType;
+    g.thunderstoreSlug = thunderstoreSlug.trimmed();
+    g.nexusDomain = nexusDomain.trimmed();
+    g.customLaunchCommand = launchCommand.trimmed();
+    g.isCustom = true;
+    GameDiscovery::enrichMetadata(&g);
+
+    bool replaced = false;
+    for (GameEntry &existing : custom) {
+        if (existing.id == g.id) {
+            existing = g;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+        custom.append(g);
+
+    if (!GameDiscovery::saveCustomGames(m_paths.customGamesJson, custom)) {
+        setStatus(tr("Failed to save custom game."), true);
+        return false;
+    }
+
+    rescanGames();
+    const QList<GameEntry> list = filteredGames();
+    for (int i = 0; i < list.size(); ++i) {
+        if (list[i].id == g.id) {
+            setSelectedGameIndex(i);
+            break;
+        }
+    }
+    setStatus(tr("Added %1").arg(cleanTitle));
+    return true;
+}
+
+void Backend::updateGameSettings(const QString &thunderstoreSlug,
+                                 const QString &nexusDomain,
+                                 const QString &loaderType,
+                                 const QString &launchCommand) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    GameModState st = m_deployer.loadState(g->id);
+    st.thunderstoreSlugOverride = thunderstoreSlug.trimmed();
+    st.nexusDomainOverride = nexusDomain.trimmed();
+    if (!loaderType.trimmed().isEmpty())
+        st.loaderTypeOverride = loaderType.trimmed();
+    st.customLaunchCommand = launchCommand.trimmed();
+    m_deployer.saveState(st);
+    reloadCurrentGameState();
+    setStatus(tr("Saved game settings for %1").arg(g->title));
+}
+
+void Backend::selectProfile(const QString &name) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString err;
+    if (!m_deployer.setActiveProfile(g->id, name, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    setStatus(tr("Selected profile %1").arg(name));
+}
+
+bool Backend::createProfile(const QString &name, bool cloneCurrent) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return false;
+    QString err;
+    const QString cloneFrom = cloneCurrent ? m_currentState.activeProfile : QString();
+    if (!m_deployer.createProfile(g->id, name, cloneFrom, &err)) {
+        setStatus(err, true);
+        return false;
+    }
+    reloadCurrentGameState();
+    setStatus(tr("Created profile %1").arg(name));
+    return true;
+}
+
+void Backend::deleteProfile(const QString &name) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString err;
+    if (!m_deployer.deleteProfile(g->id, name, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    setStatus(tr("Deleted profile %1").arg(name));
+}
+
+void Backend::toggleMod(const QString &modId) {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !p)
+        return;
+    for (const ModEntry &m : p->mods) {
+        if (m.id == modId) {
+            QString err;
+            if (!m_deployer.setModEnabled(g->id, p->name, modId, !m.enabled, &err)) {
+                setStatus(err, true);
+                return;
+            }
+            reloadCurrentGameState();
+            return;
+        }
+    }
+}
+
+void Backend::moveMod(const QString &modId, int delta) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString err;
+    if (!m_deployer.moveModPriority(g->id, m_currentState.activeProfile, modId, delta, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+}
+
+void Backend::removeMod(const QString &modId) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString err;
+    if (!m_deployer.removeMod(g->id, m_currentState.activeProfile, modId, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    emit storeChanged();
+    setStatus(tr("Removed mod %1").arg(modId));
+}
+
+void Backend::installLocalMod(const QString &localPathOrUrl) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString input = localPathOrUrl.trimmed();
+    if (input.isEmpty())
+        return;
+    if (input.startsWith("file://"))
+        input = QUrl(input).toLocalFile();
+
+    if (input.startsWith("http://") || input.startsWith("https://")) {
+        setBusy(true);
+        setStatus(tr("Downloading mod archive..."));
+        const QString fileName = QFileInfo(QUrl(input).path()).fileName();
+        const QString dest = m_deployer.dataRoot() + "/downloads/" + (fileName.isEmpty() ? QStringLiteral("download.zip") : fileName);
+        m_store.downloadToFile(input, dest, {{"kind", "url_mod"}, {"url", input}});
+        return;
+    }
+
+    ModEntry installed;
+    QString err;
+    if (!m_deployer.installFromPath(*g, m_currentState.activeProfile, input, ModEntry{}, &installed, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    setStatus(tr("Installed %1 (%2 files)").arg(installed.name).arg(installed.files.size()));
+}
+
+void Backend::deployActiveProfile() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    reloadCurrentGameState();
+    setStatus(res.message, !res.ok);
+}
+
+void Backend::undeployCurrentGame() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const DeployResult res = m_deployer.undeploy(*g, m_autoPatchProton);
+    reloadCurrentGameState();
+    setStatus(res.message, !res.ok);
+}
+
+void Backend::launchCurrentGame() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    reloadCurrentGameState();
+    if (!res.ok) {
+        setStatus(res.message, true);
+        return;
+    }
+
+    if (!g->customLaunchCommand.isEmpty()) {
+        QProcess::startDetached("/bin/sh", {"-c", g->customLaunchCommand}, g->installPath);
+        setStatus(tr("Launched %1 (%2)").arg(g->title, m_currentState.activeProfile));
+    } else if (!g->appId.isEmpty() && g->source == "Steam") {
+        QProcess::startDetached("steam", {"-applaunch", g->appId});
+        setStatus(tr("Launched %1 via Steam (%2)").arg(g->title, m_currentState.activeProfile));
+    } else {
+        setStatus(tr("Deployed %1 — set a custom launch command in Config & Proton to launch directly.").arg(g->title));
+    }
+}
+
+void Backend::refreshStore(bool forceRefresh) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    m_storeLoading = true;
+    m_storeStatus = tr("Loading catalog...");
+    emit storeChanged();
+    if (m_storeSource == "nexus")
+        m_store.fetchNexusTrending(g->nexusDomain, m_nexusApiKey);
+    else
+        m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, forceRefresh);
+}
+
+void Backend::installStorePackage(const QString &fullName) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
+        setStatus(tr("Switch off Vanilla before installing mods."), true);
+        return;
+    }
+
+    const QList<StorePackage> chain = StoreClient::resolveDependencies(m_rawCatalog, fullName);
+    if (chain.isEmpty()) {
+        setStatus(tr("Package not found in loaded catalog: %1").arg(fullName), true);
+        return;
+    }
+
+    QSet<QString> alreadyInstalled;
+    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : p->mods)
+            alreadyInstalled.insert(m.id.toLower());
+    }
+
+    int queued = 0;
+    for (const StorePackage &pkg : chain) {
+        if (pkg.fullName.compare(fullName, Qt::CaseInsensitive) != 0
+            && alreadyInstalled.contains(pkg.fullName.toLower())) {
+            continue;
+        }
+        m_downloadQueue.append({*g, m_currentState.activeProfile, pkg});
+        ++queued;
+    }
+    if (queued > 0) {
+        setBusy(true);
+        setStatus(tr("Queued %1 package(s) including dependencies...").arg(queued));
+        processDownloadQueue();
+    }
+}
+
+void Backend::processDownloadQueue() {
+    if (m_downloadQueue.isEmpty()) {
+        setBusy(false);
+        return;
+    }
+    const QueuedDownload job = m_downloadQueue.takeFirst();
+    const QString dest = m_deployer.dataRoot() + "/downloads/" + Deployer::sanitizeModId(job.pkg.fullName + "-" + job.pkg.latestVersion) + ".zip";
+    const QVariantMap ctx = {
+        {"kind", "store_pkg"},
+        {"profile", job.profileName},
+        {"fullName", job.pkg.fullName},
+        {"name", job.pkg.name},
+        {"owner", job.pkg.owner},
+        {"version", job.pkg.latestVersion},
+        {"description", job.pkg.description},
+        {"source", job.pkg.source},
+        {"dependencies", job.pkg.dependencies},
+    };
+    setStatus(tr("Downloading %1 %2...").arg(job.pkg.name, job.pkg.latestVersion));
+    m_store.downloadToFile(job.pkg.downloadUrl, dest, ctx);
+}
+
+void Backend::patchProtonPrefix() {
+    if (!m_protonReport.prefixExists) {
+        setStatus(tr("Proton prefix user.reg not found — launch the game once first."), true);
+        return;
+    }
+    QString err;
+    if (!ProtonBridge::patchUserReg(m_protonReport.userRegPath, m_protonReport.effectiveOverrides, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    setStatus(tr("Wired Proton prefix DLL overrides automatically."));
+}
+
+void Backend::unpatchProtonPrefix() {
+    if (!m_protonReport.prefixExists)
+        return;
+    QString err;
+    if (!ProtonBridge::unpatchUserReg(m_protonReport.userRegPath, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    setStatus(tr("Reverted Modbox Proton prefix overrides."));
+}
+
+void Backend::addManualDllOverride(const QString &dllOverride) {
+    const GameEntry *g = selectedGame();
+    if (!g || dllOverride.trimmed().isEmpty())
+        return;
+    GameModState st = m_deployer.loadState(g->id);
+    if (ProfileEntry *p = st.findProfile(st.activeProfile)) {
+        if (!p->dllOverrides.contains(dllOverride.trimmed()))
+            p->dllOverrides << dllOverride.trimmed();
+        m_deployer.saveState(st);
+        reloadCurrentGameState();
+        setStatus(tr("Added DLL override %1").arg(dllOverride.trimmed()));
+    }
+}
+
+void Backend::updateConfigValue(const QString &section, const QString &key, const QString &value) {
+    if (m_selectedConfigIndex < 0 || m_selectedConfigIndex >= m_configFiles.size())
+        return;
+    QString err;
+    if (!ConfigEditor::updateConfigValue(m_configFiles[m_selectedConfigIndex], section, key, value, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    m_configFields = ConfigEditor::parseConfigFile(m_configFiles[m_selectedConfigIndex]);
+    emit configChanged();
+    setStatus(tr("Saved %1 = %2").arg(key, value));
+}
+
+void Backend::copyText(const QString &text, const QString &label) {
+    if (QClipboard *cb = QGuiApplication::clipboard())
+        cb->setText(text);
+    setStatus(label.isEmpty() ? tr("Copied to clipboard.") : tr("Copied %1 to clipboard.").arg(label));
+}
+
+void Backend::exportUniversalPack() {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !p)
+        return;
+
+    const QString outDir = m_deployer.dataRoot() + "/packs";
+    const QString fileName = Deployer::sanitizeModId(g->id + "-" + p->name) + ".modbox.zip";
+    const QString dest = outDir + "/" + fileName;
+    QString err;
+    if (!PackSync::exportUniversalBundleZip(*g, *p, m_deployer, dest, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    m_lastBundlePath = dest;
+    emit syncChanged();
+    setStatus(tr("Exported universal pack to %1").arg(dest));
+}
+
+void Backend::importUniversalPack(const QString &bundlePathOrUrl, const QString &targetProfileName) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString input = bundlePathOrUrl.trimmed();
+    if (input.isEmpty())
+        return;
+    if (input.startsWith("file://"))
+        input = QUrl(input).toLocalFile();
+
+    if (input.startsWith("http://") || input.startsWith("https://")) {
+        setBusy(true);
+        setStatus(tr("Pulling universal pack from LAN/URL..."));
+        const QString dest = m_deployer.dataRoot() + "/downloads/pulled-pack.modbox.zip";
+        m_store.downloadToFile(input, dest, {{"kind", "bundle_pull"}, {"profile", targetProfileName}});
+        return;
+    }
+
+    QString summary, err;
+    if (!PackSync::importUniversalBundle(*g, targetProfileName, input, m_deployer, &summary, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    setStatus(summary);
+}
+
+void Backend::exportR2ModmanCode() {
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!p)
+        return;
+    QString err;
+    const QByteArray payload = PackSync::encodeR2ModmanPayload(*p, &err);
+    if (payload.isEmpty()) {
+        setStatus(err, true);
+        return;
+    }
+
+    setBusy(true);
+    setStatus(tr("Uploading profile code to Thunderstore..."));
+    QNetworkRequest req(QUrl("https://thunderstore.io/api/experimental/legacyprofile/create/"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setTransferTimeout(15000);
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.post(req, payload);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, locker]() {
+        reply->deleteLater();
+        setBusy(false);
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus(tr("Profile code upload failed: %1").arg(reply->errorString()), true);
+            return;
+        }
+        const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
+        const QString key = obj.value("key").toString();
+        if (key.isEmpty()) {
+            setStatus(tr("Thunderstore did not return a profile code."), true);
+            return;
+        }
+        m_lastExportCode = key;
+        if (QClipboard *cb = QGuiApplication::clipboard())
+            cb->setText(key);
+        emit syncChanged();
+        setStatus(tr("Exported r2modman/Gale code %1 (copied to clipboard).").arg(key));
+    });
+}
+
+void Backend::importR2ModmanCode(const QString &codeOrPayload, const QString &targetProfileName) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const QString trimmed = codeOrPayload.trimmed();
+    if (trimmed.isEmpty())
+        return;
+
+    auto handlePayload = [this, targetProfileName](const QByteArray &raw) {
+        const GameEntry *game = selectedGame();
+        if (!game)
+            return;
+        QTemporaryDir temp;
+        R2ProfileImport imported;
+        QString err;
+        if (!PackSync::decodeR2ModmanPayload(raw, temp.path(), &imported, &err)) {
+            setStatus(err, true);
+            return;
+        }
+        const QString profName = targetProfileName.trimmed().isEmpty()
+                                     ? (imported.profileName.isEmpty() ? QStringLiteral("Imported") : imported.profileName)
+                                     : targetProfileName.trimmed();
+        m_deployer.createProfile(game->id, profName);
+        m_deployer.setActiveProfile(game->id, profName);
+        reloadCurrentGameState();
+        setStatus(tr("Imported r2modman profile '%1' (%2 mods listed).").arg(profName).arg(imported.modStrings.size()));
+    };
+
+    if (trimmed.startsWith("#r2modman")) {
+        handlePayload(trimmed.toUtf8());
+        return;
+    }
+
+    setBusy(true);
+    setStatus(tr("Fetching profile code %1...").arg(trimmed));
+    QNetworkRequest req(QUrl(QStringLiteral("https://thunderstore.io/api/experimental/legacyprofile/get/%1/").arg(trimmed)));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setTransferTimeout(15000);
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, handlePayload, locker]() {
+        reply->deleteLater();
+        setBusy(false);
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus(tr("Profile code lookup failed: %1").arg(reply->errorString()), true);
+            return;
+        }
+        handlePayload(reply->readAll());
+    });
+}
+
+void Backend::toggleLanShare() {
+    if (m_packSync.isLanSharing()) {
+        m_packSync.stopLanShare();
+        setStatus(tr("Stopped LAN pack share."));
+        return;
+    }
+
+    exportUniversalPack();
+    if (m_lastBundlePath.isEmpty())
+        return;
+
+    QString url, err;
+    if (!m_packSync.startLanShare(m_lastBundlePath, &url, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    if (QClipboard *cb = QGuiApplication::clipboard())
+        cb->setText(url);
+    setStatus(tr("Sharing pack on LAN: %1 (copied)").arg(url));
+}

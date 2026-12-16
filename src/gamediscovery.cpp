@@ -1,0 +1,567 @@
+#include "gamediscovery.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QStandardPaths>
+#include <QUuid>
+
+namespace {
+
+struct KnownGameInfo {
+    QString thunderstoreSlug;
+    QString nexusDomain;
+    QString defaultLoader;
+};
+
+const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
+    static const QHash<QString, KnownGameInfo> map = {
+        {"1966720", {"lethal-company", "lethalcompany", "BepInEx"}},
+        {"632360", {"riskofrain2", "riskofrain2", "BepInEx"}},
+        {"892970", {"valheim", "valheim", "BepInEx"}},
+        {"1623730", {"palworld", "palworld", "UE4SS"}},
+        {"1599600", {"plateup", "plateup", "BepInEx"}},
+        {"1794680", {"vampire-survivors", "vampiresurvivors", "BepInEx"}},
+        {"1627720", {"", "liesofp", "UnrealPak"}},
+        {"2881650", {"content-warning", "contentwarning", "BepInEx"}},
+        {"3241660", {"repo", "repo", "BepInEx"}},
+        {"1366540", {"dyson-sphere-program", "dysonsphereprogram", "BepInEx"}},
+        {"264710", {"subnautica", "subnautica", "BepInEx"}},
+        {"493520", {"gtfo", "gtfo", "BepInEx"}},
+        {"367520", {"hollow-knight", "hollowknight", "BepInEx"}},
+        {"1229490", {"ultrakill", "ultrakill", "BepInEx"}},
+        {"1557740", {"rounds", "rounds", "BepInEx"}},
+        {"794260", {"outward", "outward", "BepInEx"}},
+        {"1621690", {"core-keeper", "corekeeper", "BepInEx"}},
+        {"450540", {"h3vr", "h3vr", "BepInEx"}},
+        {"1237970", {"northstar", "titanfall2", "ASI/DLL"}},
+        {"1091500", {"", "cyberpunk2077", "REDengine"}},
+        {"292030", {"", "witcher3", "REDengine"}},
+        {"489830", {"", "skyrimspecialedition", "ASI/DLL"}},
+        {"377160", {"", "fallout4", "ASI/DLL"}},
+        {"1086940", {"", "baldursgate3", "Generic"}},
+        {"413150", {"", "stardewvalley", "Generic"}},
+        {"1245620", {"", "eldenring", "ASI/DLL"}},
+        {"1942280", {"brotato", "brotato", "Generic"}},
+        {"1092790", {"inscryption", "inscryption", "BepInEx"}},
+        {"646570", {"slay-the-spire", "slaythespire", "Generic"}},
+        {"2694490", {"", "pathofexile2", "Generic"}},
+        {"1422450", {"", "deadlock", "Generic"}},
+    };
+    return map;
+}
+
+const QHash<QString, KnownGameInfo> &knownByNormalizedTitle() {
+    static const QHash<QString, KnownGameInfo> map = {
+        {"lethalcompany", {"lethal-company", "lethalcompany", "BepInEx"}},
+        {"riskofrain2", {"riskofrain2", "riskofrain2", "BepInEx"}},
+        {"valheim", {"valheim", "valheim", "BepInEx"}},
+        {"palworld", {"palworld", "palworld", "UE4SS"}},
+        {"plateup", {"plateup", "plateup", "BepInEx"}},
+        {"vampiresurvivors", {"vampire-survivors", "vampiresurvivors", "BepInEx"}},
+        {"liesofp", {"", "liesofp", "UnrealPak"}},
+        {"thewitcher3", {"", "witcher3", "REDengine"}},
+        {"witcher3", {"", "witcher3", "REDengine"}},
+        {"cyberpunk2077", {"", "cyberpunk2077", "REDengine"}},
+        {"control", {"", "control", "ASI/DLL"}},
+        {"controlresonant", {"", "control", "ASI/DLL"}},
+        {"gtasanandreas", {"", "gtasanandreas", "Recomp"}},
+        {"gtasaps2recompiled", {"", "gtasanandreas", "Recomp"}},
+        {"zelda64recomp", {"", "majorasmask", "Recomp"}},
+        {"unleashedrecomp", {"", "sonicunleashed", "Recomp"}},
+    };
+    return map;
+}
+
+QString normalizeTitleKey(const QString &title) {
+    QString out;
+    for (const QChar c : title.toLower()) {
+        if (c.isLetterOrNumber())
+            out.append(c);
+    }
+    return out;
+}
+
+QString parseAcfValue(const QString &text, const QString &key) {
+    const QRegularExpression re(QStringLiteral("\"%1\"\\s+\"([^\"]*)\"").arg(QRegularExpression::escape(key)),
+                                QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = re.match(text);
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QString findProtonPrefix(const QStringList &steamLibraries, const QString &appId) {
+    if (appId.isEmpty())
+        return {};
+    for (const QString &lib : steamLibraries) {
+        const QString pfx = lib + "/steamapps/compatdata/" + appId + "/pfx";
+        if (QDir(pfx).exists())
+            return pfx;
+    }
+    return {};
+}
+
+QString slugify(const QString &input) {
+    QString out;
+    bool lastDash = false;
+    for (const QChar c : input.toLower()) {
+        if (c.isLetterOrNumber()) {
+            out.append(c);
+            lastDash = false;
+        } else if (!lastDash && !out.isEmpty()) {
+            out.append('-');
+            lastDash = true;
+        }
+    }
+    while (out.endsWith('-'))
+        out.chop(1);
+    return out.isEmpty() ? QStringLiteral("game") : out;
+}
+
+} // namespace
+
+DiscoveryPaths DiscoveryPaths::defaults() {
+    DiscoveryPaths paths;
+    const QString home = QDir::homePath();
+    if (QDir(home + "/.local/share/Steam").exists())
+        paths.steamRoot = home + "/.local/share/Steam";
+    else if (QDir(home + "/.steam/steam").exists())
+        paths.steamRoot = QFileInfo(home + "/.steam/steam").canonicalFilePath();
+    else
+        paths.steamRoot = home + "/.local/share/Steam";
+
+    paths.omakadeDb = home + "/.local/share/omakade/library.sqlite3";
+    paths.heroicInstalledJson = home + "/.config/heroic/legendaryConfig/legendary/installed.json";
+    paths.lutrisDb = home + "/.local/share/lutris/pga.db";
+    paths.customGamesJson = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/custom-games.json";
+    return paths;
+}
+
+QString GameDiscovery::makeGameId(const QString &source, const QString &rawKey) {
+    return slugify(source) + "-" + slugify(rawKey);
+}
+
+bool GameDiscovery::isRuntimeOrToolApp(const QString &appId, const QString &name) {
+    static const QSet<QString> runtimeIds = {
+        "228980",  // Steamworks Common Redistributables
+        "1070560", // Steam Linux Runtime 1.0 (scout)
+        "1391110", // Steam Linux Runtime 2.0 (soldier)
+        "1628350", // Steam Linux Runtime 3.0 (sniper)
+        "4183110", // Steam Linux Runtime 4.0
+        "1493710", // Proton Experimental
+        "2180100", // Proton Hotfix
+        "2805730", // Proton 9.0
+        "2348590", // Proton 8.0
+        "1887720", // Proton 7.0
+        "1420170", // Proton 6.3
+    };
+    if (runtimeIds.contains(appId))
+        return true;
+    const QString lower = name.toLower();
+    return lower.startsWith("proton ") || lower.startsWith("steam linux runtime")
+        || lower.contains("steamworks common redistributables")
+        || lower.startsWith("steamplay");
+}
+
+QStringList GameDiscovery::parseSteamLibraryPaths(const QString &vdfPath, const QString &defaultSteamRoot) {
+    QStringList libs;
+    if (!defaultSteamRoot.isEmpty() && QDir(defaultSteamRoot).exists())
+        libs << QDir::cleanPath(defaultSteamRoot);
+
+    QFile file(vdfPath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return libs;
+
+    const QString text = QString::fromUtf8(file.readAll());
+    static const QRegularExpression pathRe(QStringLiteral("\"path\"\\s+\"([^\"]+)\""));
+    auto it = pathRe.globalMatch(text);
+    while (it.hasNext()) {
+        QString candidate = it.next().captured(1);
+        candidate.replace("\\\\", "/");
+        candidate = QDir::cleanPath(candidate);
+        if (!candidate.isEmpty() && !libs.contains(candidate) && QDir(candidate).exists())
+            libs << candidate;
+    }
+    return libs;
+}
+
+QString GameDiscovery::detectLoaderType(const QString &installPath, const QString &title) {
+    const QString lowerTitle = title.toLower();
+    if (lowerTitle.contains("recomp") || lowerTitle.contains("recompiled"))
+        return QStringLiteral("Recomp");
+
+    QDir dir(installPath);
+    if (!dir.exists())
+        return QStringLiteral("Generic");
+
+    const QStringList topEntries = dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+    for (const QString &entry : topEntries) {
+        const QString lower = entry.toLower();
+        if (lower == "bepinex" || lower == "unityplayer.dll" || lower == "unitycrashhandler64.exe"
+            || lower.endsWith("_data")) {
+            return QStringLiteral("BepInEx");
+        }
+        if (lower == "red4ext" || lower == "archive" || lower == "r6") {
+            if (dir.exists("r6") || dir.exists("bin/x64/witcher3.exe"))
+                return QStringLiteral("REDengine");
+        }
+        if (lower == "recomp" || lower.contains("recomp"))
+            return QStringLiteral("Recomp");
+    }
+
+    // Check for Unreal Engine structure: <Project>/Content/Paks or Engine/Binaries
+    if (dir.exists("Engine")) {
+        for (const QString &sub : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (sub == "Engine")
+                continue;
+            if (QDir(dir.filePath(sub + "/Content/Paks")).exists()) {
+                if (QDir(dir.filePath(sub + "/Binaries/Win64/ue4ss")).exists()
+                    || QDir(dir.filePath(sub + "/Binaries/Win64/Mods")).exists()) {
+                    return QStringLiteral("UE4SS");
+                }
+                return QStringLiteral("UnrealPak");
+            }
+        }
+    }
+
+    // Check for ASI/DLL moddable games or scripts folder
+    if (dir.exists("scripts") || dir.exists("plugins") || dir.exists("mods")) {
+        for (const QString &entry : topEntries) {
+            if (entry.endsWith(".exe", Qt::CaseInsensitive))
+                return QStringLiteral("ASI/DLL");
+        }
+    }
+
+    return QStringLiteral("Generic");
+}
+
+void GameDiscovery::enrichMetadata(GameEntry *game) {
+    if (!game)
+        return;
+
+    const auto &byId = knownBySteamAppId();
+    const auto &byTitle = knownByNormalizedTitle();
+
+    KnownGameInfo info;
+    bool matched = false;
+    if (!game->appId.isEmpty() && byId.contains(game->appId)) {
+        info = byId.value(game->appId);
+        matched = true;
+    } else {
+        const QString norm = normalizeTitleKey(game->title);
+        if (byTitle.contains(norm)) {
+            info = byTitle.value(norm);
+            matched = true;
+        }
+    }
+
+    const QString detected = detectLoaderType(game->installPath, game->title);
+    if (game->loaderType.isEmpty() || game->loaderType == "Generic") {
+        if (detected != "Generic")
+            game->loaderType = detected;
+        else if (matched && !info.defaultLoader.isEmpty())
+            game->loaderType = info.defaultLoader;
+        else
+            game->loaderType = QStringLiteral("Generic");
+    }
+
+    if (matched) {
+        if (game->thunderstoreSlug.isEmpty())
+            game->thunderstoreSlug = info.thunderstoreSlug;
+        if (game->nexusDomain.isEmpty())
+            game->nexusDomain = info.nexusDomain;
+    }
+
+    if (game->activeProfile.isEmpty())
+        game->activeProfile = QStringLiteral("Default");
+}
+
+QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
+    QList<GameEntry> results;
+    if (steamRoot.isEmpty() || !QDir(steamRoot).exists())
+        return results;
+
+    const QString vdfPath = steamRoot + "/steamapps/libraryfolders.vdf";
+    const QStringList libraries = parseSteamLibraryPaths(vdfPath, steamRoot);
+
+    for (const QString &lib : libraries) {
+        QDir steamapps(lib + "/steamapps");
+        const QStringList manifests = steamapps.entryList({"appmanifest_*.acf"}, QDir::Files);
+        for (const QString &acfName : manifests) {
+            QFile file(steamapps.filePath(acfName));
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+                continue;
+            const QString content = QString::fromUtf8(file.readAll());
+            const QString appId = parseAcfValue(content, "appid");
+            const QString name = parseAcfValue(content, "name");
+            const QString installDir = parseAcfValue(content, "installdir");
+            if (appId.isEmpty() || name.isEmpty() || installDir.isEmpty())
+                continue;
+            if (isRuntimeOrToolApp(appId, name))
+                continue;
+
+            const QString fullInstallPath = QDir::cleanPath(steamapps.filePath("common/" + installDir));
+            if (!QDir(fullInstallPath).exists())
+                continue;
+
+            GameEntry game;
+            game.id = makeGameId("steam", appId);
+            game.title = name;
+            game.source = QStringLiteral("Steam");
+            game.appId = appId;
+            game.installPath = fullInstallPath;
+            game.protonPrefix = findProtonPrefix(libraries, appId);
+            game.isProton = !game.protonPrefix.isEmpty();
+            enrichMetadata(&game);
+            results.append(game);
+        }
+    }
+    return results;
+}
+
+QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString &steamRoot) {
+    QList<GameEntry> results;
+    if (dbPath.isEmpty() || !QFileInfo::exists(dbPath))
+        return results;
+
+    const QString connName = QStringLiteral("modbox-omakade-") + QUuid::createUuid().toString(QUuid::Id128);
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connName);
+        db.setDatabaseName(dbPath);
+        db.setConnectOptions("QSQLITE_OPEN_READONLY");
+        if (!db.open()) {
+            db.close();
+        } else {
+            const QStringList steamLibs = parseSteamLibraryPaths(steamRoot + "/steamapps/libraryfolders.vdf", steamRoot);
+
+            // Steam + non-Steam installations tracked by Omakade
+            QSqlQuery q(db);
+            if (q.exec("SELECT g.app_id, g.title, i.install_dir, i.library_path, i.cover_path "
+                       "FROM games g JOIN installations i ON g.app_id = i.app_id "
+                       "WHERE g.hidden = 0")) {
+                while (q.next()) {
+                    const QString appId = q.value(0).toString();
+                    const QString title = q.value(1).toString();
+                    const QString installDir = q.value(2).toString();
+                    const QString libraryPath = q.value(3).toString();
+                    const QString coverPath = q.value(4).toString();
+                    if (title.isEmpty() || installDir.isEmpty())
+                        continue;
+                    if (isRuntimeOrToolApp(appId, title))
+                        continue;
+
+                    QString fullPath = installDir;
+                    if (!QDir::isAbsolutePath(fullPath) && !libraryPath.isEmpty())
+                        fullPath = QDir::cleanPath(libraryPath + "/steamapps/common/" + installDir);
+                    else
+                        fullPath = QDir::cleanPath(fullPath);
+
+                    if (!QDir(fullPath).exists())
+                        continue;
+
+                    GameEntry game;
+                    const bool isAbsoluteShortcut = QDir::isAbsolutePath(installDir);
+                    game.id = isAbsoluteShortcut ? makeGameId("omakade", appId) : makeGameId("steam", appId);
+                    game.title = title;
+                    game.source = isAbsoluteShortcut ? QStringLiteral("Omakade") : QStringLiteral("Steam");
+                    game.appId = appId;
+                    game.installPath = fullPath;
+                    game.coverPath = coverPath;
+                    game.protonPrefix = findProtonPrefix(steamLibs, appId);
+                    game.isProton = !game.protonPrefix.isEmpty();
+                    enrichMetadata(&game);
+                    results.append(game);
+                }
+            }
+
+            // Heroic games tracked by Omakade
+            if (q.exec("SELECT app_id, name, directory, cover_path FROM heroic_games WHERE installed = 1 AND hidden = 0")) {
+                while (q.next()) {
+                    const QString appId = q.value(0).toString();
+                    const QString name = q.value(1).toString();
+                    const QString dir = QDir::cleanPath(q.value(2).toString());
+                    if (name.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
+                        continue;
+                    GameEntry game;
+                    game.id = makeGameId("heroic", appId);
+                    game.title = name;
+                    game.source = QStringLiteral("Heroic");
+                    game.installPath = dir;
+                    game.coverPath = q.value(3).toString();
+                    enrichMetadata(&game);
+                    results.append(game);
+                }
+            }
+
+            // Lutris games tracked by Omakade
+            if (q.exec("SELECT slug, name, directory, cover_path FROM lutris_games WHERE hidden = 0")) {
+                while (q.next()) {
+                    const QString slug = q.value(0).toString();
+                    const QString name = q.value(1).toString();
+                    const QString dir = QDir::cleanPath(q.value(2).toString());
+                    if (name.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
+                        continue;
+                    GameEntry game;
+                    game.id = makeGameId("lutris", slug.isEmpty() ? name : slug);
+                    game.title = name;
+                    game.source = QStringLiteral("Lutris");
+                    game.installPath = dir;
+                    game.coverPath = q.value(3).toString();
+                    enrichMetadata(&game);
+                    results.append(game);
+                }
+            }
+
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return results;
+}
+
+QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
+    QList<GameEntry> results;
+    if (installedJsonPath.isEmpty())
+        return results;
+    QFile file(installedJsonPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return results;
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = root.begin(); it != root.end(); ++it) {
+        const QJsonObject obj = it.value().toObject();
+        const QString title = obj.value("title").toString();
+        const QString path = QDir::cleanPath(obj.value("install_path").toString());
+        if (title.isEmpty() || path.isEmpty() || !QDir(path).exists())
+            continue;
+        GameEntry game;
+        game.id = makeGameId("heroic", it.key());
+        game.title = title;
+        game.source = QStringLiteral("Heroic");
+        game.installPath = path;
+        game.executable = obj.value("executable").toString();
+        enrichMetadata(&game);
+        results.append(game);
+    }
+    return results;
+}
+
+QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath) {
+    QList<GameEntry> results;
+    if (dbPath.isEmpty() || !QFileInfo::exists(dbPath))
+        return results;
+
+    const QString connName = QStringLiteral("modbox-lutris-") + QUuid::createUuid().toString(QUuid::Id128);
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connName);
+        db.setDatabaseName(dbPath);
+        db.setConnectOptions("QSQLITE_OPEN_READONLY");
+        if (db.open()) {
+            QSqlQuery q(db);
+            if (q.exec("SELECT slug, name, directory, runner FROM games WHERE installed = 1")) {
+                while (q.next()) {
+                    const QString slug = q.value(0).toString();
+                    const QString name = q.value(1).toString();
+                    const QString dir = QDir::cleanPath(q.value(2).toString());
+                    if (name.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
+                        continue;
+                    GameEntry game;
+                    game.id = makeGameId("lutris", slug.isEmpty() ? name : slug);
+                    game.title = name;
+                    game.source = QStringLiteral("Lutris");
+                    game.installPath = dir;
+                    game.isProton = q.value(3).toString().contains("wine", Qt::CaseInsensitive);
+                    enrichMetadata(&game);
+                    results.append(game);
+                }
+            }
+            db.close();
+        }
+    }
+    QSqlDatabase::removeDatabase(connName);
+    return results;
+}
+
+QList<GameEntry> GameDiscovery::loadCustomGames(const QString &customGamesJson) {
+    QList<GameEntry> results;
+    QFile file(customGamesJson);
+    if (!file.open(QIODevice::ReadOnly))
+        return results;
+    const QJsonArray arr = QJsonDocument::fromJson(file.readAll()).array();
+    for (const QJsonValue &val : arr) {
+        GameEntry g = GameEntry::fromJson(val.toObject());
+        if (!g.id.isEmpty() && !g.installPath.isEmpty()) {
+            g.isCustom = true;
+            enrichMetadata(&g);
+            results.append(g);
+        }
+    }
+    return results;
+}
+
+bool GameDiscovery::saveCustomGames(const QString &customGamesJson, const QList<GameEntry> &games) {
+    QDir().mkpath(QFileInfo(customGamesJson).absolutePath());
+    QJsonArray arr;
+    for (const GameEntry &g : games)
+        arr.append(g.toJson());
+    QSaveFile file(customGamesJson);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
+    QList<GameEntry> combined;
+    QHash<QString, int> byCanonicalPath;
+    QHash<QString, int> byId;
+
+    auto mergeList = [&](const QList<GameEntry> &list) {
+        for (const GameEntry &g : list) {
+            const QString canon = QFileInfo(g.installPath).canonicalFilePath();
+            const QString keyPath = canon.isEmpty() ? QDir::cleanPath(g.installPath) : canon;
+            if (byId.contains(g.id)) {
+                GameEntry &existing = combined[byId.value(g.id)];
+                if (existing.coverPath.isEmpty() && !g.coverPath.isEmpty())
+                    existing.coverPath = g.coverPath;
+                if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
+                    existing.protonPrefix = g.protonPrefix;
+                    existing.isProton = true;
+                }
+                continue;
+            }
+            if (byCanonicalPath.contains(keyPath)) {
+                GameEntry &existing = combined[byCanonicalPath.value(keyPath)];
+                if (existing.coverPath.isEmpty() && !g.coverPath.isEmpty())
+                    existing.coverPath = g.coverPath;
+                if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
+                    existing.protonPrefix = g.protonPrefix;
+                    existing.isProton = true;
+                }
+                continue;
+            }
+            byId.insert(g.id, combined.size());
+            byCanonicalPath.insert(keyPath, combined.size());
+            combined.append(g);
+        }
+    };
+
+    // Custom games come first so user-configured slugs/loaders take precedence.
+    mergeList(loadCustomGames(paths.customGamesJson));
+    mergeList(scanSteam(paths.steamRoot));
+    mergeList(scanOmakade(paths.omakadeDb, paths.steamRoot));
+    mergeList(scanHeroic(paths.heroicInstalledJson));
+    mergeList(scanLutris(paths.lutrisDb));
+
+    std::sort(combined.begin(), combined.end(), [](const GameEntry &a, const GameEntry &b) {
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    });
+    return combined;
+}

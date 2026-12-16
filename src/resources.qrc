@@ -1,0 +1,15 @@
+<RCC>
+  <qresource prefix="/">
+    <file>Main.qml</file>
+    <file>AccentButton.qml</file>
+    <file>BadgePill.qml</file>
+    <file>ModsPage.qml</file>
+    <file>BrowsePage.qml</file>
+    <file>ConfigProtonPage.qml</file>
+    <file>SyncPage.qml</file>
+    <file alias="modbox.svg">../share/modbox.svg</file>
+    <file>i18n/en.json</file>
+    <file>i18n/da.json</file>
+    <file>i18n/ar.json</file>
+  </qresource>
+</RCC>

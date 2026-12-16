@@ -1,0 +1,276 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
+
+struct GameEntry {
+    QString id;                   // Stable slug/key, e.g. "steam-1623730" or "custom-gta-sa"
+    QString title;                // Human title
+    QString source;               // "Steam", "Omakade", "Heroic", "Lutris", "Recomp", "Custom"
+    QString appId;                // Steam AppID if applicable
+    QString installPath;          // Absolute game root directory
+    QString protonPrefix;         // Absolute compatdata/<appid>/pfx if Proton
+    QString executable;           // Relative or absolute executable hint
+    QString coverPath;            // Optional cover image from Omakade/Steam
+    QString loaderType;           // "BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "Generic"
+    QString thunderstoreSlug;     // Thunderstore community slug, e.g. "palworld", "lethal-company"
+    QString nexusDomain;          // Nexus game domain, e.g. "palworld", "liesofp"
+    QString activeProfile;        // Currently selected profile name
+    QString deployedProfile;      // Currently deployed profile name ("" if undeployed/vanilla)
+    QString customLaunchCommand;  // Optional custom launch command for non-Steam/recomp games
+    bool isProton = false;
+    bool isCustom = false;
+    int enabledModCount = 0;
+    int totalModCount = 0;
+    int conflictCount = 0;
+
+    QJsonObject toJson() const {
+        return {
+            {"id", id},
+            {"title", title},
+            {"source", source},
+            {"appId", appId},
+            {"installPath", installPath},
+            {"protonPrefix", protonPrefix},
+            {"executable", executable},
+            {"coverPath", coverPath},
+            {"loaderType", loaderType},
+            {"thunderstoreSlug", thunderstoreSlug},
+            {"nexusDomain", nexusDomain},
+            {"activeProfile", activeProfile},
+            {"deployedProfile", deployedProfile},
+            {"customLaunchCommand", customLaunchCommand},
+            {"isProton", isProton},
+            {"isCustom", isCustom},
+            {"enabledModCount", enabledModCount},
+            {"totalModCount", totalModCount},
+            {"conflictCount", conflictCount},
+        };
+    }
+
+    QVariantMap toVariantMap() const { return toJson().toVariantMap(); }
+
+    static GameEntry fromJson(const QJsonObject &obj) {
+        GameEntry g;
+        g.id = obj.value("id").toString();
+        g.title = obj.value("title").toString();
+        g.source = obj.value("source").toString();
+        g.appId = obj.value("appId").toString();
+        g.installPath = obj.value("installPath").toString();
+        g.protonPrefix = obj.value("protonPrefix").toString();
+        g.executable = obj.value("executable").toString();
+        g.coverPath = obj.value("coverPath").toString();
+        g.loaderType = obj.value("loaderType").toString("Generic");
+        g.thunderstoreSlug = obj.value("thunderstoreSlug").toString();
+        g.nexusDomain = obj.value("nexusDomain").toString();
+        g.activeProfile = obj.value("activeProfile").toString("Default");
+        g.deployedProfile = obj.value("deployedProfile").toString();
+        g.customLaunchCommand = obj.value("customLaunchCommand").toString();
+        g.isProton = obj.value("isProton").toBool(false);
+        g.isCustom = obj.value("isCustom").toBool(false);
+        g.enabledModCount = obj.value("enabledModCount").toInt(0);
+        g.totalModCount = obj.value("totalModCount").toInt(0);
+        g.conflictCount = obj.value("conflictCount").toInt(0);
+        return g;
+    }
+};
+
+struct ModEntry {
+    QString id;              // Unique mod key within game, e.g. "Author-ModName" or "local-foo"
+    QString name;            // Display name
+    QString author;          // Author / namespace
+    QString version;         // Semantic version string
+    QString source;          // "thunderstore", "nexus", "local", "url"
+    QString sourceRef;       // Full Thunderstore dependency string, Nexus ID, or URL
+    QString description;     // Short summary
+    QString installKind;     // "bepinex", "unreal_pak", "ue4ss", "asi_dll", "recomp", "root"
+    QString stagingPath;     // Absolute path to staged files
+    QString sha256;          // Archive/content hash for reproducible bundles
+    QStringList dependencies;
+    QStringList files;       // Relative deployed target paths
+    QStringList conflicts;   // Target paths colliding with other enabled mods
+    bool enabled = true;
+    int priority = 0;        // Higher priority wins conflicts
+
+    QJsonObject toJson() const {
+        QJsonArray deps, fls, conf;
+        for (const QString &d : dependencies) deps.append(d);
+        for (const QString &f : files) fls.append(f);
+        for (const QString &c : conflicts) conf.append(c);
+        return {
+            {"id", id},
+            {"name", name},
+            {"author", author},
+            {"version", version},
+            {"source", source},
+            {"sourceRef", sourceRef},
+            {"description", description},
+            {"installKind", installKind},
+            {"stagingPath", stagingPath},
+            {"sha256", sha256},
+            {"dependencies", deps},
+            {"files", fls},
+            {"conflicts", conf},
+            {"enabled", enabled},
+            {"priority", priority},
+        };
+    }
+
+    QVariantMap toVariantMap() const { return toJson().toVariantMap(); }
+
+    static ModEntry fromJson(const QJsonObject &obj) {
+        ModEntry m;
+        m.id = obj.value("id").toString();
+        m.name = obj.value("name").toString();
+        m.author = obj.value("author").toString();
+        m.version = obj.value("version").toString("1.0.0");
+        m.source = obj.value("source").toString("local");
+        m.sourceRef = obj.value("sourceRef").toString();
+        m.description = obj.value("description").toString();
+        m.installKind = obj.value("installKind").toString("root");
+        m.stagingPath = obj.value("stagingPath").toString();
+        m.sha256 = obj.value("sha256").toString();
+        for (const QJsonValue &v : obj.value("dependencies").toArray()) m.dependencies << v.toString();
+        for (const QJsonValue &v : obj.value("files").toArray()) m.files << v.toString();
+        for (const QJsonValue &v : obj.value("conflicts").toArray()) m.conflicts << v.toString();
+        m.enabled = obj.value("enabled").toBool(true);
+        m.priority = obj.value("priority").toInt(0);
+        return m;
+    }
+};
+
+struct ProfileEntry {
+    QString name;            // "Vanilla", "Default", "Co-op Pack", etc.
+    bool isVanilla = false;
+    QStringList dllOverrides; // Extra manual overrides, e.g. "winhttp=n,b"
+    QList<ModEntry> mods;
+
+    QJsonObject toJson() const {
+        QJsonArray arr, ovs;
+        for (const ModEntry &m : mods) arr.append(m.toJson());
+        for (const QString &o : dllOverrides) ovs.append(o);
+        return {
+            {"name", name},
+            {"isVanilla", isVanilla},
+            {"dllOverrides", ovs},
+            {"mods", arr},
+        };
+    }
+
+    static ProfileEntry fromJson(const QJsonObject &obj) {
+        ProfileEntry p;
+        p.name = obj.value("name").toString("Default");
+        p.isVanilla = obj.value("isVanilla").toBool(false);
+        for (const QJsonValue &v : obj.value("dllOverrides").toArray()) p.dllOverrides << v.toString();
+        for (const QJsonValue &v : obj.value("mods").toArray()) p.mods.append(ModEntry::fromJson(v.toObject()));
+        return p;
+    }
+};
+
+struct StorePackage {
+    QString fullName;        // "Namespace-Name"
+    QString name;
+    QString owner;
+    QString latestVersion;
+    QString description;
+    QString downloadUrl;
+    QString packageUrl;
+    QString dateUpdated;
+    QString source;          // "thunderstore" or "nexus"
+    QStringList categories;
+    QStringList dependencies;
+    int downloads = 0;
+    int ratingScore = 0;
+    bool deprecated = false;
+    bool installed = false;
+
+    QJsonObject toJson() const {
+        QJsonArray cats, deps;
+        for (const QString &c : categories) cats.append(c);
+        for (const QString &d : dependencies) deps.append(d);
+        return {
+            {"fullName", fullName},
+            {"name", name},
+            {"owner", owner},
+            {"latestVersion", latestVersion},
+            {"description", description},
+            {"downloadUrl", downloadUrl},
+            {"packageUrl", packageUrl},
+            {"dateUpdated", dateUpdated},
+            {"source", source},
+            {"categories", cats},
+            {"dependencies", deps},
+            {"downloads", downloads},
+            {"ratingScore", ratingScore},
+            {"deprecated", deprecated},
+            {"installed", installed},
+        };
+    }
+
+    QVariantMap toVariantMap() const { return toJson().toVariantMap(); }
+};
+
+struct ConfigField {
+    QString filePath;
+    QString fileName;
+    QString section;
+    QString key;
+    QString value;
+    QString valueType;       // "bool", "number", "string"
+    QString description;
+    QString defaultValue;
+
+    QVariantMap toVariantMap() const {
+        return {
+            {"filePath", filePath},
+            {"fileName", fileName},
+            {"section", section},
+            {"key", key},
+            {"value", value},
+            {"valueType", valueType},
+            {"description", description},
+            {"defaultValue", defaultValue},
+        };
+    }
+};
+
+struct ProtonReport {
+    bool isProton = false;
+    bool prefixExists = false;
+    bool prefixPatched = false;
+    bool steamLaunchWired = false;
+    QString prefixPath;
+    QString userRegPath;
+    QString wrapperScriptPath;
+    QStringList detectedDlls;
+    QStringList effectiveOverrides;
+    QString steamLaunchOption;
+    QString currentSteamOption;
+    QString summary;
+
+    QJsonObject toJson() const {
+        QJsonArray dlls, ovs;
+        for (const QString &d : detectedDlls) dlls.append(d);
+        for (const QString &o : effectiveOverrides) ovs.append(o);
+        return {
+            {"isProton", isProton},
+            {"prefixExists", prefixExists},
+            {"prefixPatched", prefixPatched},
+            {"steamLaunchWired", steamLaunchWired},
+            {"prefixPath", prefixPath},
+            {"userRegPath", userRegPath},
+            {"wrapperScriptPath", wrapperScriptPath},
+            {"detectedDlls", dlls},
+            {"effectiveOverrides", ovs},
+            {"steamLaunchOption", steamLaunchOption},
+            {"currentSteamOption", currentSteamOption},
+            {"summary", summary},
+        };
+    }
+
+    QVariantMap toVariantMap() const { return toJson().toVariantMap(); }
+};

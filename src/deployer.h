@@ -1,0 +1,87 @@
+#pragma once
+
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+#include "models.h"
+
+struct GameModState {
+    QString gameId;
+    QString activeProfile = QStringLiteral("Default");
+    QString deployedProfile;
+    QString thunderstoreSlugOverride;
+    QString nexusDomainOverride;
+    QString loaderTypeOverride;
+    QString customLaunchCommand;
+    QList<ProfileEntry> profiles;
+
+    ProfileEntry *findProfile(const QString &name);
+    const ProfileEntry *findProfile(const QString &name) const;
+    QJsonObject toJson() const;
+    static GameModState fromJson(const QJsonObject &obj);
+};
+
+struct DeployResult {
+    bool ok = false;
+    int filesDeployed = 0;
+    int backupsCreated = 0;
+    int conflictsResolved = 0;
+    QString message;
+};
+
+class Deployer {
+public:
+    explicit Deployer(const QString &dataRoot = {});
+
+    QString dataRoot() const { return m_dataRoot; }
+    QString stagingRoot(const QString &gameId) const;
+    QString backupRoot(const QString &gameId) const;
+    QString deploymentRecordPath(const QString &gameId) const;
+    QString stateFilePath(const QString &gameId) const;
+
+    // Load/save per-game profile & mod state (always guarantees Vanilla + Default exist).
+    GameModState loadState(const QString &gameId) const;
+    bool saveState(const GameModState &state, QString *error = nullptr) const;
+
+    // Profile operations.
+    bool createProfile(const QString &gameId, const QString &name, const QString &cloneFrom = {}, QString *error = nullptr) const;
+    bool deleteProfile(const QString &gameId, const QString &name, QString *error = nullptr) const;
+    bool setActiveProfile(const QString &gameId, const QString &name, QString *error = nullptr) const;
+
+    // Mod installation from local archive, single file (.pak/.dll/.asi), or directory.
+    bool installFromPath(const GameEntry &game,
+                         const QString &profileName,
+                         const QString &localPath,
+                         const ModEntry &metadataHint,
+                         ModEntry *installedOut = nullptr,
+                         QString *error = nullptr) const;
+
+    // Mod toggles, removal, priority ordering, and conflict analysis.
+    bool setModEnabled(const QString &gameId, const QString &profileName, const QString &modId, bool enabled, QString *error = nullptr) const;
+    bool moveModPriority(const QString &gameId, const QString &profileName, const QString &modId, int delta, QString *error = nullptr) const;
+    bool removeMod(const QString &gameId, const QString &profileName, const QString &modId, QString *error = nullptr) const;
+
+    static void recomputeConflicts(ProfileEntry *profile);
+
+    // Non-destructive symlink deployment & clean vanilla rollback.
+    DeployResult deployProfile(const GameEntry &game, const QString &profileName, bool autoPatchProton = false) const;
+    DeployResult undeploy(const GameEntry &game, bool unpatchProton = false) const;
+
+    // Helpers exposed for testing & reuse by StoreClient / PackSync.
+    static QString sha256File(const QString &path);
+    static QString resolveCaseInsensitivePath(const QString &rootDir, const QString &relativePath);
+    static QString findUnrealPaksDir(const QString &installPath);
+    static QString findUnrealWin64Dir(const QString &installPath);
+    static bool extractArchive(const QString &archivePath, const QString &destDir, QString *error = nullptr);
+    static QString sanitizeModId(const QString &raw);
+
+private:
+    QString m_dataRoot;
+
+    // Maps staged files inside stagingDir into normalized relative target paths inside game.installPath.
+    static QHash<QString, QString> computeFileMapping(const GameEntry &game,
+                                                      const QString &modId,
+                                                      const QString &stagingDir,
+                                                      QString *detectedKindOut);
+};

@@ -1,0 +1,73 @@
+# Modbox
+
+![Modbox running with live Omarchy theming](docs/screenshot.png)
+
+**Catch-all, Omarchy-native mod manager** written in **C++17 / Qt 6 / QML** — built to replace sluggish Electron mod managers and unify Steam/Proton, Omakade, Heroic, Lutris, Thunderstore, Nexus Mods, and static recompilations (`gta-sa-ps2-recompiled`, `Zelda64Recomp`, etc.) in one single fast binary + Omarchy bar plugin.
+
+## What makes Modbox different
+
+* **Truly Omarchy-native**: Single C++17 / Qt Quick binary that follows your Omarchy theme (dark & light) and Hyprland window rounding live via the Hyprland event socket, speaks Omarchy's configured language (`en`, `da`, `ar` RTL), and launches in well under half a second.
+* **Universal game discovery**: Automatically detects games across **Steam** (`libraryfolders.vdf` + `appmanifest_*.acf` + `compatdata`), **Omakade** (`library.sqlite3`), **Heroic**, **Lutris**, and any **custom or static recompilation folder**. Automatically infers loader/engine (`BepInEx`, `UE4SS`, `UnrealPak`, `REDengine`, `ASI/DLL`, `Recomp`).
+* **Non-destructive symlink deployment**: Mods are staged in isolation (`~/.local/share/modbox/staging/`) and deployed via priority-ordered symlinks with **Linux case-insensitive path matching**, conflict detection, automatic vanilla file backups, and one-click clean **Vanilla** restoration.
+* **Zero-friction Proton wiring**: Automatically detects required DLL injectors (`winhttp`, `dwmapi`, `version`, `dinput8`, `dsound`, `bink2w64`, etc.), generates `WINEDLLOVERRIDES` and `modbox-launch.sh`, and can **atomically patch & cleanly revert `compatdata/<appid>/pfx/user.reg`** so mods work on launch without manually editing Steam Launch Options.
+* **Thunderstore + Nexus + Local / URL**: Built-in Thunderstore v1 catalog browser with **recursive dependency resolution**, Nexus Mods v1 support (with locally stored personal API key), and local `.zip` / `.7z` / `.rar` / `.pak` / `.dll` / `.asi` / folder / URL installs.
+* **Structured `.cfg` / `.ini` config editor**: Edit BepInEx and mod configs with live switches and fields while preserving comments via atomic `QSaveFile` saves.
+* **Universal Friend Packs + r2modman/Gale Codes + LAN Wi-Fi Share**:
+  * Import & export **r2modman / Gale profile codes** (`#r2modman` / Thunderstore `legacyprofile`).
+  * Export self-contained **`.modbox.zip` bundles** that include local/recomp mods, configs, and Proton DLL overrides — not just Thunderstore packages.
+  * Spin up an ephemeral **LAN Wi-Fi HTTP share** in one click so friends or your Steam Deck/HTPC can pull the exact pack directly.
+* **Headless CLI + Omarchy Bar Widget (`auxxed.modbox`)**: Drive everything from scripts, `couch-command`, or the bundled Omarchy bar profile switcher plugin.
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| --- | --- |
+| `1` – `4` | Switch tabs (`Mods`, `Browse`, `Config & Proton`, `Packs & Sync`) |
+| `↑` / `↓` | Select game |
+| `Space` | Toggle selected mod enabled/disabled |
+| `D` | Deploy active profile |
+| `L` | Deploy active profile and launch game |
+| `A` | Add custom or static recompilation game folder |
+| `N` | New / clone profile |
+| `I` | Install local archive, file, or URL |
+| `R` | Rescan installed games |
+| `/` | Filter games |
+| `?` | Show shortcuts overlay |
+| `Esc` | Close popup / clear status |
+| `Q` | Quit |
+
+## Headless CLI
+
+Every subcommand runs cleanly without a display and supports `--json`:
+
+```bash
+modbox list --json
+modbox status --json
+modbox profiles "PlateUp!"
+modbox switch "PlateUp!" Vanilla --deploy --auto-proton
+modbox deploy "Palworld" Default --auto-proton
+modbox proton "PlateUp!" --patch
+modbox add-game "GTA SA Recompiled" ~/Games/gta-sa-recomp --loader Recomp
+modbox install "GTA SA Recompiled" ~/Downloads/hd-hud.zip
+modbox snapshot export "PlateUp!" ~/Desktop/coop-pack.modbox.zip
+modbox snapshot import "PlateUp!" ~/Desktop/coop-pack.modbox.zip --profile "Co-op"
+modbox launch "PlateUp!"
+```
+
+## Omarchy Bar Plugin
+
+The companion bar widget lives in [`plugin/`](plugin/):
+
+```bash
+cp -r plugin ~/.config/omarchy/plugins/auxxed.modbox
+omarchy plugin validate ~/.config/omarchy/plugins/auxxed.modbox
+omarchy bar put auxxed.modbox --section right
+```
+
+## Build & Test
+
+```bash
+./bin/build
+./bin/test -V
+cmake --install build --prefix ~/.local
+```
