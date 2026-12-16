@@ -1,5 +1,7 @@
 #include "gamediscovery.h"
 
+#include "deployer.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -471,6 +473,7 @@ DiscoveryPaths DiscoveryPaths::defaults() {
     paths.omakadeDb = home + "/.local/share/omakade/library.sqlite3";
     paths.heroicInstalledJson = firstThere({"/.config/heroic/legendaryConfig/legendary/installed.json",
                                             "/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json"});
+    paths.epicInstallations = home + "/.local/share/com.epicgames.eglv2/installations.jsonl";
     paths.lutrisDb = firstThere({"/.local/share/lutris/pga.db", "/.var/app/net.lutris.Lutris/data/lutris/pga.db"});
     paths.customGamesJson = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/custom-games.json";
     return paths;
@@ -711,6 +714,22 @@ QString GameDiscovery::missingLoaderFor(const GameEntry &game) {
     return ::missingLoaderFor(communityLoader(game.thunderstoreSlug), game.nexusDomain);
 }
 
+static QString bethesdaMaster(const QString &path) {
+    static const QList<QPair<QString, QString>> masters = {
+        {"falloutnv.esm", "falloutnewvegas"}, {"fallout3.esm", "fallout3"}, {"fallout4.esm", "fallout4"},
+        {"starfield.esm", "starfield"}, {"oblivion.esm", "oblivion"}, {"skyrim.esm", "skyrimspecialedition"},
+    };
+    const QDir data(path + "/" + Deployer::resolveCaseInsensitivePath(path, "Data"));
+    QSet<QString> there;
+    for (const QString &name : data.entryList({"*.esm"}, QDir::Files))
+        there.insert(name.toLower());
+    for (const auto &[file, title] : masters) {
+        if (there.contains(file) && (file != "skyrim.esm" || QFileInfo::exists(path + "/SkyrimSE.exe")))
+            return title;
+    }
+    return {};
+}
+
 void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
     if (!game)
         return;
@@ -730,6 +749,10 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
         const QString norm = normalizeTitleKey(game->title);
         if (byTitle.contains(norm)) {
             info = byTitle.value(norm);
+            matched = true;
+        } else if (const QString master = bethesdaMaster(game->installPath); !master.isEmpty()) {
+            // Every shop has its own name for these, such as "Ultimate Edition". Their files are the same.
+            info = byTitle.value(master);
             matched = true;
         }
     }
@@ -1008,7 +1031,8 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                 while (q.next()) {
                     const QString gameId = q.value(0).toString();
                     const QJsonObject rec = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
-                    QString dir = QDir::cleanPath(rec.value("directory").toString());
+                    const QString place = rec.value("directory").toString();
+                    QString dir = QDir::cleanPath(place.isEmpty() ? rec.value("path").toString() : place);
                     if (dir.isEmpty() || !QDir(dir).exists()) {
                         const QString fallback = QDir::homePath() + "/Games/" + gameId;
                         if (QDir(fallback).exists())
@@ -1099,6 +1123,13 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
     return results;
 }
 
+// Epic keeps Fallout 3 and New Vegas in a folder for each language, next to nothing else.
+static QString languageFolder(const QString &path, const QString &executable) {
+    const QString inside = QDir::cleanPath(executable).replace('\\', '/').section('/', 0, 0);
+    const bool isOne = executable.contains('/') && !inside.startsWith('.') && !QDir(path + "/Data").exists() && QDir(path + "/" + inside + "/Data").exists();
+    return isOne ? path + "/" + inside : path;
+}
+
 QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
     QList<GameEntry> results;
     if (installedJsonPath.isEmpty())
@@ -1118,8 +1149,8 @@ QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
         game.title = title;
         game.source = QStringLiteral("Heroic");
         game.flatpak = flatpakOf(installedJsonPath);
-        game.installPath = path;
         game.executable = obj.value("executable").toString();
+        game.installPath = languageFolder(path, game.executable);
         // Heroic keeps one settings file per game, next to the folder with its library.
         const QString heroic = QDir::cleanPath(QFileInfo(installedJsonPath).absolutePath() + "/../..");
         QFile config(heroic + "/GamesConfig/" + it.key() + ".json");
@@ -1134,6 +1165,57 @@ QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
                 game.isProton = true;
             }
         }
+        enrichMetadata(&game);
+        results.append(game);
+    }
+    return results;
+}
+
+// One line for everything that happened to an installation, the newest last.
+QList<GameEntry> GameDiscovery::scanEpic(const QString &installationsPath) {
+    QList<GameEntry> results;
+    QFile file(installationsPath);
+    if (installationsPath.isEmpty() || !file.open(QIODevice::ReadOnly))
+        return results;
+    QStringList order;
+    QHash<QString, QJsonObject> newest;
+    while (!file.atEnd()) {
+        const QJsonObject line = QJsonDocument::fromJson(file.readLine()).object();
+        const QString id = line.value("installationId").toString();
+        if (id.isEmpty())
+            continue;
+        if (!newest.contains(id))
+            order << id;
+        newest.insert(id, line);
+    }
+    const QString root = QFileInfo(installationsPath).absolutePath();
+    QFile catalog(root + "/cache/prod/catalog-cache.json"); // Only a cache, so it may know nothing
+    const QJsonObject items = catalog.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(catalog.readAll()).object().value("items").toObject() : QJsonObject();
+
+    static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_-]+$"));
+    for (const QString &id : std::as_const(order)) {
+        const QJsonObject line = newest.value(id);
+        const QString app = line.value("artifactId").toString(), item = line.value("itemId").toString(), space = line.value("namespace").toString();
+        const QString dir = QDir::cleanPath(line.value("dir").toString());
+        // An add-on is part of its game. Without a version, the first download isn't done yet.
+        if (line.contains("parentInstallationId") || line.value("version").toString().isEmpty() || !plain.match(app).hasMatch()
+            || !QDir::isAbsolutePath(dir) || !QDir(dir).exists())
+            continue;
+        GameEntry game;
+        game.id = makeGameId("epic", app);
+        game.title = items.value(item).toObject().value("item").toObject().value("title").toString().simplified();
+        if (game.title.isEmpty())
+            game.title = QFileInfo(dir).fileName();
+        game.source = QStringLiteral("Epic");
+        game.executable = line.value("launchExecutable").toString();
+        game.installPath = languageFolder(dir, game.executable);
+        if (line.value("platform").toString() == "Windows") {
+            const QString prefix = root + "/compat/compatdata/" + app + "/pfx";
+            game.isProton = true;
+            game.protonPrefix = QDir(prefix).exists() ? prefix : QString();
+        }
+        if (plain.match(item).hasMatch() && plain.match(space).hasMatch())
+            game.customLaunchCommand = "xdg-open 'com.epicgames.launcher://apps/" + space + "%3A" + item + "%3A" + app + "?action=launch&silent=true'";
         enrichMetadata(&game);
         results.append(game);
     }
@@ -1321,6 +1403,8 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
                     existing.coverPath = g.coverPath;
                 if (existing.heroCoverPath.isEmpty())
                     existing.heroCoverPath = g.heroCoverPath;
+                if (existing.source == "Epic" && existing.customLaunchCommand.isEmpty())
+                    existing.customLaunchCommand = g.customLaunchCommand;
                 if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
                     existing.protonPrefix = g.protonPrefix;
                     existing.isProton = true;
@@ -1333,6 +1417,8 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
                     existing.coverPath = g.coverPath;
                 if (existing.heroCoverPath.isEmpty())
                     existing.heroCoverPath = g.heroCoverPath;
+                if (existing.source == "Epic" && existing.customLaunchCommand.isEmpty())
+                    existing.customLaunchCommand = g.customLaunchCommand;
                 if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
                     existing.protonPrefix = g.protonPrefix;
                     existing.isProton = true;
@@ -1350,6 +1436,7 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
     mergeList(scanSteam(paths.steamRoot));
     mergeList(scanOmakade(paths.omakadeDb, paths.steamRoot));
     mergeList(scanHeroic(paths.heroicInstalledJson));
+    mergeList(scanEpic(paths.epicInstallations));
     mergeList(scanLutris(paths.lutrisDb));
 
     std::sort(combined.begin(), combined.end(), [](const GameEntry &a, const GameEntry &b) {

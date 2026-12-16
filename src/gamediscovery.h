@@ -12,6 +12,7 @@ struct DiscoveryPaths {
     QString steamRoot;
     QString omakadeDb;
     QString heroicInstalledJson;
+    QString epicInstallations; // Epic's own launcher for Linux
     QString lutrisDb;
     QString customGamesJson;
 
@@ -35,6 +36,7 @@ public:
     static QList<GameEntry> scanSteam(const QString &steamRoot);
     static QList<GameEntry> scanOmakade(const QString &dbPath, const QString &steamRoot = {});
     static QList<GameEntry> scanHeroic(const QString &installedJsonPath);
+    static QList<GameEntry> scanEpic(const QString &installationsPath);
     static QList<GameEntry> scanLutris(const QString &dbPath, const QString &home = QDir::homePath());
     static QList<GameEntry> loadCustomGames(const QString &customGamesJson);
     static bool saveCustomGames(const QString &customGamesJson, const QList<GameEntry> &games);

@@ -4726,6 +4726,43 @@ private slots:
         QCOMPARE(missing, QStringList{"gone.esp"});
     }
 
+    void epicsOwnLauncherShowsItsGames() {
+        QTemporaryDir dir;
+        const QString epic = dir.filePath("eglv2"), games = dir.filePath("Games");
+        const auto line = [](const QString &id, const QString &app, const QString &folder, const QJsonObject &more = {}) {
+            QJsonObject o{{"installationId", id}, {"namespace", "ns" + app}, {"itemId", "item" + app}, {"artifactId", app}, {"dir", folder},
+                          {"platform", "Windows"}, {"version", "1.0"}, {"launchExecutable", "Game.exe"}};
+            for (auto it = more.begin(); it != more.end(); ++it)
+                o.insert(it.key(), it.value());
+            return QJsonDocument(o).toJson(QJsonDocument::Compact) + "\n";
+        };
+        QVERIFY(write(games + "/FalloutNewVegas/Fallout New Vegas English/Data/FalloutNV.esm", "master"));
+        QVERIFY(write(games + "/Other/Game.exe", "exe"));
+        QVERIFY(write(games + "/Addon/a", "a"));
+        QVERIFY(write(games + "/Half/a", "a"));
+        QVERIFY(QDir().mkpath(epic + "/compat/compatdata/5daeb974/pfx"));
+        QVERIFY(write(epic + "/cache/prod/catalog-cache.json", R"({"items":{"item5daeb974":{"item":{"title":"Fallout: New Vegas - Ultimate Edition"}}}})"));
+        QVERIFY(write(epic + "/installations.jsonl",
+                      QByteArray("{\"version\":1,\"entries\":6}\n") + line("A", "5daeb974", games + "/Elsewhere")
+                          + line("A", "5daeb974", games + "/FalloutNewVegas", {{"launchExecutable", "Fallout New Vegas English/FalloutNVLauncher.exe"}, {"complete", false}})
+                          + line("B", "Other", games + "/Other") + line("C", "Addon", games + "/Addon", {{"parentInstallationId", "B"}})
+                          + line("D", "Half", games + "/Half", {{"version", QJsonValue()}}) + line("E", "Gone", games + "/Gone")
+                          + line("F", "x';touch y;'", games + "/Half") + "not json\n"));
+        DiscoveryPaths paths;
+        paths.epicInstallations = epic + "/installations.jsonl";
+        const QList<GameEntry> found = GameDiscovery::discoverAll(paths);
+        QCOMPARE(found.size(), 2);
+        const GameEntry &vegas = found[0];
+        QCOMPARE(vegas.title, QString("Fallout: New Vegas - Ultimate Edition"));
+        QCOMPARE(vegas.installPath, games + "/FalloutNewVegas/Fallout New Vegas English");
+        QCOMPARE(vegas.protonPrefix, epic + "/compat/compatdata/5daeb974/pfx");
+        QCOMPARE(vegas.loaderType, QString("CreationEngine"));
+        QCOMPARE(vegas.nexusDomain, QString("newvegas"));
+        QCOMPARE(vegas.customLaunchCommand,
+                 QString("xdg-open 'com.epicgames.launcher://apps/ns5daeb974%3Aitem5daeb974%3A5daeb974?action=launch&silent=true'"));
+        QCOMPARE(found[1].title, QString("Other"));
+    }
+
     // Found in the real games: New Vegas goes by the dates of the files, whatever its list says.
     void newVegasLoadsModsInTheOrderOfThePack() {
         QTemporaryDir dir;

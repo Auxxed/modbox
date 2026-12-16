@@ -9,7 +9,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 ## What it does
 
 - **Sets up mods in one click.** Modbox works out which mod loader a game needs, downloads it, puts it in the right place and tells Proton to load it. If something is missing, it says what.
-- **Finds your games** in Steam, Heroic, Lutris and Omakade. You can add any other game folder by hand.
+- **Finds your games** in Steam, Heroic, Lutris, Omakade and the Epic Games Launcher for Linux. You can add any other game folder by hand.
 - **Gets mods from Thunderstore and Nexus Mods.** Search either one under **Get Mods**. Mods from Thunderstore come with everything they depend on. With a free Nexus API key, downloads from Nexus land in Modbox too. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
 - **Keeps mods up to date.** **Check updates** looks for newer versions of your mods, and you update them with a click. For mods from Nexus this needs your free Nexus API key, and it only offers a file that Nexus says replaces yours.
 - **Shows which mods clash.** When two mods change the same file, both say so. Click it to see the files and pick the mod that wins. If a mod needs another one that is turned off, **Turn on** is right next to it.

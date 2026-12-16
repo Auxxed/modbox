@@ -90,7 +90,7 @@ Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for 
 Modbox looks for:
 
 - Steam games, in every Steam library, also with Steam from Flatpak
-- Epic games installed with Heroic, also its Flatpak version
+- Epic games installed with Epic's own launcher for Linux or with Heroic, also its Flatpak version
 - Lutris games, also its Flatpak version
 - games in Omakade
 
