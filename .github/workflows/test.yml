@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.*'
+          version: '6.9.*'
           host: mac
           target: desktop
           arch: clang_64
@@ -98,4 +98,6 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
-          ctest --test-dir build -C Release --output-on-failure -V
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --qmldir src build\Release\modbox.exe
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --qmldir src build\Release\modbox_tests.exe
+          & .\build\Release\modbox_tests.exe -o -,txt
