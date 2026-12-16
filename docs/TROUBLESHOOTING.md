@@ -20,7 +20,6 @@ Work down this list and try the game after each step.
 1. **Finish the setup.** If **My Mods** shows **1-Click Mod Setup**, click it. When it's done, the top of a wide window says **Setup ready ✓**.
 2. **Click Play with Mods.** If the header says **Original (no mods)**, your mods are paused.
 3. **Close the game and click Re-apply mods** under **Advanced**. A game update can replace the files a mod needs.
-   <!-- CHECK(safety): what re-apply does after a Steam update -->
 4. **Find out whether the mod loader starts.** Click **Open game folder** and look for its log:
 
    | Loader | Log |
@@ -28,7 +27,6 @@ Work down this list and try the game after each step.
    | BepInEx | `BepInEx/LogOutput.log` |
    | MelonLoader | `MelonLoader/Latest.log` |
    | UE4SS | `UE4SS.log`, next to the game's `.exe` or in a `ue4ss` folder there |
-   <!-- CHECK(loaders): MelonLoader row, and where the UE4SS 4.0.0 log lands -->
 
    - **No log, or an old one:** the loader isn't starting. Go to [the next section](#modbox-cant-find-the-proton-prefix).
    - **A fresh log:** the loader works and a mod is the problem. The log usually names it.
@@ -50,15 +48,13 @@ If **Wire Proton** stays grey, Modbox doesn't know where the prefix is. Pass the
 
 Take it out again when you stop using mods. Modbox doesn't change your launch options, so it can't remove this for you.
 
-<!-- CHECK(loaders): Lutris prefixes; add a line here if some launchers still need this by design -->
-
 ## Setup says no
 
 - **"… is running its Linux version"**: these mods only work in the Windows version. In Steam, open the game's **Properties > Compatibility**, force a Proton version, let the game update, start it once and run setup again.
 - **"… mods need …, which Modbox can't install yet"**: the game uses a mod loader that Modbox doesn't support.
-  <!-- CHECK(loaders): MelonLoader should no longer end up here -->
-- **"… has no mod support Modbox can set up"**: this includes online games with anti-cheat. Modbox won't put a mod loader into those, because that can get your account banned.
-  <!-- CHECK(loaders): new anti-cheat wording -->
+- **"… is an online game with anti-cheat"**: Modbox doesn't put any mods into these, because that can get your account banned. There is no setting to turn this off.
+- **"… uses anti-cheat"**: people do mod this game, but only offline. Don't go online while mods are on.
+- **"… has no mod support Modbox can set up"**: Modbox doesn't know a mod site or loader for this game. You can still drop a mod file onto it.
 
 ## My game isn't in the list
 
@@ -90,7 +86,7 @@ To start one of those from Modbox, enter its command under **Advanced > Custom l
 - Files that the game or a mod loader made while running stay in the game folder, such as logs and settings in `BepInEx`. They do nothing without the loader, and you can delete them after restoring.
 - Mods can change saved games, and Modbox doesn't back those up. Copy your saves before you try big mods.
 
-<!-- CHECK(safety): undo after a Steam update, after an interrupted switch, and with a shared prefix -->
+If Modbox says that it **couldn't restore** a file, close the game, check that its drive is connected and not full, and click **Restore clean game** again. Nothing is lost in the meantime: the originals stay in `backups` until they are back.
 
 If something still looks wrong, let Steam repair the game *after* you click **Restore clean game**: **Properties > Installed Files > Verify integrity of game files**.
 

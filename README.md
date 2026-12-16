@@ -1,65 +1,81 @@
 # Modbox
 
-![Modbox running with live Omarchy theming](docs/screenshot.png)
+![Modbox on the Omarchy desktop](docs/screenshot.png)
 
-**Catch-all, Omarchy-native mod manager** written in **C++17 / Qt 6 / QML** — built to replace sluggish Electron mod managers and unify Steam/Proton, Omakade, Heroic, Lutris, Thunderstore, Nexus Mods, and static recompilations (`gta-sa-ps2-recompiled`, `Zelda64Recomp`, etc.) in one single fast binary + Omarchy bar plugin.
+A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get it ready for mods, add the mods you want and press play. Your original game files are kept, and one click brings them back.
 
-> **Early version (0.1).** One-click setup covers BepInEx (Unity), Lovely + Steamodded (Balatro) and UE4SS (Unreal). Games whose mods need MelonLoader, GDWeave, Northstar or Hell2Modding are recognised but can't be set up yet.
+> **Early version (0.1).** It works, but it's young. Copy your saves before you try big mods: Modbox protects the game's files, not your saved games.
 
-## What makes Modbox different
+## What it does
 
-* **1-click mod setup**: Pick a game and press `S`. Modbox works out which loader it needs (from Thunderstore's dependencies, or from the game's own files: Mono or IL2CPP, 32- or 64-bit), downloads it, puts it where the game loads it and wires the Proton prefix. If something is missing, it says what.
-* **Truly Omarchy-native**: Single C++17 / Qt Quick binary that follows your Omarchy theme (dark & light) and Hyprland window rounding live via the Hyprland event socket, follows Omarchy's configured language (English, with partial Danish and Arabic), and launches in well under half a second.
-* **Universal game discovery**: Automatically detects games across **Steam** (`libraryfolders.vdf` + `appmanifest_*.acf` + `compatdata`), **Omakade** (`library.sqlite3`), **Heroic**, **Lutris**, and any **custom or static recompilation folder**. Automatically infers loader/engine (`BepInEx`, `UE4SS`, `UnrealPak`, `REDengine`, `ASI/DLL`, `Recomp`).
-* **Non-destructive symlink deployment**: Mods are staged in isolation (`~/.local/share/modbox/staging/`) and deployed via priority-ordered symlinks with **Linux case-insensitive path matching**, conflict detection, automatic vanilla file backups, and one-click clean **Vanilla** restoration.
-* **Zero-friction Proton wiring**: Automatically detects required DLL injectors (`winhttp`, `dwmapi`, `version`, `dinput8`, `dsound`, `bink2w64`, etc.), generates `WINEDLLOVERRIDES` and `modbox-launch.sh`, and **patches `compatdata/<appid>/pfx/user.reg` atomically, keeping a record of what was there so it can be put back**, so mods work on launch without manually editing Steam Launch Options.
-* **Thunderstore + Nexus + Local / URL**: Built-in Thunderstore v1 catalog browser with **recursive dependency resolution**, Nexus Mods v1 support (with locally stored personal API key), and local `.zip` / `.7z` / `.rar` / `.pak` / `.dll` / `.asi` / folder / URL installs.
-* **Structured `.cfg` / `.ini` config editor**: Edit BepInEx and mod configs with live switches and fields while preserving comments via atomic `QSaveFile` saves.
-* **Universal Friend Packs + r2modman/Gale Codes + LAN Wi-Fi Share**:
-  * Export **r2modman / Gale profile codes** (`#r2modman` / Thunderstore `legacyprofile`). Importing a code creates the pack but doesn't download its mods yet.
-  * Export self-contained **`.modbox.zip` bundles** that include local/recomp mods, configs, and Proton DLL overrides — not just Thunderstore packages.
-  * Spin up an ephemeral **LAN Wi-Fi HTTP share** in one click so friends or your Steam Deck/HTPC can pull the exact pack directly.
-* **Headless CLI + Omarchy Bar Widget (`auxxed.modbox`)**: Drive everything from scripts, `couch-command`, or the bundled Omarchy bar profile switcher plugin.
+- **Sets up mods in one click.** Modbox works out which mod loader a game needs, downloads it, puts it in the right place and tells Proton to load it. If something is missing, it says what.
+- **Finds your games** in Steam, Heroic, Lutris and Omakade. You can add any other game folder by hand.
+- **Gets mods from Thunderstore**, along with everything they depend on. Nexus Mods works with your own free API key. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
+- **Keeps the original game safe.** Mods are links, not copies, and every file they replace is kept. **Play Original** takes them out again, even if Modbox was closed halfway.
+- **Keeps separate packs** for one game, such as one for playing with friends and one for yourself.
+- **Shares packs with friends** as r2modman and Gale codes, as a file, or directly over your home network.
+- **Follows Omarchy**: your theme, window corners and language (English, Danish and Arabic).
 
-## Keyboard Shortcuts
+## Which games work
+
+| Mods made for | Games | One-click setup |
+|---|---|---|
+| BepInEx | Most Unity games, such as Lethal Company and Valheim | Yes |
+| MelonLoader | Unity games such as Schedule I and BONELAB | Yes |
+| Lovely and Steamodded | Balatro | Yes |
+| UE4SS and `.pak` mods | Unreal games such as Palworld | Yes |
+| GDWeave, Northstar, Return of Modding and others | Webfishing, Titanfall 2, Risk of Rain Returns | Not yet |
+
+Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
+
+Games that run as a Linux version usually can't load these mods. Modbox tells you when to switch one to Proton.
+
+## Install
+
+Download `modbox-mod-manager-….pkg.tar.zst` from the [latest release](https://github.com/Auxxed/modbox/releases/latest) and install it:
+
+```bash
+sudo pacman -U ./modbox-mod-manager-*.pkg.tar.zst
+```
+
+If there is no release yet, or you want the newest changes, build it yourself:
+
+```bash
+sudo pacman -S --needed base-devel cmake git qt6-base qt6-declarative qt6-svg libarchive ttf-dejavu
+git clone https://github.com/Auxxed/modbox && cd modbox
+./bin/test
+cmake --install build --prefix ~/.local
+```
+
+## First steps
+
+1. Start the game once the normal way and quit, so that Proton creates its folder.
+2. Open Modbox, pick the game and click **1-Click Mod Setup**.
+3. Choose mods under **Get Mods**, then click **Play with Mods**.
+
+Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers how to undo everything and how to remove Modbox.
+
+## Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
-| `1` – `3` | Switch tabs (`My Mods`, `Get Mods`, `Share & Settings`) |
-| `↑` / `↓` | Select game |
-| `Space` | Toggle selected mod enabled/disabled |
+| `1` – `3` | My Mods, Get Mods, Share & Settings |
+| `↑` / `↓` | Choose a game |
+| `Space` | Turn the selected mod on or off |
 | `S` | Run 1-click mod setup |
-| `L` | Apply mods and launch game |
-| `A` | Add custom or static recompilation game folder |
+| `L` | Apply mods and start the game |
+| `A` | Add a game folder |
 | `N` | New mod pack |
-| `I` | Install local archive, file, or URL |
-| `R` | Rescan installed games |
-| `/` | Filter games |
-| `?` | Show shortcuts overlay |
-| `Esc` | Close popup / clear status |
+| `I` | Install a file, folder or link |
+| `R` | Look for games again |
+| `/` | Search your games |
+| `?` | Show the shortcuts |
+| `Esc` | Close a dialog or message |
 | `Q` | Quit |
 
-## Headless CLI
+## Bar plugin
 
-Every subcommand runs cleanly without a display and supports `--json`:
-
-```bash
-modbox list --json
-modbox status --json
-modbox profiles "PlateUp!"
-modbox switch "PlateUp!" Vanilla --deploy --auto-proton
-modbox deploy "Palworld" Default --auto-proton
-modbox proton "PlateUp!" --patch
-modbox add-game "GTA SA Recompiled" ~/Games/gta-sa-recomp --loader Recomp
-modbox install "GTA SA Recompiled" ~/Downloads/hd-hud.zip
-modbox snapshot export "PlateUp!" ~/Desktop/coop-pack.modbox.zip
-modbox snapshot import "PlateUp!" ~/Desktop/coop-pack.modbox.zip --profile "Co-op"
-modbox launch "PlateUp!"
-```
-
-## Omarchy Bar Plugin
-
-The companion bar widget lives in [`plugin/`](plugin/):
+Shows which games have mods on, and switches a game between its packs from the Omarchy bar. It needs the app.
 
 ```bash
 cp -r plugin ~/.config/omarchy/plugins/auxxed.modbox
@@ -67,10 +83,23 @@ omarchy plugin validate ~/.config/omarchy/plugins/auxxed.modbox
 omarchy bar put auxxed.modbox --section right
 ```
 
-## Build & Test
+## Command line
+
+Every command works without a window, and `--json` gives output for scripts. A game can be its ID, its title, or a part of the title that fits only one game.
 
 ```bash
-./bin/build
-./bin/test -V
-cmake --install build --prefix ~/.local
+modbox list
+modbox status --json
+modbox install "PlateUp!" ~/Downloads/some-mod.zip
+modbox switch "PlateUp!" Vanilla --deploy --auto-proton
+modbox deploy "Palworld" Default --auto-proton
+modbox undeploy "Palworld" --unpatch-proton
+modbox snapshot export "PlateUp!" ~/Desktop/coop.modbox.zip
+modbox snapshot import "PlateUp!" ~/Desktop/coop.modbox.zip --profile "Co-op"
 ```
+
+## For developers
+
+C++17 and Qt 6 (Qt Quick), one binary. `./bin/test -V` builds it and runs every test. `bin/update-games` refreshes the bundled list of Thunderstore games. `packaging/build-release <folder>` builds the package, and a `v*` tag makes GitHub build it and prepare a draft release.
+
+Modbox is not connected to Thunderstore, Nexus Mods, or the makers of the mod loaders it installs. [MIT licence](LICENSE).
