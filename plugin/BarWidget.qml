@@ -241,173 +241,182 @@ BarWidget {
     owner: root
     open: root.popupOpen
     contentWidth: popup.fittedContentWidth(Style.space(340))
-    contentHeight: popup.fittedContentHeight(cardColumn.implicitHeight)
+    contentHeight: popup.fittedContentHeight(cardColumn.implicitHeight, Style.space(560))
 
-    Column {
-      id: cardColumn
-      width: parent.width
-      spacing: Style.space(8)
+    // Scrolls when many modded games make the list taller than the card.
+    Flickable {
+      anchors.fill: parent
+      contentHeight: cardColumn.implicitHeight
+      interactive: contentHeight > height
+      boundsBehavior: Flickable.StopAtBounds
+      clip: true
 
-      Row {
+      Column {
+        id: cardColumn
         width: parent.width
         spacing: Style.space(8)
 
-        Text {
-          textFormat: Text.PlainText
-          text: strings.t("title")
-          color: Commons.Color.popups.text
-          font.family: Style.font.family
-          font.pixelSize: Style.font.subtitle
-          font.bold: true
-          width: parent.width - openBtn.implicitWidth - Style.space(8)
-          elide: Text.ElideRight
-          anchors.verticalCenter: parent.verticalCenter
-        }
-
-        Rectangle {
-          id: openBtn
-          implicitWidth: openLabel.implicitWidth + Style.space(14)
-          implicitHeight: openLabel.implicitHeight + Style.space(6)
-          radius: Style.cornerRadius
-          color: Commons.Color.accent
+        Row {
+          width: parent.width
+          spacing: Style.space(8)
 
           Text {
-            id: openLabel
-            anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: strings.t("open_app")
-            color: Commons.Color.background
+            text: strings.t("title")
+            color: Commons.Color.popups.text
             font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Style.font.subtitle
             font.bold: true
+            width: parent.width - openBtn.implicitWidth - Style.space(8)
+            elide: Text.ElideRight
+            anchors.verticalCenter: parent.verticalCenter
           }
 
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.openModbox()
-          }
-        }
-      }
+          Rectangle {
+            id: openBtn
+            implicitWidth: openLabel.implicitWidth + Style.space(14)
+            implicitHeight: openLabel.implicitHeight + Style.space(6)
+            radius: Style.cornerRadius
+            color: Commons.Color.accent
 
-      Text {
-        visible: root.message !== ""
-        width: parent.width
-        textFormat: Text.PlainText
-        text: root.message
-        color: Commons.Color.muted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        wrapMode: Text.Wrap
-      }
-
-      Text {
-        visible: root.games.length === 0 && !root.loading && root.problem === ""
-        width: parent.width
-        textFormat: Text.PlainText
-        text: strings.t("empty")
-        color: Commons.Color.muted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        wrapMode: Text.Wrap
-      }
-
-      Repeater {
-        model: root.games
-        delegate: Rectangle {
-          id: gameCard
-          required property var modelData
-          width: cardColumn.width
-          implicitHeight: gameCol.implicitHeight + Style.space(12)
-          radius: Style.cornerRadius
-          color: Qt.rgba(1, 1, 1, 0.04)
-
-          Column {
-            id: gameCol
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Style.space(6)
-            spacing: Style.space(4)
-
-            Row {
-              width: parent.width
-              spacing: Style.space(6)
-
-              Text {
-                textFormat: Text.PlainText
-                text: gameCard.modelData.title
-                horizontalAlignment: Text.AlignLeft // set, so that it mirrors in Arabic
-                color: Commons.Color.popups.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-                font.bold: true
-                width: parent.width - modsText.implicitWidth - Style.space(6)
-                elide: Text.ElideRight
-              }
-
-              Text {
-                id: modsText
-                textFormat: Text.PlainText
-                text: gameCard.modelData.mods > 0
-                      ? strings.tn("mods_on", gameCard.modelData.mods).arg(Commons.I18n.formatNumber(gameCard.modelData.mods))
-                      : ""
-                color: Commons.Color.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
+            Text {
+              id: openLabel
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: strings.t("open_app")
+              color: Commons.Color.background
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
             }
 
-            Flow {
-              width: parent.width
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.openModbox()
+            }
+          }
+        }
+
+        Text {
+          visible: root.message !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.message
+          color: Commons.Color.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.Wrap
+        }
+
+        Text {
+          visible: root.games.length === 0 && !root.loading && root.problem === ""
+          width: parent.width
+          textFormat: Text.PlainText
+          text: strings.t("empty")
+          color: Commons.Color.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          wrapMode: Text.Wrap
+        }
+
+        Repeater {
+          model: root.games
+          delegate: Rectangle {
+            id: gameCard
+            required property var modelData
+            width: cardColumn.width
+            implicitHeight: gameCol.implicitHeight + Style.space(12)
+            radius: Style.cornerRadius
+            color: Qt.rgba(1, 1, 1, 0.04)
+
+            Column {
+              id: gameCol
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Style.space(6)
               spacing: Style.space(4)
 
-              Repeater {
-                model: gameCard.modelData.packs
-                delegate: Rectangle {
-                  id: packChip
-                  required property string modelData
-                  readonly property bool inUse: modelData === gameCard.modelData.deployed
-                  implicitWidth: Math.min(packText.implicitWidth + Style.space(12), gameCol.width)
-                  implicitHeight: packText.implicitHeight + Style.space(4)
-                  radius: Style.cornerRadius
-                  color: inUse ? Commons.Color.accent : Qt.rgba(1, 1, 1, 0.06)
-                  opacity: actionProc.running ? 0.5 : 1
+              Row {
+                width: parent.width
+                spacing: Style.space(6)
 
-                  Text {
-                    id: packText
-                    anchors.centerIn: parent
-                    width: Math.min(implicitWidth, gameCol.width - Style.space(12))
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    text: root.packLabel(packChip.modelData)
-                    color: packChip.inUse ? Commons.Color.background : Commons.Color.popups.text
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
-                    font.bold: packChip.inUse
-                  }
+                Text {
+                  textFormat: Text.PlainText
+                  text: gameCard.modelData.title
+                  horizontalAlignment: Text.AlignLeft // set, so that it mirrors in Arabic
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  width: parent.width - modsText.implicitWidth - Style.space(6)
+                  elide: Text.ElideRight
+                }
 
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.switchPack(gameCard.modelData, packChip.modelData)
+                Text {
+                  id: modsText
+                  textFormat: Text.PlainText
+                  text: gameCard.modelData.mods > 0
+                        ? strings.tn("mods_on", gameCard.modelData.mods).arg(Commons.I18n.formatNumber(gameCard.modelData.mods))
+                        : ""
+                  color: Commons.Color.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: gameCard.modelData.packs
+                  delegate: Rectangle {
+                    id: packChip
+                    required property string modelData
+                    readonly property bool inUse: modelData === gameCard.modelData.deployed
+                    implicitWidth: Math.min(packText.implicitWidth + Style.space(12), gameCol.width)
+                    implicitHeight: packText.implicitHeight + Style.space(4)
+                    radius: Style.cornerRadius
+                    color: inUse ? Commons.Color.accent : Qt.rgba(1, 1, 1, 0.06)
+                    opacity: actionProc.running ? 0.5 : 1
+
+                    Text {
+                      id: packText
+                      anchors.centerIn: parent
+                      width: Math.min(implicitWidth, gameCol.width - Style.space(12))
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                      text: root.packLabel(packChip.modelData)
+                      color: packChip.inUse ? Commons.Color.background : Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: packChip.inUse
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.switchPack(gameCard.modelData, packChip.modelData)
+                    }
                   }
                 }
               }
             }
           }
         }
-      }
 
-      Text {
-        visible: root.hiddenGames > 0
-        width: parent.width
-        textFormat: Text.PlainText
-        text: strings.tn("more", root.hiddenGames).arg(Commons.I18n.formatNumber(root.hiddenGames))
-        color: Commons.Color.muted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        wrapMode: Text.Wrap
+        Text {
+          visible: root.hiddenGames > 0
+          width: parent.width
+          textFormat: Text.PlainText
+          text: strings.tn("more", root.hiddenGames).arg(Commons.I18n.formatNumber(root.hiddenGames))
+          color: Commons.Color.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.Wrap
+        }
       }
     }
   }
