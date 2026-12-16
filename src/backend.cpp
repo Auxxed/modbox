@@ -373,9 +373,10 @@ bool Backend::needsDeploy() const {
     return m_currentState.needsDeploy();
 }
 
-bool Backend::profileHasLoader(const ProfileEntry &profile) {
-    return std::any_of(profile.mods.cbegin(), profile.mods.cend(), [](const ModEntry &m) {
-        return m.enabled && !StoreClient::loaderFamily(m.id).isEmpty();
+bool Backend::profileHasLoader(const ProfileEntry &profile, const QString &loaderType) {
+    // A stray mod can bring the other Unity loader along, which doesn't make this game's work.
+    return std::any_of(profile.mods.cbegin(), profile.mods.cend(), [&](const ModEntry &m) {
+        return m.enabled && StoreClient::loaderFamily(m.id).compare(loaderType, Qt::CaseInsensitive) == 0;
     });
 }
 
@@ -389,7 +390,7 @@ bool Backend::modSetupReady() const {
         const bool vanilla = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0;
         const bool installed = std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(),
                                            [&](const ProfileEntry &p) {
-                                               return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p);
+                                               return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p, g->loaderType);
                                            })
                                || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
                                    && QDir(g->installPath + "/BepInEx/core").exists())
@@ -1137,16 +1138,20 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
         setStatus(tr("Added and enabled %1 mods — ready to play!").arg(installedCount));
 }
 
+// Never put a mod loader into an online game, also when it is linked to a mod page by hand.
+bool Backend::refusedForAntiCheat(const GameEntry &game) {
+    if (game.modsBlocked)
+        setStatus(tr("%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get "
+                     "your account banned.").arg(game.title), true);
+    return game.modsBlocked;
+}
+
 void Backend::runOneClickSetup() {
     const GameEntry *g = selectedGame();
     if (!g || m_busy || !m_setup.gameId.isEmpty())
         return;
-    // Never put a mod loader into an online game: anti-cheat bans for it.
-    if (g->modsBlocked) {
-        setStatus(tr("%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get "
-                     "your account banned.").arg(g->title), true);
+    if (refusedForAntiCheat(*g))
         return;
-    }
     if (!g->modsAvailable) {
         setStatus(tr("%1 has no mod support Modbox can set up.").arg(g->title), true);
         return;
@@ -1302,7 +1307,7 @@ void Backend::finishSetup() {
 
 void Backend::installStorePackage(const QString &fullName) {
     const GameEntry *g = selectedGame();
-    if (!g)
+    if (!g || refusedForAntiCheat(*g))
         return;
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
         m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));

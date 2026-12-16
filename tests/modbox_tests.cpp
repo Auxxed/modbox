@@ -725,6 +725,9 @@ private slots:
         QVERIFY(!backend.busy());
         QVERIFY(backend.statusError());
         QVERIFY2(backend.statusMessage().contains("anti-cheat"), qPrintable(backend.statusMessage()));
+        backend.clearStatus();
+        backend.installStorePackage("a-Mod");
+        QVERIFY2(backend.statusMessage().contains("anti-cheat"), qPrintable(backend.statusMessage()));
     }
 
     void findsThePrefixLutrisFallsBackTo() {

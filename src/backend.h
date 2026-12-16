@@ -253,7 +253,8 @@ private:
     void installSetupPackages(QList<StorePackage> packages);
     void failSetup(const QString &message);
     void finishSetup();
-    static bool profileHasLoader(const ProfileEntry &profile);
+    static bool profileHasLoader(const ProfileEntry &profile, const QString &loaderType);
+    bool refusedForAntiCheat(const GameEntry &game);
 
     struct QueuedDownload {
         GameEntry game;
