@@ -15,6 +15,7 @@
 #include <QTimer>
 
 #include "deployer.h"
+#include "logreader.h"
 #include "packsync.h"
 #include "protonbridge.h"
 
@@ -56,6 +57,12 @@ void printHelp() {
         << "  modbox list [--json]                                List discovered games\n"
         << "  modbox status [--json]                              Compact bar/script status\n"
         << "  modbox profiles <game> [--json]                     List profiles for a game\n"
+        << "  modbox mods <game> [--profile <name>] [--json]      List mods in load order\n"
+        << "  modbox conflicts <game> [--profile <name>] [--json] Inspect overlapping mod files\n"
+        << "  modbox toggle <game> <mod> [--on|--off] [--profile <name>] [--deploy] [--auto-proton] [--json]\n"
+        << "  modbox remove <game> <mod> [--profile <name>] [--deploy] [--auto-proton] [--json]\n"
+        << "  modbox log <game> [--lines <n>] [--json]            Show recent mod loader log lines\n"
+        << "  modbox doctor [game] [--json]                       Check game health, links, and Proton setup\n"
         << "  modbox switch <game> <profile> [--deploy] [--auto-proton] [--json]\n"
         << "  modbox deploy <game> [profile] [--auto-proton] [--json]\n"
         << "  modbox undeploy <game> [--unpatch-proton] [--json]\n"
@@ -77,7 +84,7 @@ QString optionValue(const QStringList &args, const QString &flag, const QString 
 
 QStringList positionalArgs(const QStringList &args) {
     static const QSet<QString> valueFlags = {
-        "--profile", "--loader", "--thunderstore", "--nexus", "--launch", "--data-dir",
+        "--profile", "--loader", "--thunderstore", "--nexus", "--launch", "--data-dir", "--lines",
     };
     QStringList pos;
     for (int i = 1; i < args.size(); ++i) {
@@ -116,6 +123,33 @@ bool findGame(const QList<GameEntry> &games, const QString &query, GameEntry *ou
     err << "More than one game matches \"" << query << "\". Use the ID:\n";
     for (const GameEntry &g : std::as_const(similar))
         err << "  " << g.id << "\t" << g.title << "\n";
+    return false;
+}
+
+bool findMod(const ProfileEntry &profile, const QString &query, ModEntry *out, QTextStream &err) {
+    const QString q = query.trimmed();
+    QList<ModEntry> similar;
+    for (const ModEntry &m : profile.mods) {
+        if (m.id.startsWith(Deployer::packSettingsPrefix()))
+            continue;
+        if (!q.isEmpty() && (m.id.compare(q, Qt::CaseInsensitive) == 0 || m.name.compare(q, Qt::CaseInsensitive) == 0)) {
+            *out = m;
+            return true;
+        }
+        if (!q.isEmpty() && (m.name.contains(q, Qt::CaseInsensitive) || m.id.contains(q, Qt::CaseInsensitive)))
+            similar.append(m);
+    }
+    if (similar.size() == 1) {
+        *out = similar.first();
+        return true;
+    }
+    if (similar.isEmpty()) {
+        err << "Mod not found: " << query << "\n";
+        return false;
+    }
+    err << "More than one mod matches \"" << query << "\". Use the ID:\n";
+    for (const ModEntry &m : std::as_const(similar))
+        err << "  " << shown(m.id) << "\t" << shown(m.name) << "\n";
     return false;
 }
 
@@ -246,8 +280,8 @@ bool Cli::handles(const QStringList &arguments) {
     if (cmd == "open")
         return false;
     static const QSet<QString> commands = {
-        "list", "status", "profiles", "switch", "deploy", "undeploy",
-        "proton", "install", "add-game", "snapshot", "launch",
+        "list", "status", "profiles", "mods", "conflicts", "toggle", "remove", "log", "doctor",
+        "switch", "deploy", "undeploy", "proton", "install", "add-game", "snapshot", "launch",
         "--help", "-h", "help", "--version", "-v",
     };
     // Qt's own options and nxm:// links belong to the window. Anything else is a mistyped command.
@@ -381,6 +415,320 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             }
         }
         return 0;
+    }
+
+    if (cmd == "mods") {
+        if (pos.size() < 2) {
+            err << "Usage: modbox mods <game> [--profile <name>] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        const GameModState st = deployer.loadState(game.id);
+        const QString profName = packNamed(st, optionValue(arguments, "--profile", st.activeProfile));
+        const ProfileEntry *prof = st.findProfile(profName);
+        if (!prof) {
+            err << "Profile not found: " << profName << "\n";
+            return 1;
+        }
+        QList<ModEntry> sorted;
+        for (const ModEntry &m : prof->mods) {
+            if (!m.id.startsWith(Deployer::packSettingsPrefix()))
+                sorted.append(m);
+        }
+        std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
+            return a.priority < b.priority;
+        });
+        if (json) {
+            QJsonArray arr;
+            for (const ModEntry &m : sorted)
+                arr.append(m.toJson());
+            printJson(QJsonObject{{"gameId", game.id}, {"profile", prof->name}, {"mods", arr}});
+        } else {
+            if (sorted.isEmpty())
+                out << "No mods in " << prof->name << ".\n";
+            for (const ModEntry &m : sorted) {
+                out << (m.enabled ? "[on]  " : "[off] ")
+                    << shown(m.id) << "\t" << shown(m.name) << " v" << shown(m.version)
+                    << "\t(" << m.files.size() << " files"
+                    << (m.conflicts.isEmpty() ? QString() : QStringLiteral(", %1 overlaps").arg(m.conflicts.size()))
+                    << ")\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "conflicts") {
+        if (pos.size() < 2) {
+            err << "Usage: modbox conflicts <game> [--profile <name>] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        const GameModState st = deployer.loadState(game.id);
+        const QString profName = packNamed(st, optionValue(arguments, "--profile", st.activeProfile));
+        const ProfileEntry *prof = st.findProfile(profName);
+        if (!prof) {
+            err << "Profile not found: " << profName << "\n";
+            return 1;
+        }
+        QList<ModEntry> enabled;
+        for (const ModEntry &m : prof->mods) {
+            if (m.enabled && !m.id.startsWith(Deployer::packSettingsPrefix()))
+                enabled.append(m);
+        }
+        std::sort(enabled.begin(), enabled.end(), [](const ModEntry &a, const ModEntry &b) {
+            return a.priority < b.priority;
+        });
+        QHash<QString, QList<const ModEntry *>> ownersByPath;
+        QHash<QString, QString> displayPath;
+        for (const ModEntry &m : enabled) {
+            for (const QString &f : m.files) {
+                const QString key = f.toLower();
+                if (!displayPath.contains(key))
+                    displayPath.insert(key, f);
+                ownersByPath[key].append(&m);
+            }
+        }
+        QStringList keys = ownersByPath.keys();
+        keys.sort();
+        QJsonArray items;
+        for (const QString &key : keys) {
+            const QList<const ModEntry *> owners = ownersByPath.value(key);
+            if (owners.size() < 2)
+                continue;
+            QJsonArray modIds, modNames;
+            for (const ModEntry *o : owners) {
+                modIds.append(o->id);
+                modNames.append(o->name);
+            }
+            items.append(QJsonObject{
+                {"path", displayPath.value(key)},
+                {"winnerId", owners.last()->id},
+                {"winnerName", owners.last()->name},
+                {"modIds", modIds},
+                {"modNames", modNames},
+            });
+        }
+        if (json) {
+            printJson(QJsonObject{{"gameId", game.id}, {"profile", prof->name}, {"conflictCount", items.size()}, {"items", items}});
+        } else if (items.isEmpty()) {
+            out << "No overlapping files in " << prof->name << ".\n";
+        } else {
+            for (const QJsonValue &v : items) {
+                const QJsonObject item = v.toObject();
+                QStringList names;
+                for (const QJsonValue &n : item.value("modNames").toArray())
+                    names << shown(n.toString());
+                out << shown(item.value("path").toString()) << "\twinner=" << shown(item.value("winnerName").toString())
+                    << "\tmods=[" << names.join(", ") << "]\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "toggle") {
+        if (pos.size() < 3) {
+            err << "Usage: modbox toggle <game> <mod> [--on|--off] [--profile <name>] [--deploy] [--auto-proton] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        const GameModState st = deployer.loadState(game.id);
+        const QString profName = packNamed(st, optionValue(arguments, "--profile", st.activeProfile));
+        const ProfileEntry *prof = st.findProfile(profName);
+        if (!prof) {
+            err << "Profile not found: " << profName << "\n";
+            return 1;
+        }
+        ModEntry mod;
+        if (!findMod(*prof, pos[2], &mod, err))
+            return 1;
+        const bool nextEnabled = arguments.contains("--on") ? true : arguments.contains("--off") ? false : !mod.enabled;
+        QString error;
+        if (!deployer.setModEnabled(game.id, prof->name, mod.id, nextEnabled, &error)) {
+            err << error << "\n";
+            return 1;
+        }
+        DeployResult deployRes;
+        const bool shouldDeploy = arguments.contains("--deploy");
+        if (shouldDeploy) {
+            deployRes = deployer.deployProfile(game, prof->name, arguments.contains("--auto-proton"));
+            if (!deployRes.ok) {
+                err << deployRes.message << "\n";
+                return 1;
+            }
+        }
+        const QJsonObject res{
+            {"ok", true},
+            {"gameId", game.id},
+            {"profile", prof->name},
+            {"modId", mod.id},
+            {"enabled", nextEnabled},
+            {"deployed", shouldDeploy},
+        };
+        if (json)
+            printJson(res);
+        else
+            out << (nextEnabled ? "Enabled " : "Disabled ") << shown(mod.name) << " in " << prof->name << ".\n";
+        return 0;
+    }
+
+    if (cmd == "remove") {
+        if (pos.size() < 3) {
+            err << "Usage: modbox remove <game> <mod> [--profile <name>] [--deploy] [--auto-proton] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        const GameModState st = deployer.loadState(game.id);
+        const QString profName = packNamed(st, optionValue(arguments, "--profile", st.activeProfile));
+        const ProfileEntry *prof = st.findProfile(profName);
+        if (!prof) {
+            err << "Profile not found: " << profName << "\n";
+            return 1;
+        }
+        ModEntry mod;
+        if (!findMod(*prof, pos[2], &mod, err))
+            return 1;
+        QString error;
+        if (!deployer.removeMod(game.id, prof->name, mod.id, &error)) {
+            err << error << "\n";
+            return 1;
+        }
+        DeployResult deployRes;
+        const bool shouldDeploy = arguments.contains("--deploy");
+        if (shouldDeploy) {
+            deployRes = deployer.deployProfile(game, prof->name, arguments.contains("--auto-proton"));
+            if (!deployRes.ok) {
+                err << deployRes.message << "\n";
+                return 1;
+            }
+        }
+        const QJsonObject res{
+            {"ok", true},
+            {"gameId", game.id},
+            {"profile", prof->name},
+            {"modId", mod.id},
+            {"deployed", shouldDeploy},
+        };
+        if (json)
+            printJson(res);
+        else
+            out << "Removed " << shown(mod.name) << " from " << prof->name << ".\n";
+        return 0;
+    }
+
+    if (cmd == "log") {
+        if (pos.size() < 2) {
+            err << "Usage: modbox log <game> [--lines <n>] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        bool okLines = false;
+        const int maxLines = optionValue(arguments, "--lines").toInt(&okLines);
+        const QList<LoaderLogEntry> logs = LogReader::discoverLogs(game);
+        if (logs.isEmpty()) {
+            if (json)
+                printJson(QJsonObject{{"ok", false}, {"gameId", game.id}, {"logs", QJsonArray()}});
+            else
+                out << "No mod loader log found for " << shown(game.title) << ".\n";
+            return 1;
+        }
+        const LoaderLogSnippet snip = LogReader::readTail(logs.first(), okLines && maxLines > 0 ? maxLines : LogReader::defaultMaxLines);
+        if (json) {
+            QJsonArray all;
+            for (const LoaderLogEntry &e : logs)
+                all.append(QJsonObject{{"label", e.label}, {"path", e.path}, {"totalBytes", e.totalBytes}});
+            printJson(QJsonObject{
+                {"ok", snip.ok},
+                {"gameId", game.id},
+                {"label", snip.label},
+                {"path", snip.path},
+                {"truncated", snip.truncated},
+                {"totalBytes", snip.totalBytes},
+                {"text", snip.text},
+                {"logs", all},
+            });
+        } else {
+            out << "=== " << shown(snip.label) << " (" << snip.path << ") ===\n" << snip.text << "\n";
+        }
+        return snip.ok ? 0 : 1;
+    }
+
+    if (cmd == "doctor") {
+        QList<GameEntry> targets;
+        if (pos.size() >= 2) {
+            GameEntry game;
+            if (!findGame(games, pos[1], &game, err))
+                return 1;
+            targets.append(game);
+        } else {
+            targets = games;
+        }
+        QJsonArray reports;
+        int totalIssues = 0;
+        for (const GameEntry &g : targets) {
+            const GameModState st = deployer.loadState(g.id);
+            const ProfileEntry *prof = st.findProfile(st.activeProfile);
+            QStringList issues;
+            if (!QDir(g.installPath).exists())
+                issues << QStringLiteral("Game folder is missing: ") + g.installPath;
+            if (!GameDiscovery::flatpakMaySee(g.flatpak, deployer.dataRoot()))
+                issues << QStringLiteral("Flatpak launcher (%1) cannot read Modbox's folder.").arg(g.flatpak);
+            if (prof && !prof->isVanilla) {
+                for (const ModEntry &m : prof->mods) {
+                    if (m.enabled && !QDir(m.stagingPath).exists())
+                        issues << QStringLiteral("Staged files are missing for %1.").arg(shown(m.name));
+                }
+            }
+            // Check recorded deployed symlinks for broken targets.
+            QFile recFile(deployer.deploymentRecordPath(g.id));
+            if (recFile.open(QIODevice::ReadOnly)) {
+                const QJsonObject rec = QJsonDocument::fromJson(recFile.readAll()).object();
+                const QString folder = rec.value("installPath").toString(g.installPath);
+                int brokenLinks = 0;
+                for (const QJsonValue &v : rec.value("deployed").toArray()) {
+                    const QFileInfo fi(folder + "/" + v.toString());
+                    if (fi.isSymLink() && !fi.exists())
+                        ++brokenLinks;
+                }
+                if (brokenLinks > 0)
+                    issues << QStringLiteral("%1 deployed mod link(s) point to missing files.").arg(brokenLinks);
+            }
+            const ProtonReport pr = ProtonBridge::inspect(g, prof ? *prof : ProfileEntry{}, deployer.dataRoot());
+            if (prof && !prof->isVanilla && !pr.effectiveOverrides.isEmpty() && !pr.prefixPatched && !pr.steamLaunchWired && !st.launchOptionSet) {
+                issues << (pr.prefixExists
+                               ? QStringLiteral("Proton overrides are not wired yet.")
+                               : QStringLiteral("Proton prefix not created yet; start the game once first."));
+            }
+            if (st.needsDeploy())
+                issues << QStringLiteral("Active pack has unapplied changes (run modbox deploy).");
+
+            totalIssues += issues.size();
+            reports.append(QJsonObject{
+                {"gameId", g.id},
+                {"title", g.title},
+                {"ok", issues.isEmpty()},
+                {"issues", QJsonArray::fromStringList(issues)},
+            });
+            if (!json && (!issues.isEmpty() || targets.size() == 1)) {
+                out << shown(g.title) << " [" << g.id << "]: " << (issues.isEmpty() ? "OK\n" : "\n");
+                for (const QString &issue : issues)
+                    out << "  - " << issue << "\n";
+            }
+        }
+        if (json)
+            printJson(QJsonObject{{"ok", totalIssues == 0}, {"issueCount", totalIssues}, {"games", reports}});
+        else if (totalIssues == 0 && targets.size() != 1)
+            out << "All " << targets.size() << " games look healthy.\n";
+        return totalIssues == 0 ? 0 : 1;
     }
 
     if (cmd == "switch") {

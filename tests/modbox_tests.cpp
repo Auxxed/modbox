@@ -37,6 +37,7 @@
 #include "deployer.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "logreader.h"
 #include "packsync.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
@@ -4916,6 +4917,162 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         QTRY_VERIFY(!dialog->property("opened").toBool());
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void configEditorPreservesSymlinksCrLfAndDiscoversNewLoaders() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("Game");
+        const QString stagingDir = dir.filePath("staging/mod1");
+        const QString outsideFile = dir.filePath("outside.cfg");
+        QVERIFY(write(stagingDir + "/BepInEx/config/Hero.cfg", "[Main]\r\nEnabled = true\r\n"));
+        QVERIFY(write(gameDir + "/UserData/MelonPreferences.cfg", "[Melon]\nDebug = false\n"));
+        QVERIFY(write(gameDir + "/Data/SKSE/Plugins/SkyUI.ini", "[UI]\nScale = 1.0\n"));
+        QVERIFY(write(outsideFile, "[Secret]\nKey = value\n"));
+        QVERIFY(QDir().mkpath(gameDir + "/BepInEx/config"));
+        QVERIFY(QFile::link(stagingDir + "/BepInEx/config/Hero.cfg", gameDir + "/BepInEx/config/Hero.cfg"));
+        QVERIFY(QFile::link(outsideFile, gameDir + "/BepInEx/config/escape.cfg"));
+
+        GameEntry game;
+        game.id = "custom-game";
+        game.installPath = gameDir;
+        ModEntry mod;
+        mod.id = "mod1";
+        mod.enabled = true;
+        mod.stagingPath = stagingDir;
+        ProfileEntry prof;
+        prof.name = "Default";
+        prof.mods = {mod};
+
+        const QStringList found = ConfigEditor::discoverConfigFiles(game, prof);
+        QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("Hero.cfg"); }));
+        QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("MelonPreferences.cfg"); }));
+        QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("SkyUI.ini"); }));
+        QVERIFY(std::none_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("escape.cfg"); }));
+
+        // Updating via the game symlink preserves the symlink, writes the staged target, preserves CRLF, and strips newlines.
+        QString err;
+        QVERIFY2(ConfigEditor::updateConfigValue(gameDir + "/BepInEx/config/Hero.cfg", "Main", "Enabled", "false\nInjected = 1", &err), qPrintable(err));
+        QVERIFY(QFileInfo(gameDir + "/BepInEx/config/Hero.cfg").isSymLink());
+        const QByteArray updated = read(stagingDir + "/BepInEx/config/Hero.cfg");
+        QVERIFY2(updated.contains("Enabled = falseInjected = 1\r\n"), updated.constData());
+        QVERIFY(!updated.contains("\nInjected"));
+    }
+
+    void logReaderFindsLogsSafelyAndBoundsHugeFiles() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("Game");
+        const QString prefix = dir.filePath("pfx");
+        const QString outside = dir.filePath("secret.log");
+        QVERIFY(write(outside, "TOP SECRET\n"));
+        QVERIFY(QDir().mkpath(gameDir + "/BepInEx"));
+        // Malicious symlink pointing outside the game folder must be ignored.
+        QVERIFY(QFile::link(outside, gameDir + "/BepInEx/LogOutput.log"));
+
+        // Huge MelonLoader log with ANSI escape codes (> 64 KB).
+        QByteArray huge;
+        for (int i = 0; i < 4000; ++i)
+            huge += "\x1b[32mLine " + QByteArray::number(i) + " padding-padding-padding-padding\x1b[0m\n";
+        QVERIFY(write(gameDir + "/MelonLoader/Latest.log", huge));
+        QVERIFY(write(prefix + "/drive_c/users/steamuser/Documents/My Games/Skyrim Special Edition/SKSE/skse64.log", "SKSE64 runtime\n"));
+
+        GameEntry game;
+        game.id = "custom-game";
+        game.installPath = gameDir;
+        game.protonPrefix = prefix;
+
+        const QList<LoaderLogEntry> logs = LogReader::discoverLogs(game);
+        QVERIFY(std::none_of(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "BepInEx"; }));
+        QVERIFY(std::any_of(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "MelonLoader"; }));
+        QVERIFY(std::any_of(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "SKSE"; }));
+
+        const auto melonIt = std::find_if(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "MelonLoader"; });
+        QVERIFY(melonIt != logs.cend());
+        const LoaderLogSnippet snip = LogReader::readTail(*melonIt, 10);
+        QVERIFY(snip.ok);
+        QVERIFY(snip.truncated);
+        QCOMPARE(snip.text.split('\n').size(), 10);
+        QVERIFY(!snip.text.contains("\x1b["));
+        QVERIFY(snip.text.endsWith("Line 3999 padding-padding-padding-padding"));
+    }
+
+    void cliModsConflictsToggleRemoveLogAndDoctor() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("Game");
+        const QString prefix = dir.filePath("pfx");
+        const QString dataDir = dir.filePath("data");
+        QVERIFY(write(gameDir + "/game.exe", peHeader(0x8664)));
+        QVERIFY(write(gameDir + "/BepInEx/LogOutput.log", "Loaded mod OK\n"));
+        QVERIFY(write(prefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        const QString modA = dir.filePath("Alpha");
+        const QString modB = dir.filePath("Bravo");
+        QVERIFY(write(modA + "/plugins/shared.dll", "a"));
+        QVERIFY(write(modB + "/plugins/shared.dll", "b"));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dataDir + "/custom-games.json";
+        GameEntry game;
+        game.id = "custom-cli";
+        game.title = "CliGame";
+        game.installPath = gameDir;
+        game.protonPrefix = prefix;
+        game.isProton = true;
+        game.loaderType = "BepInEx";
+        game.isCustom = true;
+        QString err;
+        QVERIFY(Backend::saveCustomGame(paths, Deployer(dataDir), &game, &err));
+
+        auto runCli = [&](const QStringList &args) {
+            QProcess p;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("XDG_DATA_HOME", dir.filePath("xdg"));
+            p.setProcessEnvironment(env);
+            QStringList full = args;
+            full << "--data-dir" << dataDir;
+            p.start(QStringLiteral(MODBOX_BINARY), full);
+            p.waitForFinished(15000);
+            return std::make_pair(p.exitCode(), p.readAllStandardOutput());
+        };
+        // Save custom game into XDG path where Cli::run looks by default too.
+        DiscoveryPaths xdgPaths;
+        xdgPaths.customGamesJson = dir.filePath("xdg/modbox/custom-games.json");
+        QVERIFY(GameDiscovery::saveCustomGames(xdgPaths.customGamesJson, {game}));
+
+        QCOMPARE(runCli({"install", "CliGame", modA}).first, 0);
+        QCOMPARE(runCli({"install", "CliGame", modB}).first, 0);
+        QCOMPARE(runCli({"deploy", "CliGame", "--auto-proton"}).first, 0);
+
+        auto [modsCode, modsOut] = runCli({"mods", "CliGame", "--json"});
+        QCOMPARE(modsCode, 0);
+        QCOMPARE(QJsonDocument::fromJson(modsOut).object().value("mods").toArray().size(), 2);
+
+        auto [confCode, confOut] = runCli({"conflicts", "CliGame", "--json"});
+        QCOMPARE(confCode, 0);
+        const QJsonObject confObj = QJsonDocument::fromJson(confOut).object();
+        QCOMPARE(confObj.value("conflictCount").toInt(), 1);
+        QCOMPARE(confObj.value("items").toArray().first().toObject().value("winnerId").toString(), QString("Bravo"));
+
+        auto [logCode, logOut] = runCli({"log", "CliGame", "--json"});
+        QCOMPARE(logCode, 0);
+        QVERIFY(QJsonDocument::fromJson(logOut).object().value("text").toString().contains("Loaded mod OK"));
+
+        auto [docOkCode, docOkOut] = runCli({"doctor", "CliGame", "--json"});
+        QCOMPARE(docOkCode, 0);
+        QCOMPARE(QJsonDocument::fromJson(docOkOut).object().value("ok").toBool(), true);
+
+        QCOMPARE(runCli({"toggle", "CliGame", "Bravo", "--off", "--deploy", "--json"}).first, 0);
+        QCOMPARE(read(gameDir + "/BepInEx/plugins/shared.dll"), QByteArray("a"));
+
+        QCOMPARE(runCli({"remove", "CliGame", "Bravo", "--deploy", "--json"}).first, 0);
+        auto [modsAfterCode, modsAfterOut] = runCli({"mods", "CliGame", "--json"});
+        QCOMPARE(modsAfterCode, 0);
+        QCOMPARE(QJsonDocument::fromJson(modsAfterOut).object().value("mods").toArray().size(), 1);
+
+        // Break Alpha's staging folder and confirm `doctor` catches both missing staging and broken link!
+        const GameModState st = Deployer(dataDir).loadState(game.id);
+        QVERIFY(QDir(st.findProfile("Default")->mods.first().stagingPath).removeRecursively());
+        auto [docBadCode, docBadOut] = runCli({"doctor", "CliGame", "--json"});
+        QCOMPARE(docBadCode, 1);
+        QVERIFY(QJsonDocument::fromJson(docBadOut).object().value("issueCount").toInt() >= 2);
     }
 };
 

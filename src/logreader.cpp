@@ -1,0 +1,132 @@
+#include "logreader.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSet>
+#include <algorithm>
+
+#include "deployer.h"
+
+namespace {
+
+bool isInside(const QString &canonicalPath, const QString &canonicalRoot) {
+    if (canonicalPath.isEmpty() || canonicalRoot.isEmpty())
+        return false;
+    return canonicalPath == canonicalRoot || canonicalPath.startsWith(canonicalRoot + "/");
+}
+
+QString sanitizeLogText(QString text) {
+    static const QRegularExpression ansi(QStringLiteral("\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)"));
+    text.replace("\r\n", "\n");
+    text.replace('\r', '\n');
+    text.remove(ansi);
+    QString clean;
+    clean.reserve(text.size());
+    for (const QChar c : text) {
+        if (c == '\n' || c == '\t' || (!c.isNull() && c.category() != QChar::Other_Control))
+            clean.append(c);
+    }
+    return clean;
+}
+
+} // namespace
+
+QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
+    QList<LoaderLogEntry> found;
+    QSet<QString> seen;
+
+    const QString gameCanon = game.installPath.isEmpty() ? QString() : QFileInfo(game.installPath).canonicalFilePath();
+    const QString prefixCanon = game.protonPrefix.isEmpty() ? QString() : QFileInfo(game.protonPrefix).canonicalFilePath();
+
+    auto addIfSafe = [&](const QString &label, const QString &candidate, const QString &rootCanon) {
+        if (candidate.isEmpty() || rootCanon.isEmpty())
+            return;
+        const QFileInfo fi(candidate);
+        if (!fi.exists() || !fi.isFile())
+            return;
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty() || seen.contains(canon) || !isInside(canon, rootCanon))
+            return;
+        seen.insert(canon);
+        found.append({label, canon, fi.size()});
+    };
+
+    auto addInGame = [&](const QString &label, const QString &relative) {
+        if (game.installPath.isEmpty())
+            return;
+        const QString resolved = game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, relative);
+        addIfSafe(label, resolved, gameCanon);
+    };
+
+    auto addInPrefix = [&](const QString &label, const QString &relative) {
+        if (game.protonPrefix.isEmpty())
+            return;
+        const QString resolved = game.protonPrefix + "/" + Deployer::resolveCaseInsensitivePath(game.protonPrefix, relative);
+        addIfSafe(label, resolved, prefixCanon);
+    };
+
+    addInGame(QStringLiteral("BepInEx"), QStringLiteral("BepInEx/LogOutput.log"));
+    addInGame(QStringLiteral("MelonLoader"), QStringLiteral("MelonLoader/Latest.log"));
+    addInGame(QStringLiteral("GDWeave"), QStringLiteral("GDWeave/GDWeave.log"));
+    if (const QString win64 = Deployer::findUnrealWin64Dir(game.installPath); !win64.isEmpty())
+        addInGame(QStringLiteral("UE4SS"), win64 + "/ue4ss/UE4SS.log");
+
+    // Lovely (Balatro) writes timestamped logs under AppData/Roaming/Balatro/mods/lovely/log/.
+    if (!game.protonPrefix.isEmpty() && game.loaderType == "Lovely") {
+        const QString logDirPath = game.protonPrefix + "/"
+                                   + Deployer::resolveCaseInsensitivePath(game.protonPrefix, "drive_c/users/steamuser/AppData/Roaming/Balatro/mods/lovely/log");
+        const QDir logDir(logDirPath);
+        if (logDir.exists()) {
+            QFileInfoList logs = logDir.entryInfoList({"*.log"}, QDir::Files, QDir::Time);
+            if (!logs.isEmpty())
+                addIfSafe(QStringLiteral("Lovely"), logs.first().absoluteFilePath(), prefixCanon);
+        }
+    }
+
+    // Script extender logs in Proton's My Games folder.
+    if (!game.protonPrefix.isEmpty()) {
+        addInPrefix(QStringLiteral("SKSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Skyrim Special Edition/SKSE/skse64.log"));
+        addInPrefix(QStringLiteral("SKSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Skyrim/SKSE/skse.log"));
+        addInPrefix(QStringLiteral("F4SE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Fallout4/F4SE/f4se.log"));
+        addInPrefix(QStringLiteral("SFSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Starfield/SFSE/sfse.log"));
+    }
+
+    return found;
+}
+
+LoaderLogSnippet LogReader::readTail(const LoaderLogEntry &entry, int maxLines) {
+    LoaderLogSnippet out;
+    out.label = entry.label;
+    out.path = entry.path;
+
+    QFile file(entry.path);
+    if (!file.open(QIODevice::ReadOnly))
+        return out;
+
+    const qint64 total = file.size();
+    out.totalBytes = total;
+    if (total > maxReadBytes) {
+        file.seek(total - maxReadBytes);
+        out.truncated = true;
+    }
+    const QByteArray raw = file.read(maxReadBytes);
+    file.close();
+
+    QString text = sanitizeLogText(QString::fromUtf8(raw));
+    QStringList lines = text.split('\n');
+    if (out.truncated && lines.size() > 1)
+        lines.removeFirst(); // Drop partial first line after mid-file seek
+    while (!lines.isEmpty() && lines.last().isEmpty())
+        lines.removeLast();
+
+    const int limit = std::max(1, maxLines);
+    if (lines.size() > limit) {
+        lines = lines.mid(lines.size() - limit);
+        out.truncated = true;
+    }
+    out.text = lines.join('\n');
+    out.ok = true;
+    return out;
+}

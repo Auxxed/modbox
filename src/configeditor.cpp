@@ -13,9 +13,17 @@
 
 namespace {
 
+constexpr qint64 kMaxConfigBytes = 8 * 1024 * 1024;
+
 bool isSupportedConfigExt(const QString &path) {
     const QString lower = path.toLower();
     return lower.endsWith(".cfg") || lower.endsWith(".ini") || lower.endsWith(".toml");
+}
+
+bool isUnderRoot(const QString &canonicalPath, const QString &canonicalRoot) {
+    if (canonicalPath.isEmpty() || canonicalRoot.isEmpty())
+        return false;
+    return canonicalPath == canonicalRoot || canonicalPath.startsWith(canonicalRoot + "/");
 }
 
 QString inferType(const QString &value, const QString &hintLine) {
@@ -34,12 +42,30 @@ QString inferType(const QString &value, const QString &hintLine) {
 } // namespace
 
 QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const ProfileEntry &profile) {
+    // Only edit files whose real target lives inside the game folder or an enabled mod's staging folder.
+    QStringList allowedRoots;
+    if (!game.installPath.isEmpty()) {
+        if (const QString canon = QFileInfo(game.installPath).canonicalFilePath(); !canon.isEmpty())
+            allowedRoots << canon;
+    }
+    for (const ModEntry &m : profile.mods) {
+        if (!m.enabled || m.stagingPath.isEmpty())
+            continue;
+        if (const QString canon = QFileInfo(m.stagingPath).canonicalFilePath(); !canon.isEmpty())
+            allowedRoots << canon;
+    }
+
     // Deployed files are links to the staged ones, so the same file turns up under both paths.
     QSet<QString> found, seen;
     auto add = [&](const QString &path) {
         const QFileInfo info(path);
         const QString real = info.canonicalFilePath();
-        if (real.isEmpty() || seen.contains(real))
+        if (real.isEmpty() || !QFileInfo(real).isFile() || seen.contains(real))
+            return;
+        const bool safe = std::any_of(allowedRoots.cbegin(), allowedRoots.cend(), [&](const QString &root) {
+            return isUnderRoot(real, root);
+        });
+        if (!safe)
             return;
         seen.insert(real);
         found.insert(info.absoluteFilePath());
@@ -54,10 +80,20 @@ QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const Profi
                 add(path);
         }
     };
+    auto scanGameSub = [&](const QString &relative) {
+        if (game.installPath.isEmpty())
+            return;
+        const QString resolved = game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, relative);
+        scanDir(resolved);
+    };
 
     // Standard config locations inside game root.
-    scanDir(game.installPath + "/BepInEx/config");
-    scanDir(game.installPath + "/mods");
+    scanGameSub(QStringLiteral("BepInEx/config"));
+    scanGameSub(QStringLiteral("UserData"));
+    scanGameSub(QStringLiteral("mods"));
+    scanGameSub(QStringLiteral("Data/SKSE/Plugins"));
+    scanGameSub(QStringLiteral("Data/F4SE/Plugins"));
+    scanGameSub(QStringLiteral("Data/SFSE/Plugins"));
     if (QFileInfo::exists(game.installPath + "/doorstop_config.ini"))
         add(game.installPath + "/doorstop_config.ini");
     if (const QString win64 = Deployer::findUnrealWin64Dir(game.installPath); !win64.isEmpty())
@@ -69,12 +105,19 @@ QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const Profi
             continue;
         scanDir(m.stagingPath + "/config");
         scanDir(m.stagingPath + "/BepInEx/config");
+        scanDir(m.stagingPath + "/UserData");
+        scanDir(m.stagingPath + "/Data/SKSE/Plugins");
+        scanDir(m.stagingPath + "/Data/F4SE/Plugins");
+        scanDir(m.stagingPath + "/Data/SFSE/Plugins");
     }
 
     QStringList list = found.values();
     auto isLoaders = [](const QString &path) {
         const QString name = QFileInfo(path).fileName();
-        return name.compare("BepInEx.cfg", Qt::CaseInsensitive) == 0 || name.compare("doorstop_config.ini", Qt::CaseInsensitive) == 0;
+        return name.compare("BepInEx.cfg", Qt::CaseInsensitive) == 0
+               || name.compare("doorstop_config.ini", Qt::CaseInsensitive) == 0
+               || name.compare("MelonPreferences.cfg", Qt::CaseInsensitive) == 0
+               || name.compare("UE4SS-settings.ini", Qt::CaseInsensitive) == 0;
     };
     std::sort(list.begin(), list.end(), [&](const QString &a, const QString &b) {
         const bool loaderA = isLoaders(a), loaderB = isLoaders(b);
@@ -152,14 +195,31 @@ bool ConfigEditor::updateConfigValue(const QString &filePath,
                                      const QString &key,
                                      const QString &newValue,
                                      QString *error) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    // Deployed settings are symlinks into staging: edit the real target so the symlink stays intact.
+    const QFileInfo fi(filePath);
+    const QString targetPath = fi.isSymLink() && !fi.canonicalFilePath().isEmpty() ? fi.canonicalFilePath() : filePath;
+    if (QFileInfo(targetPath).size() > kMaxConfigBytes) {
+        if (error)
+            *error = QStringLiteral("Config file is too large to edit safely: ") + filePath;
+        return false;
+    }
+
+    QString cleanValue = newValue;
+    cleanValue.remove('\r').remove('\n');
+
+    QFile file(targetPath);
+    if (!file.open(QIODevice::ReadOnly)) {
         if (error)
             *error = QStringLiteral("Cannot open config file: ") + filePath;
         return false;
     }
-    QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
+    const QByteArray raw = file.readAll();
     file.close();
+
+    const bool useCrLf = raw.contains("\r\n");
+    QString text = QString::fromUtf8(raw);
+    text.replace("\r\n", "\n");
+    QStringList lines = text.split('\n');
 
     QString currentSection = QStringLiteral("General");
     bool updated = false;
@@ -173,7 +233,7 @@ bool ConfigEditor::updateConfigValue(const QString &filePath,
             continue;
         const int eq = line.indexOf('=');
         if (eq > 0 && currentSection == section && line.left(eq).trimmed() == key) {
-            line = line.left(eq + 1) + " " + newValue;
+            line = line.left(eq + 1) + " " + cleanValue;
             updated = true;
             break;
         }
@@ -185,14 +245,14 @@ bool ConfigEditor::updateConfigValue(const QString &filePath,
         return false;
     }
 
-    QSaveFile out(filePath);
+    const QByteArray outBytes = lines.join(useCrLf ? QStringLiteral("\r\n") : QStringLiteral("\n")).toUtf8();
+    QSaveFile out(targetPath);
     out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!out.open(QIODevice::WriteOnly) || out.write(outBytes) != outBytes.size()) {
         if (error)
             *error = QStringLiteral("Cannot save config file: ") + out.errorString();
         return false;
     }
-    out.write(lines.join('\n').toUtf8());
     if (!out.commit()) {
         if (error)
             *error = QStringLiteral("Atomic save failed: ") + out.errorString();
