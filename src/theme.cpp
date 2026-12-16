@@ -41,6 +41,19 @@ double luminance(const QColor &c) {
     return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
 }
 
+// The color, moved towards black or white until it stands out this much from the surface.
+QColor standOut(const QColor &color, const QColor &surface, double wanted) {
+    const QColor end = Theme::textOn(surface);
+    QColor found = color;
+    for (int step = 1; step <= 20 && Theme::contrast(found, surface) < wanted; ++step) {
+        const float t = step / 20.f;
+        found = QColor::fromRgbF(color.redF() + (end.redF() - color.redF()) * t,
+                                 color.greenF() + (end.greenF() - color.greenF()) * t,
+                                 color.blueF() + (end.blueF() - color.blueF()) * t).toRgb();
+    }
+    return found;
+}
+
 } // namespace
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
@@ -181,9 +194,30 @@ QVariantMap Theme::colors() const {
     return colors;
 }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
 QColor Theme::accentForeground() const {
-    return luminance(accent()) > .179 ? QColor("black") : QColor("white");
+    return textOn(accent());
+}
+
+QColor Theme::panel() const {
+    const auto it = m_colors.constFind("lighter_background");
+    return it != m_colors.constEnd() ? *it : background();
+}
+
+QColor Theme::outline() const {
+    return standOut(standOut(selection(), panel(), 1.5), background(), 1.5);
+}
+
+double Theme::contrast(const QColor &a, const QColor &b) {
+    const double one = luminance(a), other = luminance(b);
+    return (std::max(one, other) + .05) / (std::min(one, other) + .05);
+}
+
+QColor Theme::textOn(const QColor &surface) {
+    return luminance(surface) > .179 ? QColor("black") : QColor("white");
+}
+
+QColor Theme::readable(const QColor &color, const QColor &surface) {
+    return standOut(color, surface, textContrast);
 }
 
 void Theme::reload() {

@@ -21,6 +21,16 @@ class Theme : public QObject {
     Q_PROPERTY(bool light READ light NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
 
+    // Cards, the sidebar, and the row that is picked in a list.
+    Q_PROPERTY(QColor panel READ panel NOTIFY changed)
+    Q_PROPERTY(QColor selection READ selection NOTIFY changed)
+    // Themes pick `muted` for decoration, not for reading. These two keep its and the accent's
+    // character but always read on the background and on a panel.
+    Q_PROPERTY(QColor secondaryText READ secondaryText NOTIFY changed)
+    Q_PROPERTY(QColor accentText READ accentText NOTIFY changed)
+    // The edge of a button, which has to show in themes whose selection is the panel's own color.
+    Q_PROPERTY(QColor outline READ outline NOTIFY changed)
+
 public:
     // Tests pass a temp directory, a fake hyprctl, and their own event socket.
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {},
@@ -34,6 +44,19 @@ public:
     QVariantMap colors() const;
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
+    QColor panel() const;
+    QColor selection() const { return color("selection"); }
+    QColor secondaryText() const { return readable(readable(color("muted"), panel()), background()); }
+    QColor accentText() const { return readable(readable(accent(), panel()), background()); }
+    QColor outline() const;
+
+    // WCAG contrast between two colors, from 1 (the same) to 21.
+    static double contrast(const QColor &a, const QColor &b);
+    static constexpr double textContrast = 4.5;
+    // Black or white, whichever reads on this color.
+    Q_INVOKABLE static QColor textOn(const QColor &surface);
+    // The color itself where it reads as text, otherwise the nearest shade of it that does.
+    Q_INVOKABLE static QColor readable(const QColor &color, const QColor &surface);
 
     struct Palette {
         QHash<QString, QColor> colors;
