@@ -28,6 +28,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool modSetupReady READ modSetupReady NOTIFY profileStateChanged)
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
+    Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
@@ -77,6 +78,7 @@ public:
     bool modSetupReady() const;
     QString modSetupSummary() const;
     QVariantList mods() const;
+    int outdatedModCount() const;
     QVariantMap protonReport() const;
 
     QVariantList storePackages() const;
@@ -93,7 +95,7 @@ public:
     QString storeUnavailableReason() const { return m_storeUnavailableReason; }
     QString storeStatus() const { return m_storeStatus; }
 
-    QStringList configFiles() const { return m_configFiles; }
+    QStringList configFiles() const;
     int selectedConfigIndex() const { return m_selectedConfigIndex; }
     void setSelectedConfigIndex(int index);
     QVariantList configFields() const;
@@ -125,6 +127,7 @@ public:
                                    const QString &thunderstoreSlug,
                                    const QString &nexusDomain,
                                    const QString &launchCommand);
+    Q_INVOKABLE bool removeCustomGame(const QString &gameId);
     Q_INVOKABLE void updateGameSettings(const QString &thunderstoreSlug,
                                         const QString &nexusDomain,
                                         const QString &loaderType,
@@ -144,6 +147,9 @@ public:
 
     // Storefront actions
     Q_INVOKABLE void refreshStore(bool forceRefresh = false);
+    Q_INVOKABLE void checkModUpdates();
+    Q_INVOKABLE void updateMod(const QString &modId);
+    Q_INVOKABLE void updateAllMods();
     Q_INVOKABLE void installStorePackage(const QString &fullName);
     Q_INVOKABLE void runOneClickSetup();
     Q_INVOKABLE void loadThunderstoreCommunities();
@@ -192,6 +198,9 @@ private:
     bool isShown(const QString &source, const QString &community) const;
     QList<GameEntry> filteredGames() const;
     void reloadCurrentGameState();
+    void loadCachedUpdateCatalog(const GameEntry *game);
+    QStringList enabledDependentsOf(const ProfileEntry &profile, const QString &modId) const;
+    static bool isNewerVersion(const QString &installedVer, const QString &latestVer);
     void clearStore();
     void reloadConfigs();
     void setStatus(const QString &message, bool isError = false);
@@ -214,6 +223,9 @@ private:
     ProtonReport m_protonReport;
 
     QList<StorePackage> m_rawCatalog;
+    QHash<QString, StorePackage> m_updateCatalog; // Latest known Thunderstore packages for the selected game
+    QString m_updateCatalogSlug;
+    QString m_checkingUpdatesSlug;
     QList<ThunderstoreCommunity> m_communities;
     bool m_rematchGames = false;   // No community list yet at startup: match again once it arrives
     QString m_storeGameId;         // The game the store fields below belong to

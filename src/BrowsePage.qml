@@ -205,8 +205,12 @@ Item {
                         // Nexus only starts downloads from its own site; they come back as nxm:// links.
                         AccentButton {
                             readonly property bool onNexus: modelData.source === "nexus"
-                            text: modelData.installed ? qsTr("Added ✓") : onNexus ? qsTr("Get on Nexus ↗") : qsTr("Add")
-                            highlighted: !modelData.installed
+                            readonly property bool hasUpdate: Boolean(modelData.updateAvailable)
+                            text: hasUpdate ? qsTr("Update")
+                                  : modelData.installed ? qsTr("Added ✓")
+                                  : onNexus ? qsTr("Get on Nexus ↗")
+                                  : qsTr("Add")
+                            highlighted: !modelData.installed || hasUpdate
                             enabled: !backend.busy
                             onClicked: onNexus ? Qt.openUrlExternally(modelData.packageUrl + "?tab=files")
                                                : backend.installStorePackage(modelData.fullName)

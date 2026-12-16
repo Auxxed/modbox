@@ -1,5 +1,7 @@
 #include "configeditor.h"
 
+#include "deployer.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -47,6 +49,12 @@ QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const Profi
     scanDir(game.installPath + "/mods");
     if (QFileInfo::exists(game.installPath + "/doorstop_config.ini"))
         found.insert(QFileInfo(game.installPath + "/doorstop_config.ini").absoluteFilePath());
+    const QString unrealWin64 = Deployer::findUnrealWin64Dir(game.installPath);
+    if (!unrealWin64.isEmpty()) {
+        const QString ue4ssIni = game.installPath + "/" + unrealWin64 + "/ue4ss/UE4SS-settings.ini";
+        if (QFileInfo::exists(ue4ssIni))
+            found.insert(QFileInfo(ue4ssIni).absoluteFilePath());
+    }
 
     // Also include configs bundled inside staged mods of the active profile.
     for (const ModEntry &m : profile.mods) {

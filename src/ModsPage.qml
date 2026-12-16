@@ -114,6 +114,20 @@ Item {
                 elide: Text.ElideRight
             }
             Button {
+                visible: (backend.currentGame.thunderstoreSlug || "") !== "" && backend.outdatedModCount === 0
+                enabled: !backend.busy
+                text: qsTr("Check updates")
+                Material.roundedScale: theme.radius
+                onClicked: backend.checkModUpdates()
+            }
+            AccentButton {
+                visible: backend.outdatedModCount > 0
+                enabled: !backend.busy
+                text: qsTr("Update all (%1)").arg(backend.outdatedModCount)
+                highlighted: true
+                onClicked: backend.updateAllMods()
+            }
+            Button {
                 text: qsTr("Add mod file")
                 Material.roundedScale: theme.radius
                 onClicked: page.openInstallDialog()
@@ -191,7 +205,9 @@ Item {
                                 }
                                 BadgePill {
                                     visible: modelData.conflicts && modelData.conflicts.length > 0
-                                    text: qsTr("Overlaps another mod")
+                                    text: modelData.conflictSummary
+                                          ? qsTr("Overlaps: %1").arg(modelData.conflictSummary)
+                                          : qsTr("Overlaps another mod")
                                     pillColor: theme.colors.yellow || "#d19a66"
                                     textColor: "#111111"
                                 }
@@ -207,6 +223,32 @@ Item {
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
+                        }
+
+                        AccentButton {
+                            visible: Boolean(modelData.updateAvailable)
+                            enabled: !backend.busy
+                            text: qsTr("Update → v%1").arg(modelData.latestVersion || "")
+                            highlighted: true
+                            onClicked: backend.updateMod(modelData.id)
+                        }
+
+                        ToolButton {
+                            visible: backend.mods.length > 1
+                            enabled: index > 0
+                            text: "↑"
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Move earlier in load order")
+                            onClicked: backend.moveMod(modelData.id, -1)
+                        }
+
+                        ToolButton {
+                            visible: backend.mods.length > 1
+                            enabled: index < backend.mods.length - 1
+                            text: "↓"
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Move later in load order (wins file overlaps)")
+                            onClicked: backend.moveMod(modelData.id, 1)
                         }
 
                         Button {

@@ -4,6 +4,8 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -15,6 +17,17 @@
 #include "cli.h"
 #include "theme.h"
 #include "translator.h"
+
+namespace {
+
+QString ipcServerName() {
+    QString user = qEnvironmentVariable("USER");
+    if (user.isEmpty())
+        user = QStringLiteral("default");
+    return QStringLiteral("modbox-ipc-") + user;
+}
+
+} // namespace
 
 int main(int argc, char *argv[]) {
     QStringList arguments;
@@ -36,6 +49,30 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("modbox");
     app.setWindowIcon(QIcon::fromTheme("modbox", QIcon(":/modbox.svg")));
 
+    QString nxmArg;
+    for (int i = 1; i < arguments.size(); ++i) {
+        if (arguments[i].startsWith("nxm://", Qt::CaseInsensitive)) {
+            nxmArg = arguments[i];
+            break;
+        }
+    }
+
+    // Forward nxm:// links (or focus) to an already-running Modbox window instead of spawning duplicates.
+    const bool screenshotRun = !qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT").isEmpty();
+    const QString serverName = ipcServerName();
+    if (!screenshotRun) {
+        QLocalSocket probe;
+        probe.connectToServer(serverName);
+        if (probe.waitForConnected(200)) {
+            const QByteArray msg = nxmArg.isEmpty() ? QByteArray("FOCUS\n") : (nxmArg.toUtf8() + "\n");
+            probe.write(msg);
+            probe.flush();
+            probe.waitForBytesWritten(500);
+            probe.disconnectFromServer();
+            return 0;
+        }
+    }
+
     QQuickStyle::setStyle("Material");
 
     Translator translator;
@@ -54,14 +91,33 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    // Handle nxm:// mod download links passed by the browser via xdg-mime.
-    for (int i = 1; i < arguments.size(); ++i) {
-        if (arguments[i].startsWith("nxm://", Qt::CaseInsensitive)) {
-            QTimer::singleShot(150, &backend, [&backend, link = arguments[i]]() {
-                backend.handleNxmLink(link);
+    QLocalServer ipcServer;
+    if (!screenshotRun) {
+        QLocalServer::removeServer(serverName);
+        if (ipcServer.listen(serverName)) {
+            QObject::connect(&ipcServer, &QLocalServer::newConnection, &app, [&ipcServer, &backend, &engine]() {
+                while (QLocalSocket *sock = ipcServer.nextPendingConnection()) {
+                    QObject::connect(sock, &QLocalSocket::readyRead, sock, [sock, &backend, &engine]() {
+                        const QString payload = QString::fromUtf8(sock->readAll()).trimmed();
+                        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+                            window->show();
+                            window->raise();
+                            window->requestActivate();
+                        }
+                        if (payload.startsWith("nxm://", Qt::CaseInsensitive))
+                            backend.handleNxmLink(payload);
+                    });
+                    QObject::connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+                }
             });
-            break;
         }
+    }
+
+    // Handle nxm:// mod download links passed by the browser via xdg-mime.
+    if (!nxmArg.isEmpty()) {
+        QTimer::singleShot(150, &backend, [&backend, nxmArg]() {
+            backend.handleNxmLink(nxmArg);
+        });
     }
 
     // `omarchy agent look app` runs the app offscreen with these set.

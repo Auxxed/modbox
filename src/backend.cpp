@@ -54,6 +54,27 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                     m_storeStatus = tr("%1 mods available on %2").arg(packages.size()).arg(source);
                     emit storeChanged();
                 }
+                if (source == "thunderstore") {
+                    const GameEntry *cur = selectedGame();
+                    if (cur && !cur->thunderstoreSlug.isEmpty()
+                        && community.compare(cur->thunderstoreSlug, Qt::CaseInsensitive) == 0) {
+                        m_updateCatalog.clear();
+                        m_updateCatalogSlug = cur->thunderstoreSlug.toLower();
+                        for (const StorePackage &pkg : packages)
+                            m_updateCatalog.insert(pkg.fullName.toLower(), pkg);
+                        emit profileStateChanged();
+                        emit storeChanged();
+                    }
+                    if (!m_checkingUpdatesSlug.isEmpty()
+                        && community.compare(m_checkingUpdatesSlug, Qt::CaseInsensitive) == 0) {
+                        m_checkingUpdatesSlug.clear();
+                        const int count = outdatedModCount();
+                        if (count > 0)
+                            setStatus(tr("%1 mod update(s) available.").arg(count));
+                        else
+                            setStatus(tr("All mods are up to date."));
+                    }
+                }
                 if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
                     && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0) {
                     m_setup.catalogSlug.clear();
@@ -76,6 +97,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                     m_storeStatus.clear();
                     emit storeChanged();
                 }
+                if (source == "thunderstore" && !m_checkingUpdatesSlug.isEmpty()
+                    && community.compare(m_checkingUpdatesSlug, Qt::CaseInsensitive) == 0) {
+                    m_checkingUpdatesSlug.clear();
+                    setStatus(reason, true);
+                }
                 if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
                     && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0)
                     failSetup(reason);
@@ -95,6 +121,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                     m_rawCatalog.clear();
                     m_storeStatus.clear();
                     emit storeChanged();
+                }
+                if (source == "thunderstore" && !m_checkingUpdatesSlug.isEmpty()
+                    && community.compare(m_checkingUpdatesSlug, Qt::CaseInsensitive) == 0) {
+                    m_checkingUpdatesSlug.clear();
+                    setStatus(message, true);
                 }
                 if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
                     && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0)
@@ -483,6 +514,84 @@ QString Backend::modSetupSummary() const {
     return tr("This game has no standard mod loader. Modbox links the mods you drop here straight into the game folder.");
 }
 
+bool Backend::isNewerVersion(const QString &installedVer, const QString &latestVer) {
+    QString a = installedVer.trimmed();
+    QString b = latestVer.trimmed();
+    if (a.startsWith('v', Qt::CaseInsensitive))
+        a.remove(0, 1);
+    if (b.startsWith('v', Qt::CaseInsensitive))
+        b.remove(0, 1);
+    if (b.isEmpty() || a.compare(b, Qt::CaseInsensitive) == 0)
+        return false;
+    if (a.isEmpty())
+        return true;
+    const QStringList pa = a.split('.');
+    const QStringList pb = b.split('.');
+    const qsizetype n = std::max(pa.size(), pb.size());
+    for (qsizetype i = 0; i < n; ++i) {
+        const QString sa = i < pa.size() ? pa[i] : QStringLiteral("0");
+        const QString sb = i < pb.size() ? pb[i] : QStringLiteral("0");
+        bool okA = false, okB = false;
+        const long long na = sa.toLongLong(&okA);
+        const long long nb = sb.toLongLong(&okB);
+        if (okA && okB) {
+            if (na != nb)
+                return nb > na;
+        } else if (sa != sb) {
+            return sb > sa;
+        }
+    }
+    return false;
+}
+
+void Backend::loadCachedUpdateCatalog(const GameEntry *game) {
+    const QString slug = game ? game->thunderstoreSlug.trimmed().toLower() : QString();
+    if (slug.isEmpty()) {
+        m_updateCatalog.clear();
+        m_updateCatalogSlug.clear();
+        return;
+    }
+    if (slug == m_updateCatalogSlug && !m_updateCatalog.isEmpty())
+        return;
+    m_updateCatalog.clear();
+    m_updateCatalogSlug = slug;
+    QFile cached(m_deployer.dataRoot() + "/cache/thunderstore-" + slug + ".json");
+    if (!cached.open(QIODevice::ReadOnly))
+        return;
+    const QList<StorePackage> pkgs = StoreClient::parseThunderstoreCatalog(cached.readAll());
+    for (const StorePackage &pkg : pkgs)
+        m_updateCatalog.insert(pkg.fullName.toLower(), pkg);
+}
+
+QStringList Backend::enabledDependentsOf(const ProfileEntry &profile, const QString &modId) const {
+    QStringList dependents;
+    for (const ModEntry &other : profile.mods) {
+        if (!other.enabled || other.id.compare(modId, Qt::CaseInsensitive) == 0)
+            continue;
+        for (const QString &dep : other.dependencies) {
+            const QString depId = StoreClient::stripVersionFromDepString(dep);
+            if (depId.compare(modId, Qt::CaseInsensitive) == 0) {
+                dependents << other.name;
+                break;
+            }
+        }
+    }
+    return dependents;
+}
+
+int Backend::outdatedModCount() const {
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!p || p->isVanilla || m_updateCatalog.isEmpty())
+        return 0;
+    int count = 0;
+    for (const ModEntry &m : p->mods) {
+        const auto it = m_updateCatalog.constFind(m.id.toLower());
+        if (it != m_updateCatalog.cend() && isNewerVersion(m.version, it->latestVersion))
+            ++count;
+    }
+    return count;
+}
+
 QVariantList Backend::mods() const {
     QVariantList out;
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
@@ -492,6 +601,9 @@ QVariantList Backend::mods() const {
     std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
         return a.priority < b.priority;
     });
+    QHash<QString, QString> nameById;
+    for (const ModEntry &m : sorted)
+        nameById.insert(m.id, m.name);
     auto friendlyKind = [](const QString &k) {
         if (k == "unreal_pak") return QStringLiteral("Unreal .pak");
         if (k == "bepinex") return QStringLiteral("BepInEx");
@@ -505,6 +617,17 @@ QVariantList Backend::mods() const {
     for (const ModEntry &m : sorted) {
         QVariantMap map = m.toVariantMap();
         map.insert("kindLabel", friendlyKind(m.installKind));
+        QStringList conflictNames;
+        for (const QString &cid : m.conflicts) {
+            const QString label = nameById.value(cid, cid);
+            if (!conflictNames.contains(label))
+                conflictNames << label;
+        }
+        map.insert("conflictSummary", conflictNames.join(", "));
+        const auto it = m_updateCatalog.constFind(m.id.toLower());
+        const bool hasUpdate = it != m_updateCatalog.cend() && isNewerVersion(m.version, it->latestVersion);
+        map.insert("updateAvailable", hasUpdate);
+        map.insert("latestVersion", hasUpdate ? it->latestVersion : m.version);
         out.append(map);
     }
     return out;
@@ -515,10 +638,10 @@ QVariantMap Backend::protonReport() const {
 }
 
 QVariantList Backend::storePackages() const {
-    QSet<QString> installedIds;
+    QHash<QString, QString> installedVersionById;
     if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
         for (const ModEntry &m : p->mods)
-            installedIds.insert(m.id.toLower());
+            installedVersionById.insert(m.id.toLower(), m.version);
     }
 
     const QList<StorePackage> filtered = StoreClient::filterAndSort(m_rawCatalog, m_storeQuery, m_storeSort);
@@ -526,8 +649,11 @@ QVariantList Backend::storePackages() const {
     const int limit = std::min<int>(filtered.size(), 80);
     for (int i = 0; i < limit; ++i) {
         StorePackage pkg = filtered[i];
-        pkg.installed = installedIds.contains(pkg.fullName.toLower());
-        out.append(pkg.toVariantMap());
+        const auto it = installedVersionById.constFind(pkg.fullName.toLower());
+        pkg.installed = (it != installedVersionById.cend());
+        QVariantMap map = pkg.toVariantMap();
+        map.insert("updateAvailable", pkg.installed && isNewerVersion(it.value(), pkg.latestVersion));
+        out.append(map);
     }
     return out;
 }
@@ -604,6 +730,14 @@ void Backend::setStoreSort(const QString &sort) {
         return;
     m_storeSort = sort;
     emit storeChanged();
+}
+
+QStringList Backend::configFiles() const {
+    QStringList names;
+    names.reserve(m_configFiles.size());
+    for (const QString &path : m_configFiles)
+        names << QFileInfo(path).fileName();
+    return names;
 }
 
 void Backend::setSelectedConfigIndex(int index) {
@@ -728,6 +862,7 @@ void Backend::reloadCurrentGameState() {
     m_protonReport = ProtonBridge::inspect(*selectedGame(),
                                            active ? *active : ProfileEntry{},
                                            m_deployer.dataRoot());
+    loadCachedUpdateCatalog(selectedGame());
     reloadConfigs();
     emit linkedCommunityChanged();
     emit gamesChanged();
@@ -813,6 +948,32 @@ bool Backend::addCustomGame(const QString &title,
     return true;
 }
 
+bool Backend::removeCustomGame(const QString &gameId) {
+    QList<GameEntry> custom = GameDiscovery::loadCustomGames(m_paths.customGamesJson);
+    QString removedTitle;
+    const GameEntry *found = gameById(gameId);
+    const GameEntry target = found ? *found : GameEntry{};
+    const qsizetype before = custom.size();
+    custom.removeIf([&](const GameEntry &g) {
+        if (g.id == gameId) {
+            removedTitle = g.title;
+            return true;
+        }
+        return false;
+    });
+    if (custom.size() == before)
+        return false;
+    if (!target.id.isEmpty())
+        m_deployer.undeploy(target, m_autoPatchProton);
+    if (!GameDiscovery::saveCustomGames(m_paths.customGamesJson, custom)) {
+        setStatus(tr("Failed to save custom game."), true);
+        return false;
+    }
+    rescanGames();
+    setStatus(tr("Removed %1").arg(removedTitle));
+    return true;
+}
+
 void Backend::updateGameSettings(const QString &thunderstoreSlug,
                                  const QString &nexusDomain,
                                  const QString &loaderType,
@@ -875,11 +1036,14 @@ void Backend::deleteProfile(const QString &name) {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
+    const GameEntry game = *g;
     QString err;
-    if (!m_deployer.deleteProfile(g->id, name, &err)) {
+    if (!m_deployer.deleteProfile(game.id, name, &err)) {
         setStatus(err, true);
         return;
     }
+    const GameModState st = m_deployer.loadState(game.id);
+    m_deployer.deployProfile(game, st.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     setStatus(tr("Deleted profile %1").arg(name));
 }
@@ -889,17 +1053,24 @@ void Backend::toggleMod(const QString &modId) {
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
     if (!g || !p)
         return;
+    const GameEntry game = *g;
     for (const ModEntry &m : p->mods) {
         if (m.id == modId) {
-            QString err;
+            const QString modName = m.name;
+            const QString profName = p->name;
             const bool nextEnabled = !m.enabled;
-            if (!m_deployer.setModEnabled(g->id, p->name, modId, nextEnabled, &err)) {
+            const QStringList dependents = nextEnabled ? QStringList() : enabledDependentsOf(*p, modId);
+            QString err;
+            if (!m_deployer.setModEnabled(game.id, profName, modId, nextEnabled, &err)) {
                 setStatus(err, true);
                 return;
             }
-            m_deployer.deployProfile(*g, p->name, m_autoPatchProton);
+            m_deployer.deployProfile(game, profName, m_autoPatchProton);
             reloadCurrentGameState();
-            setStatus(nextEnabled ? tr("Turned on %1").arg(m.name) : tr("Turned off %1").arg(m.name));
+            if (!nextEnabled && !dependents.isEmpty())
+                setStatus(tr("Turned off %1 — note: %2 depends on it.").arg(modName, dependents.join(", ")));
+            else
+                setStatus(nextEnabled ? tr("Turned on %1").arg(modName) : tr("Turned off %1").arg(modName));
             return;
         }
     }
@@ -909,12 +1080,13 @@ void Backend::moveMod(const QString &modId, int delta) {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
+    const GameEntry game = *g;
     QString err;
-    if (!m_deployer.moveModPriority(g->id, m_currentState.activeProfile, modId, delta, &err)) {
+    if (!m_deployer.moveModPriority(game.id, m_currentState.activeProfile, modId, delta, &err)) {
         setStatus(err, true);
         return;
     }
-    m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
 }
 
@@ -922,15 +1094,28 @@ void Backend::removeMod(const QString &modId) {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
+    const GameEntry game = *g;
+    QString removedName = modId;
+    QStringList dependents;
+    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : p->mods) {
+            if (m.id == modId)
+                removedName = m.name;
+        }
+        dependents = enabledDependentsOf(*p, modId);
+    }
     QString err;
-    if (!m_deployer.removeMod(g->id, m_currentState.activeProfile, modId, &err)) {
+    if (!m_deployer.removeMod(game.id, m_currentState.activeProfile, modId, &err)) {
         setStatus(err, true);
         return;
     }
-    m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     emit storeChanged();
-    setStatus(tr("Removed mod"));
+    if (!dependents.isEmpty())
+        setStatus(tr("Removed %1 — note: %2 depends on it.").arg(removedName, dependents.join(", ")));
+    else
+        setStatus(tr("Removed mod"));
 }
 
 void Backend::installLocalMod(const QString &localPathOrUrl) {
@@ -1334,6 +1519,56 @@ void Backend::finishSetup() {
         setStatus(tr("%1 is ready for mods! Drop any downloaded mod file onto Modbox.").arg(game.title));
     else
         setStatus(tr("%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.").arg(game.title));
+}
+
+void Backend::checkModUpdates() {
+    const GameEntry *g = selectedGame();
+    if (!g || g->thunderstoreSlug.isEmpty())
+        return;
+    m_checkingUpdatesSlug = g->thunderstoreSlug;
+    setStatus(tr("Checking for mod updates..."));
+    m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, true);
+}
+
+void Backend::updateMod(const QString &modId) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const auto it = m_updateCatalog.constFind(modId.toLower());
+    if (it == m_updateCatalog.cend())
+        return;
+    const GameEntry game = *g;
+    if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
+        m_deployer.setActiveProfile(game.id, QStringLiteral("Default"));
+        reloadCurrentGameState();
+    }
+    m_downloadQueue.append({game, m_currentState.activeProfile, StoreClient::installable(it.value())});
+    setBusy(true);
+    setStatus(tr("Updating %1 to v%2...").arg(it->name, it->latestVersion));
+    processDownloadQueue();
+}
+
+void Backend::updateAllMods() {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !p || p->isVanilla)
+        return;
+    const GameEntry game = *g;
+    int queued = 0;
+    for (const ModEntry &m : p->mods) {
+        const auto it = m_updateCatalog.constFind(m.id.toLower());
+        if (it != m_updateCatalog.cend() && isNewerVersion(m.version, it->latestVersion)) {
+            m_downloadQueue.append({game, m_currentState.activeProfile, StoreClient::installable(it.value()), false, false, m.enabled});
+            ++queued;
+        }
+    }
+    if (queued == 0) {
+        setStatus(tr("All mods are up to date."));
+        return;
+    }
+    setBusy(true);
+    setStatus(tr("Updating %1 mod(s)...").arg(queued));
+    processDownloadQueue();
 }
 
 void Backend::installStorePackage(const QString &fullName) {

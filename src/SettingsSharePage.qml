@@ -48,6 +48,12 @@ Item {
                             Layout.fillWidth: true
                         }
                         Button {
+                            visible: backend.activeProfile !== "Default" && backend.activeProfile !== "Vanilla"
+                            flat: true
+                            text: qsTr("Delete pack")
+                            onClicked: backend.deleteProfile(backend.activeProfile)
+                        }
+                        Button {
                             text: qsTr("+ New pack")
                             Material.roundedScale: theme.radius
                             onClicked: page.openNewProfileDialog()
@@ -502,6 +508,12 @@ Item {
                                 text: qsTr("Save game settings")
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.updateGameSettings(slugField.text, nexusField.text, loaderBox.currentText, launchCmdField.text)
+                            }
+                            Button {
+                                visible: Boolean(backend.currentGame.isCustom)
+                                flat: true
+                                text: qsTr("Remove game")
+                                onClicked: backend.removeCustomGame(backend.selectedGameId)
                             }
                         }
                     }

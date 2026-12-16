@@ -1042,8 +1042,111 @@ private slots:
         QVERIFY(!backend.modSetupReady());
         QVERIFY(write(ueDir + "/Pal/Binaries/Win64/dwmapi.dll", "PROXY"));
         QVERIFY(write(ueDir + "/Pal/Binaries/Win64/ue4ss/UE4SS.dll", "CORE"));
+        QVERIFY(write(ueDir + "/Pal/Binaries/Win64/ue4ss/UE4SS-settings.ini", "[Debug]\nConsoleEnabled = 0\n"));
         backend.rescanGames();
         QVERIFY(backend.modSetupReady());
+        QVERIFY(backend.configFiles().contains("UE4SS-settings.ini"));
+
+        // Removing a custom game removes it from custom.json and the game list.
+        QVERIFY(backend.removeCustomGame("custom-ue-game"));
+        QVERIFY(backend.games().isEmpty());
+    }
+
+    void unwrapsSingleWrapperFoldersAndWindowsBackslashes() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("bepinex-game");
+        QVERIFY(QDir().mkpath(gameDir));
+        GameEntry game;
+        game.id = "custom-wrap";
+        game.title = "Wrap Game";
+        game.installPath = gameDir;
+        game.loaderType = "BepInEx";
+
+        // Nexus/GitHub-style single wrapper folder around BepInEx/plugins.
+        QVERIFY(write(dir.filePath("wrapped/CoolMod-1234-1-0/BepInEx/plugins/Cool.dll"), "COOL"));
+        Deployer deployer(dir.filePath("data"));
+        ModEntry hint, installed;
+        hint.id = "cool-mod";
+        QString err;
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("wrapped"), hint, &installed, &err), qPrintable(err));
+        QCOMPARE(installed.files, QStringList{"BepInEx/plugins/Cool.dll"});
+
+        // Windows-style backslashes inside a zip archive are normalized to real subdirectories.
+        const QString bsStage = dir.filePath("bs-src");
+        QVERIFY(write(bsStage + "/BepInEx\\plugins\\WinMod.dll", "WIN"));
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("win.zip"), "-C", bsStage, "."}), 0);
+        ModEntry hint2, installed2;
+        hint2.id = "win-mod";
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("win.zip"), hint2, &installed2, &err), qPrintable(err));
+        QCOMPARE(installed2.files, QStringList{"BepInEx/plugins/WinMod.dll"});
+    }
+
+    void detectsUpdatesInstallsAllUpdatesAndWarnsOnDependents() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("games/Alpha");
+        QVERIFY(QDir().mkpath(gameDir));
+
+        QVERIFY(write(dir.filePath("v2/plugins/CoreLib.dll"), "V2_CORE"));
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("core-v2.zip"), "-C", dir.filePath("v2"), "."}), 0);
+        QFile zf(dir.filePath("core-v2.zip"));
+        QVERIFY(zf.open(QIODevice::ReadOnly));
+        const QByteArray zipBytes = zf.readAll();
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &zipBytes] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(zipBytes.size())
+                              + "\r\nConnection: close\r\n\r\n" + zipBytes);
+                socket->disconnectFromHost();
+            });
+        });
+
+        const QByteArray dlUrl = "http://127.0.0.1:" + QByteArray::number(server.serverPort()) + "/core-v2.zip";
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"),
+                      "[{\"name\":\"CoreLib\",\"full_name\":\"Dev-CoreLib\",\"owner\":\"Dev\",\"versions\":[{\"version_number\":\"2.0.0\",\"dependencies\":[],\"download_url\":\""
+                          + dlUrl + "\"}]}]"));
+
+        // Install CoreLib v1.0.0 and AwesomeMod (which depends on Dev-CoreLib-1.0.0).
+        GameEntry game;
+        game.id = "custom-alpha";
+        game.title = "Alpha";
+        game.installPath = gameDir;
+        game.loaderType = "BepInEx";
+        Deployer deployer(dir.filePath("data"));
+        QVERIFY(write(dir.filePath("v1/plugins/CoreLib.dll"), "V1_CORE"));
+        QVERIFY(write(dir.filePath("app/plugins/AwesomeMod.dll"), "APP"));
+        ModEntry coreHint;
+        coreHint.id = "Dev-CoreLib";
+        coreHint.name = "CoreLib";
+        coreHint.version = "1.0.0";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("v1"), coreHint));
+        ModEntry appHint;
+        appHint.id = "Dev-AwesomeMod";
+        appHint.name = "AwesomeMod";
+        appHint.version = "1.0.0";
+        appHint.dependencies = {"Dev-CoreLib-1.0.0"};
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("app"), appHint));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", gameDir, "BepInEx", "alpha", "", ""));
+
+        // Cached catalog automatically detects CoreLib v1.0.0 -> v2.0.0 update.
+        QCOMPARE(backend.outdatedModCount(), 1);
+        backend.updateAllMods();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.outdatedModCount(), 0);
+        QFile deployedCore(gameDir + "/BepInEx/plugins/CoreLib.dll");
+        QVERIFY(deployedCore.open(QIODevice::ReadOnly));
+        QCOMPARE(deployedCore.readAll(), QByteArray("V2_CORE"));
+
+        // Disabling CoreLib warns that AwesomeMod depends on it.
+        backend.toggleMod("Dev-CoreLib");
+        QVERIFY2(backend.statusMessage().contains("AwesomeMod"), qPrintable(backend.statusMessage()));
     }
 
     void configEditorParsesAndSavesPreservingComments() {

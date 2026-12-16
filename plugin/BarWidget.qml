@@ -84,7 +84,18 @@ BarWidget {
         root.activeModdedGames = Number(parsed.activeModdedGames || 0)
         root.enabledMods = Number(parsed.enabledMods || 0)
         root.conflictCount = Number(parsed.conflicts || 0)
-        const list = Array.isArray(parsed.games) ? parsed.games : []
+        const list = Array.isArray(parsed.games) ? parsed.games.slice() : []
+        list.sort(function(a, b) {
+          const aModded = (Number(a.enabledModCount || 0) > 0 || Number(a.totalModCount || 0) > 0) ? 1 : 0
+          const bModded = (Number(b.enabledModCount || 0) > 0 || Number(b.totalModCount || 0) > 0) ? 1 : 0
+          if (aModded !== bModded)
+            return bModded - aModded
+          const aAvail = a.modsAvailable ? 1 : 0
+          const bAvail = b.modsAvailable ? 1 : 0
+          if (aAvail !== bAvail)
+            return bAvail - aAvail
+          return String(a.title || "").localeCompare(String(b.title || ""))
+        })
         root.gameItems = list.slice(0, 10)
         root.statusLine = ""
       } catch (e) {

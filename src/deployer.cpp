@@ -308,6 +308,37 @@ bool Deployer::extractArchive(const QString &archivePath, const QString &destDir
         return false;
     }
 
+    // Normalize Windows-style backslashes inside extracted filenames (common in Windows-created zips on Linux).
+    QStringList backslashFiles;
+    {
+        QDir root(destDir);
+        QDirIterator bsIt(destDir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (bsIt.hasNext()) {
+            const QString abs = bsIt.next();
+            const QString rel = root.relativeFilePath(abs);
+            if (rel.contains('\\'))
+                backslashFiles << rel;
+        }
+    }
+    for (const QString &badRel : backslashFiles) {
+        QString fixedRel = badRel;
+        fixedRel.replace('\\', '/');
+        while (fixedRel.startsWith('/'))
+            fixedRel.remove(0, 1);
+        const QString srcAbs = destDir + "/" + badRel;
+        if (!isSafeRelativePath(fixedRel)) {
+            QFile::remove(srcAbs);
+            continue;
+        }
+        const QString dstAbs = destDir + "/" + fixedRel;
+        if (srcAbs == dstAbs)
+            continue;
+        QDir().mkpath(QFileInfo(dstAbs).absolutePath());
+        QFile::remove(dstAbs);
+        if (QFile::rename(srcAbs, dstAbs))
+            removeEmptyParents(srcAbs, destDir);
+    }
+
     // Security audit: remove any symlinks or escaping paths that might have arrived from untrusted archives.
     const QString canonDest = QFileInfo(destDir).canonicalFilePath();
     QDirIterator it(destDir, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System, QDirIterator::Subdirectories);
@@ -449,6 +480,63 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     }
     stagedFiles.sort();
 
+    // Smart wrapper unwrapping: many Nexus/GitHub zips wrap the real mod tree inside one top-level
+    // folder (e.g. "CoolMod-123-1-0/BepInEx/plugins/Cool.dll" or "CET/bin/x64/...").
+    QString wrapperPrefix;
+    {
+        QSet<QString> topDirs;
+        bool hasTopPayloadFile = false;
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f))
+                continue;
+            const int slash = f.indexOf('/');
+            if (slash < 0) {
+                hasTopPayloadFile = true;
+                break;
+            }
+            topDirs.insert(f.left(slash));
+        }
+        if (!hasTopPayloadFile && topDirs.size() == 1) {
+            const QString onlyDir = *topDirs.cbegin();
+            const QString lowerDir = onlyDir.toLower();
+            static const QSet<QString> knownRoots = {
+                "bepinex", "plugins", "patchers", "config", "monomod", "core",
+                "mods", "dlc", "r6", "red4ext", "archive", "bin", "engine",
+                "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts",
+            };
+            const bool isWitcherFolder = game.loaderType == "REDengine"
+                                         && QDir(game.installPath + "/content").exists()
+                                         && (lowerDir.startsWith("mod") || lowerDir.startsWith("dlc"));
+            const bool isBepInExPack = lowerDir.startsWith("bepinexpack");
+            if (!knownRoots.contains(lowerDir) && !isWitcherFolder && !isBepInExPack) {
+                const QString candidate = onlyDir + "/";
+                bool looksLikeWrappedMod = false;
+                for (const QString &f : stagedFiles) {
+                    if (!f.startsWith(candidate))
+                        continue;
+                    const QString inner = f.mid(candidate.size()).toLower();
+                    if (inner.startsWith("bepinex/") || inner.startsWith("plugins/") || inner.startsWith("patchers/")
+                        || inner.startsWith("config/") || inner.startsWith("r6/") || inner.startsWith("red4ext/")
+                        || inner.startsWith("archive/") || inner.startsWith("bin/") || inner.startsWith("mods/")
+                        || inner.startsWith("ue4ss/") || inner.startsWith("mod/") || inner.startsWith("pak/")
+                        || inner == "winhttp.dll" || inner == "dwmapi.dll" || inner == "doorstop_config.ini"
+                        || inner.endsWith(".pak") || inner.endsWith(".asi")) {
+                        looksLikeWrappedMod = true;
+                        break;
+                    }
+                }
+                if (looksLikeWrappedMod)
+                    wrapperPrefix = candidate;
+            }
+        }
+    }
+
+    auto logicalPath = [&](const QString &stagedRel) {
+        if (!wrapperPrefix.isEmpty() && stagedRel.startsWith(wrapperPrefix))
+            return stagedRel.mid(wrapperPrefix.size());
+        return stagedRel;
+    };
+
     // Detect BepInExPack root wrapper (Thunderstore standard for BepInExPack).
     QString packPrefix;
     for (const QString &f : stagedFiles) {
@@ -478,15 +566,20 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
 
     const QString unrealPaks = findUnrealPaksDir(game.installPath);
     const QString unrealWin64 = findUnrealWin64Dir(game.installPath);
-    auto stagedHas = [&](const QString &path) { return stagedFiles.contains(path, Qt::CaseInsensitive); };
+    auto stagedHas = [&](const QString &path) {
+        return std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) {
+            return logicalPath(f).compare(path, Qt::CaseInsensitive) == 0;
+        });
+    };
 
     // BepInEx's own release zip: its DLL has to sit next to the game's exe to load at all.
     if (stagedHas("winhttp.dll") && stagedHas("doorstop_config.ini")) {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("bepinex");
         for (const QString &f : stagedFiles) {
-            if (!isMetadataBoilerplateFile(f) && f.compare("changelog.txt", Qt::CaseInsensitive) != 0)
-                map.insert(f, f);
+            const QString lp = logicalPath(f);
+            if (!isMetadataBoilerplateFile(lp) && lp.compare("changelog.txt", Qt::CaseInsensitive) != 0)
+                map.insert(f, lp);
         }
         return map;
     }
@@ -496,27 +589,30 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("ue4ss");
         for (const QString &f : stagedFiles) {
-            if (!isMetadataBoilerplateFile(f))
-                map.insert(f, unrealWin64 + "/" + f);
+            const QString lp = logicalPath(f);
+            if (!isMetadataBoilerplateFile(lp))
+                map.insert(f, unrealWin64 + "/" + lp);
         }
         return map;
     }
 
     // Thunderstore's Unreal layout: mod/ is a UE4SS mod, pak/ holds blueprint paks, cfg/ configs.
-    const bool thunderstoreUnreal = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
-        return f.startsWith("mod/", Qt::CaseInsensitive) || f.startsWith("pak/", Qt::CaseInsensitive);
+    const bool thunderstoreUnreal = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) {
+        const QString lp = logicalPath(f);
+        return lp.startsWith("mod/", Qt::CaseInsensitive) || lp.startsWith("pak/", Qt::CaseInsensitive);
     });
     if (thunderstoreUnreal && !unrealWin64.isEmpty() && !unrealPaks.isEmpty()) {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("ue4ss");
         const QString project = unrealPaks.left(unrealPaks.size() - QStringLiteral("/Content/Paks").size());
         for (const QString &f : stagedFiles) {
-            const QString rest = f.mid(4);
-            if (f.startsWith("mod/", Qt::CaseInsensitive))
+            const QString lp = logicalPath(f);
+            const QString rest = lp.mid(4);
+            if (lp.startsWith("mod/", Qt::CaseInsensitive))
                 map.insert(f, unrealWin64 + "/ue4ss/Mods/" + modId + "/" + rest);
-            else if (f.startsWith("pak/", Qt::CaseInsensitive))
+            else if (lp.startsWith("pak/", Qt::CaseInsensitive))
                 map.insert(f, unrealPaks + "/LogicMods/" + modId + "/" + rest);
-            else if (f.startsWith("cfg/", Qt::CaseInsensitive))
+            else if (lp.startsWith("cfg/", Qt::CaseInsensitive))
                 map.insert(f, project + "/Config/" + rest);
         }
         return map;
@@ -528,7 +624,7 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     bool hasBepInExStructure = false;
     bool hasAsi = false;
     for (const QString &f : stagedFiles) {
-        const QString lower = f.toLower();
+        const QString lower = logicalPath(f).toLower();
         if (lower.endsWith(".pak") || lower.endsWith(".utoc") || lower.endsWith(".ucas"))
             hasPak = true;
         if (lower.endsWith("scripts/main.lua") || lower.startsWith("ue4ss/"))
@@ -545,11 +641,12 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("unreal_pak");
         for (const QString &f : stagedFiles) {
-            if (isMetadataBoilerplateFile(f))
+            const QString lp = logicalPath(f);
+            if (isMetadataBoilerplateFile(lp))
                 continue;
-            const QString lower = f.toLower();
+            const QString lower = lp.toLower();
             if (lower.endsWith(".pak") || lower.endsWith(".utoc") || lower.endsWith(".ucas")) {
-                const QString fileName = QFileInfo(f).fileName();
+                const QString fileName = QFileInfo(lp).fileName();
                 map.insert(f, unrealPaks + "/~mods/" + modId + "/" + fileName);
             }
         }
@@ -560,12 +657,13 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("ue4ss");
         for (const QString &f : stagedFiles) {
-            if (isMetadataBoilerplateFile(f))
+            const QString lp = logicalPath(f);
+            if (isMetadataBoilerplateFile(lp))
                 continue;
-            if (f.startsWith("ue4ss/", Qt::CaseInsensitive))
-                map.insert(f, unrealWin64 + "/" + f);
+            if (lp.startsWith("ue4ss/", Qt::CaseInsensitive))
+                map.insert(f, unrealWin64 + "/" + lp);
             else
-                map.insert(f, unrealWin64 + "/ue4ss/Mods/" + modId + "/" + f);
+                map.insert(f, unrealWin64 + "/ue4ss/Mods/" + modId + "/" + lp);
         }
         return map;
     }
@@ -574,17 +672,18 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("bepinex");
         for (const QString &f : stagedFiles) {
-            if (isMetadataBoilerplateFile(f))
+            const QString lp = logicalPath(f);
+            if (isMetadataBoilerplateFile(lp))
                 continue;
-            const QString lower = f.toLower();
+            const QString lower = lp.toLower();
             if (lower.startsWith("bepinex/")) {
-                map.insert(f, f);
+                map.insert(f, lp);
             } else if (lower.startsWith("plugins/") || lower.startsWith("patchers/")
                        || lower.startsWith("config/") || lower.startsWith("monomod/")
                        || lower.startsWith("core/")) {
-                map.insert(f, "BepInEx/" + f);
+                map.insert(f, "BepInEx/" + lp);
             } else {
-                map.insert(f, "BepInEx/plugins/" + modId + "/" + f);
+                map.insert(f, "BepInEx/plugins/" + modId + "/" + lp);
             }
         }
         return map;
@@ -594,9 +693,10 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("asi_dll");
         for (const QString &f : stagedFiles) {
-            if (isMetadataBoilerplateFile(f))
+            const QString lp = logicalPath(f);
+            if (isMetadataBoilerplateFile(lp))
                 continue;
-            map.insert(f, f);
+            map.insert(f, lp);
         }
         return map;
     }
@@ -672,9 +772,10 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     if (detectedKindOut)
         *detectedKindOut = QStringLiteral("root");
     for (const QString &f : stagedFiles) {
-        if (isMetadataBoilerplateFile(f))
+        const QString lp = logicalPath(f);
+        if (isMetadataBoilerplateFile(lp))
             continue;
-        map.insert(f, f);
+        map.insert(f, lp);
     }
     return map;
 }

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -594,7 +595,16 @@ ApplicationWindow {
             LayoutMirroring.childrenInherit: true
 
             TextField { id: addTitleField; Layout.fillWidth: true; placeholderText: qsTr("Game name") }
-            TextField { id: addPathField; Layout.fillWidth: true; placeholderText: qsTr("Game folder path") }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TextField { id: addPathField; Layout.fillWidth: true; placeholderText: qsTr("Game folder path") }
+                Button {
+                    text: qsTr("Browse...")
+                    Material.roundedScale: theme.radius
+                    onClicked: gameFolderDialog.open()
+                }
+            }
             ComboBox {
                 id: addLoaderBox
                 Layout.fillWidth: true
@@ -673,11 +683,20 @@ ApplicationWindow {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            TextField {
-                id: installPathField
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: qsTr("Path to .zip, .7z, .pak, .dll, folder, or download URL")
-                onAccepted: installModDialog.accept()
+                spacing: 8
+                TextField {
+                    id: installPathField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Path to .zip, .7z, .pak, .dll, folder, or download URL")
+                    onAccepted: installModDialog.accept()
+                }
+                Button {
+                    text: qsTr("Browse...")
+                    Material.roundedScale: theme.radius
+                    onClicked: modFileDialog.open()
+                }
             }
             Label {
                 Layout.fillWidth: true
@@ -686,6 +705,32 @@ ApplicationWindow {
                 color: theme.colors.muted || theme.foreground
                 text: qsTr("Tip: you can also drag and drop downloaded mod files directly onto the Modbox window.")
             }
+        }
+    }
+
+    FolderDialog {
+        id: gameFolderDialog
+        title: qsTr("Choose game folder")
+        onAccepted: {
+            const path = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))
+            addPathField.text = path
+            if (addTitleField.text.trim() === "") {
+                const parts = path.split("/").filter(p => p.length > 0)
+                if (parts.length > 0)
+                    addTitleField.text = parts[parts.length - 1]
+            }
+        }
+    }
+
+    FileDialog {
+        id: modFileDialog
+        title: qsTr("Choose mod file")
+        nameFilters: [
+            qsTr("Mod files (*.zip *.7z *.rar *.pak *.dll *.asi *.r2z *.json)"),
+            qsTr("All files (*)")
+        ]
+        onAccepted: {
+            installPathField.text = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
         }
     }
 
