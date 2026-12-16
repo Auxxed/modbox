@@ -1047,7 +1047,7 @@ DeployResult Deployer::undeploy(const GameEntry &game, bool unpatchProton) const
         const QJsonObject obj = QJsonDocument::fromJson(recFile.readAll()).object();
         recFile.close();
 
-        // Remove all symlinks deployed by Modbox.
+        // Remove all files/symlinks deployed by Modbox.
         const QJsonArray deployed = obj.value("deployed").toArray();
         for (const QJsonValue &v : deployed) {
             const QString rel = v.toString();
@@ -1055,7 +1055,12 @@ DeployResult Deployer::undeploy(const GameEntry &game, bool unpatchProton) const
                 continue;
             const QString fullPath = game.installPath + "/" + rel;
             QFileInfo fi(fullPath);
-            if (fi.isSymLink()) {
+#ifdef Q_OS_WIN
+            const bool ownedByModbox = fi.isFile() || fi.isSymLink();
+#else
+            const bool ownedByModbox = fi.isSymLink();
+#endif
+            if (ownedByModbox) {
                 QFile::remove(fullPath);
                 removeEmptyParents(fullPath, game.installPath);
             }
