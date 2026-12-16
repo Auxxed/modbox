@@ -38,6 +38,7 @@
 #include "fomod.h"
 #include "gamediscovery.h"
 #include "packsync.h"
+#include "pluginfile.h"
 #include "protonbridge.h"
 #include "storeclient.h"
 #include "theme.h"
@@ -4791,6 +4792,60 @@ private slots:
         QVERIFY(!res.ok);
         QVERIFY(QFileInfo(list).isDir());
         QVERIFY(!QFileInfo::exists(game.installPath + "/Data/SKSE Menu.esp"));
+    }
+
+    void aModThatNeedsAnotherModSaysSo() {
+        const auto field = [](const QByteArray &type, const QByteArray &data) {
+            return type + char(data.size() & 0xff) + char(data.size() >> 8) + data;
+        };
+        const auto plugin = [&](const QStringList &masters, int header = 24) {
+            QByteArray fields = field("HEDR", QByteArray(12, 0));
+            for (const QString &master : masters)
+                fields += field("MAST", master.toLatin1() + '\0') + field("DATA", QByteArray(8, 0));
+            QByteArray size(4, 0);
+            qToLittleEndian<quint32>(fields.size(), size.data());
+            return "TES4" + size + QByteArray(header - 8, 0) + fields;
+        };
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "steam-489830";
+        game.appId = "489830";
+        game.title = "Skyrim";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        game.protonPrefix = dir.filePath("pfx");
+        QVERIFY(write(game.installPath + "/Data/Skyrim.esm", "master"));
+        QVERIFY(write(game.installPath + "/Data/OwnMod.esp", "own"));
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        const Deployer deployer(dir.filePath("data"));
+        const auto add = [&](const QString &name, const QByteArray &contents) {
+            write(dir.filePath("src/" + name + "/" + name), contents);
+            return deployer.installFromPath(game, "Default", dir.filePath("src/" + name), ModEntry{});
+        };
+        QVERIFY(add("Patch.esp", plugin({"SKYRIM.esm", "ownmod.esp", "Library.esm"})));
+        DeployResult res = deployer.deployProfile(game, "Default");
+        QVERIFY(res.ok);
+        QVERIFY2(res.notice.contains("Patch.esp needs Library.esm"), qPrintable(res.notice));
+        QVERIFY2(!res.notice.contains("needs SKYRIM") && !res.notice.contains("needs ownmod"), qPrintable(res.notice));
+        QVERIFY(add("library.esm", plugin({"Skyrim.esm"})));
+        res = deployer.deployProfile(game, "Default");
+        QVERIFY2(res.notice.isEmpty(), qPrintable(res.notice));
+
+        // Oblivion's older layout, and files that lie about their sizes.
+        const QString file = dir.filePath("x.esp");
+        QVERIFY(write(file, plugin({"Oblivion.esm"}, 20)));
+        QCOMPARE(pluginMasters(file), QStringList{"Oblivion.esm"});
+        const QByteArray good = plugin({"A.esm", "B.esm"});
+        for (qsizetype cut = 0; cut < good.size(); ++cut) {
+            QVERIFY(write(file, good.left(cut)));
+            QVERIFY(pluginMasters(file).size() <= 2);
+            QByteArray wrong = good;
+            wrong[cut] = char(0xff);
+            QVERIFY(write(file, wrong));
+            QVERIFY(pluginMasters(file).size() <= 2);
+        }
+        QVERIFY(write(file, plugin({}) + "XXXX" + QByteArray("\x04\x00\xff\xff\xff\xff", 6)));
+        QVERIFY(pluginMasters(file).isEmpty());
     }
 
     void aModsOwnFolderStaysWhereTheGameNeedsIt() {

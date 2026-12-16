@@ -31,6 +31,7 @@
 #include "filelock.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "pluginfile.h"
 #include "protonbridge.h"
 
 namespace {
@@ -2489,6 +2490,33 @@ static QString extenderNotice(const GameEntry &game, const QStringList &files) {
                            : Deployer::tr("Some of these mods only work when the game starts through %1.").arg(there.first());
 }
 
+// A plugin whose masters aren't all there stops the game at the start, without saying why.
+static QString mastersNotice(const GameEntry &game, const QStringList &files, const QMap<QString, QString> &plan) {
+    if (game.loaderType != "CreationEngine")
+        return {};
+    const QDir data(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, "Data"));
+    QSet<QString> there;
+    for (const QString &name : data.entryList({"*.esm", "*.esp", "*.esl"}, QDir::Files | QDir::System))
+        there.insert(name.toLower());
+    for (const QString &file : files)
+        there.insert(file.section('/', 1).toLower());
+    QStringList missing;
+    for (const QString &file : files) {
+        const QString name = file.section('/', 1);
+        if (!file.startsWith("Data/", Qt::CaseInsensitive) || name.contains('/') || !isPluginFile(name.toLower()))
+            continue;
+        for (const QString &master : pluginMasters(plan.value(file))) {
+            if (!there.contains(master.toLower()))
+                missing << Deployer::tr("%1 needs %2").arg(name, Deployer::plainText(master, 80));
+        }
+    }
+    if (missing.isEmpty())
+        return {};
+    const QStringList shown = missing.mid(0, 3);
+    return Deployer::tr("The game may crash at the start, because a mod needs something that isn't there: %1. Add what is missing, or turn the mod off.")
+        .arg(shown.join(", ") + (missing.size() > shown.size() ? " (+" + QString::number(missing.size() - shown.size()) + ")" : QString()));
+}
+
 // GDWeave stops without a word if this is missing.
 static QString gdWeaveNotice(const GameEntry &game, const QStringList &files) {
     if (game.loaderType != "GDWeave" || game.protonPrefix.isEmpty() || !files.contains("winmm.dll", Qt::CaseInsensitive)
@@ -2644,7 +2672,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     const PluginsTxtPlan pluginsPlan = game.loaderType == "CreationEngine" ? planCreationEnginePlugins(game, inModOrder) : PluginsTxtPlan{};
     if (!pluginsPlan.error.isEmpty())
         return finish(false, pluginsPlan.error + "\n" + tr("The game was left alone."));
-    notices << pluginsPlan.notice << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys());
+    notices << pluginsPlan.notice << mastersNotice(game, inModOrder, plan) << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys());
     if (pluginsPlan.hasChanges) {
         record.insert("pluginsTxtPath", pluginsPlan.path);
         record.insert("pluginsTxtCreated", pluginsPlan.created);
