@@ -835,7 +835,7 @@ private slots:
         QVERIFY(saveLikeAGame(b.inGame("Saves/one.sav"), "82 hours"));
         QVERIFY(QFile::remove(b.inGame("two.sav")) && QFile::link("/nowhere/two.sav", b.inGame("two.sav")));
         QVERIFY(b.undo());
-        QCOMPARE(QFileInfo(b.inGame("two.sav")).readSymLink(), QString("/nowhere/two.sav"));
+        QCOMPARE(QFileInfo(b.inGame("two.sav")).symLinkTarget(), QString("/nowhere/two.sav"));
         QCOMPARE(b.holding("81 hours").size(), 1);
         QCOMPARE(b.holding("20 hours").size(), 1);
         QVERIFY(b.holding("80 hours") == kept);
@@ -1113,11 +1113,11 @@ private slots:
         QVERIFY(QDir().mkpath(data) && QFile::link(own, data + "/Mods"));
         QVERIFY2(b.apply(), qPrintable(b.error));
         QVERIFY2(b.error.contains("Theirs"), qPrintable(b.error));
-        QCOMPARE(QFileInfo(data + "/Mods").readSymLink(), own);
+        QCOMPARE(QFileInfo(data + "/Mods").symLinkTarget(), own);
         QCOMPARE(read(data + "/Mods/Cool/main.lua"), QByteArray("cool"));
         QCOMPARE(read(data + "/Mods/Theirs/main.lua"), QByteArray("mine"));
         QVERIFY(b.undo());
-        QCOMPARE(QFileInfo(data + "/Mods").readSymLink(), own);
+        QCOMPARE(QFileInfo(data + "/Mods").symLinkTarget(), own);
         QCOMPARE(QDir(own).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot), QStringList{"Theirs"});
 
         // A real folder works the same way.
@@ -1142,7 +1142,7 @@ private slots:
         QVERIFY(!b.apply());
         QVERIFY2(b.error.contains(data + "/Mods"), qPrintable(b.error));
         QVERIFY(!QFileInfo::exists(b.inGame("Mods")));
-        QCOMPARE(QFileInfo(data + "/Mods").readSymLink(), QString("/nowhere/mods"));
+        QCOMPARE(QFileInfo(data + "/Mods").symLinkTarget(), QString("/nowhere/mods"));
     }
 
     void earlyOverrideRecordsWaitForTheirGame() {
