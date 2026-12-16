@@ -21,6 +21,7 @@
 #include <QUrlQuery>
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 #include "configeditor.h"
 #include "protonbridge.h"
@@ -37,7 +38,9 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
     connect(&m_store, &StoreClient::communitiesReady, this,
             [this](const QList<ThunderstoreCommunity> &communities) {
                 m_communities = communities;
-                emit communitiesChanged();
+                if (std::exchange(m_rematchGames, false))
+                    rescanGames();
+                emit linkedCommunityChanged();
             });
 
     connect(&m_store, &StoreClient::catalogReady, this,
@@ -477,28 +480,22 @@ QVariantList Backend::configFields() const {
     return out;
 }
 
-QVariantList Backend::thunderstoreCommunities() const {
-    const QString needle = m_communityFilter.trimmed().toLower();
-    QVariantList out;
-    int count = 0;
+QString Backend::linkedCommunity() const {
+    const QString slug = m_currentState.thunderstoreSlugOverride;
     for (const ThunderstoreCommunity &c : m_communities) {
-        if (!needle.isEmpty()
-            && !c.name.toLower().contains(needle)
-            && !c.identifier.toLower().contains(needle)) {
-            continue;
-        }
-        out.append(c.toVariantMap());
-        if (++count >= 40)
-            break;
+        if (c.identifier.compare(slug, Qt::CaseInsensitive) == 0)
+            return c.name;
     }
-    return out;
+    return slug;
 }
 
-void Backend::setCommunityFilter(const QString &filter) {
-    if (m_communityFilter == filter)
-        return;
-    m_communityFilter = filter;
-    emit communitiesChanged();
+void Backend::clearStore() {
+    m_rawCatalog.clear();
+    m_storeStatus.clear();
+    m_storeLoading = false;
+    m_storeUnavailable = false;
+    m_storeUnavailableReason.clear();
+    emit storeChanged();
 }
 
 void Backend::setSelectedGameIndex(int index) {
@@ -514,13 +511,8 @@ void Backend::setSelectedGameIndex(int index) {
     if (m_selectedGameIndex == clamped)
         return;
     m_selectedGameIndex = clamped;
-    m_rawCatalog.clear();
-    m_storeStatus.clear();
-    m_storeUnavailable = false;
-    m_storeUnavailableReason.clear();
     reloadCurrentGameState();
     emit selectionChanged();
-    emit storeChanged();
 }
 
 void Backend::setGameFilter(const QString &filter) {
@@ -538,11 +530,7 @@ void Backend::setStoreSource(const QString &source) {
     if (m_storeSource == source)
         return;
     m_storeSource = source;
-    m_rawCatalog.clear();
-    m_storeStatus.clear();
-    m_storeUnavailable = false;
-    m_storeUnavailableReason.clear();
-    emit storeChanged();
+    clearStore();
 }
 
 void Backend::setStoreQuery(const QString &query) {
@@ -656,6 +644,12 @@ void Backend::rescanGames() {
 
 void Backend::reloadCurrentGameState() {
     const GameEntry *g = selectedGame();
+    // However the selection moved, one game's mods and search must never show under another.
+    if (const QString id = g ? g->id : QString(); id != m_storeGameId) {
+        m_storeGameId = id;
+        m_storeQuery.clear();
+        clearStore();
+    }
     if (!g) {
         m_currentState = GameModState();
         m_protonReport = ProtonReport();
@@ -663,6 +657,7 @@ void Backend::reloadCurrentGameState() {
         m_configFields.clear();
         emit profileStateChanged();
         emit configChanged();
+        emit linkedCommunityChanged();
         return;
     }
 
@@ -675,6 +670,7 @@ void Backend::reloadCurrentGameState() {
                                            active ? *active : ProfileEntry{},
                                            m_deployer.dataRoot());
     reloadConfigs();
+    emit linkedCommunityChanged();
     emit gamesChanged();
     emit selectionChanged();
     emit profileStateChanged();
@@ -765,15 +761,20 @@ void Backend::updateGameSettings(const QString &thunderstoreSlug,
     const GameEntry *g = selectedGame();
     if (!g)
         return;
+    const QString title = g->title;
     GameModState st = m_deployer.loadState(g->id);
-    st.thunderstoreSlugOverride = thunderstoreSlug.trimmed();
-    st.nexusDomainOverride = nexusDomain.trimmed();
+    // The fields start out showing what Modbox matched; only a change is an override.
+    if (thunderstoreSlug.trimmed() != g->thunderstoreSlug)
+        st.thunderstoreSlugOverride = thunderstoreSlug.trimmed();
+    if (nexusDomain.trimmed() != g->nexusDomain)
+        st.nexusDomainOverride = nexusDomain.trimmed();
     if (!loaderType.trimmed().isEmpty())
         st.loaderTypeOverride = loaderType.trimmed();
     st.customLaunchCommand = launchCommand.trimmed();
     m_deployer.saveState(st);
-    reloadCurrentGameState();
-    setStatus(tr("Saved game settings for %1").arg(g->title));
+    clearStore();
+    rescanGames(); // Clearing an override brings back what Modbox matched by itself
+    setStatus(tr("Saved game settings for %1").arg(title));
 }
 
 void Backend::selectProfile(const QString &name) {
@@ -973,21 +974,24 @@ void Backend::refreshStore(bool forceRefresh) {
 }
 
 void Backend::loadThunderstoreCommunities() {
-    if (m_communities.isEmpty())
-        m_store.fetchThunderstoreCommunities(false);
+    if (!m_communities.isEmpty())
+        return;
+    m_rematchGames = !QFileInfo::exists(m_deployer.dataRoot() + "/cache/thunderstore-communities.json");
+    m_store.fetchThunderstoreCommunities(false);
 }
 
-void Backend::setGameThunderstoreSlug(const QString &slug) {
+void Backend::unlinkThunderstore() {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
+    const QString title = g->title;
+    const QString community = linkedCommunity();
     GameModState st = m_deployer.loadState(g->id);
-    st.thunderstoreSlugOverride = slug.trimmed().toLower();
+    st.thunderstoreSlugOverride.clear();
     m_deployer.saveState(st);
-    reloadCurrentGameState();
-    m_storeSource = QStringLiteral("thunderstore");
-    refreshStore(false);
-    setStatus(tr("Linked Thunderstore community: %1").arg(st.thunderstoreSlugOverride));
+    clearStore();
+    rescanGames();
+    setStatus(tr("%1 is no longer linked to %2.").arg(title, community));
 }
 
 void Backend::openGameFolder() {
@@ -1045,7 +1049,7 @@ void Backend::handleNxmLink(const QString &nxmUrl) {
     }
 
     if (m_nexusApiKey.trimmed().isEmpty()) {
-        setStatus(tr("Add your Nexus Mods API key in Config & Proton to download nxm:// links automatically."), true);
+        setStatus(tr("Add your Nexus Mods API key in Share & Settings to download nxm:// links automatically."), true);
         return;
     }
 

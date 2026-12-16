@@ -7,8 +7,7 @@ Item {
     id: page
     signal openInstallDialog()
 
-    property bool showMoreOptions: false
-    readonly property bool searchFocused: searchField.activeFocus || communitySearchField.activeFocus
+    readonly property bool searchFocused: searchField.activeFocus
     readonly property bool hasDirectStore: (backend.currentGame.thunderstoreSlug || "") !== ""
 
     ColumnLayout {
@@ -57,11 +56,39 @@ Item {
             }
         }
 
+        // Only a link made by hand can point at another game, so always say so and offer the way back.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: backend.linkedCommunity !== ""
+            spacing: 12
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font.pixelSize: 12
+                text: qsTr("%1 was linked by hand to the Thunderstore page for %2. If that is a different game, unlink it.")
+                          .arg(backend.currentGame.title || "").arg(backend.linkedCommunity)
+            }
+            Button {
+                objectName: "unlinkButton"
+                text: qsTr("Unlink")
+                Material.roundedScale: theme.radius
+                onClicked: backend.unlinkThunderstore()
+            }
+        }
+
         // Search & sort bar — only shown when this game has an in-app 1-click mod catalog
         RowLayout {
             Layout.fillWidth: true
             visible: page.hasDirectStore || backend.storePackages.length > 0
             spacing: 8
+
+            Button {
+                visible: backend.storeSource === "nexus"
+                text: qsTr("Back")
+                Material.roundedScale: theme.radius
+                onClicked: backend.storeSource = "thunderstore"
+            }
 
             TextField {
                 id: searchField
@@ -171,11 +198,14 @@ Item {
                             }
                         }
 
+                        // Nexus only starts downloads from its own site; they come back as nxm:// links.
                         AccentButton {
-                            text: modelData.installed ? qsTr("Added ✓") : qsTr("Add")
+                            readonly property bool onNexus: modelData.source === "nexus"
+                            text: modelData.installed ? qsTr("Added ✓") : onNexus ? qsTr("Get on Nexus ↗") : qsTr("Add")
                             highlighted: !modelData.installed
                             enabled: !backend.busy
-                            onClicked: backend.installStorePackage(modelData.fullName)
+                            onClicked: onNexus ? Qt.openUrlExternally(modelData.packageUrl + "?tab=files")
+                                               : backend.installStorePackage(modelData.fullName)
                         }
                     }
                 }
@@ -244,82 +274,36 @@ Item {
                         }
                     }
 
-                    // Neat collapsible extra options so the main page stays uncluttered
-                    Button {
-                        Layout.alignment: Qt.AlignHCenter
-                        flat: true
-                        text: page.showMoreOptions
-                              ? qsTr("▾ Hide other mod sources")
-                              : qsTr("▸ Connect Thunderstore or Nexus API")
-                        onClicked: {
-                            page.showMoreOptions = !page.showMoreOptions
-                            if (page.showMoreOptions && backend.thunderstoreCommunities.length === 0)
-                                backend.loadThunderstoreCommunities()
-                        }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        text: backend.storeUnavailableReason
                     }
 
-                    Rectangle {
+                    RowLayout {
                         Layout.fillWidth: true
-                        visible: page.showMoreOptions
-                        implicitHeight: moreCol.implicitHeight + 24
-                        radius: Math.min(4, theme.radius)
-                        color: theme.background
-                        border.color: theme.colors.selection || "#333333"
-
-                        ColumnLayout {
-                            id: moreCol
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 10
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                visible: (backend.currentGame.nexusDomain || "") !== ""
-                                spacing: 8
-                                Label {
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    font.pixelSize: 12
-                                    text: backend.nexusApiKey !== ""
-                                          ? qsTr("Browse trending Nexus mods right inside Modbox:")
-                                          : qsTr("Want 1-click Nexus downloads? Paste your free Nexus API key in Share & Settings.")
-                                }
-                                Button {
-                                    text: backend.nexusApiKey !== "" ? qsTr("Load Nexus mods") : qsTr("Get free key")
-                                    Material.roundedScale: theme.radius
-                                    onClicked: {
-                                        if (backend.nexusApiKey !== "") {
-                                            backend.storeSource = "nexus"
-                                            backend.refreshStore(true)
-                                        } else {
-                                            backend.openNexusApiKeysPage()
-                                        }
-                                    }
-                                }
-                            }
-
-                            TextField {
-                                id: communitySearchField
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Search 390+ Thunderstore games...")
-                                text: backend.communityFilter
-                                onTextEdited: backend.communityFilter = text
-                            }
-
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: 6
-                                visible: backend.thunderstoreCommunities.length > 0
-
-                                Repeater {
-                                    model: backend.thunderstoreCommunities.slice(0, 10)
-                                    delegate: Button {
-                                        required property var modelData
-                                        text: modelData.name
-                                        Material.roundedScale: theme.radius
-                                        implicitHeight: 30
-                                        onClicked: backend.setGameThunderstoreSlug(modelData.identifier)
-                                    }
+                        visible: (backend.currentGame.nexusDomain || "") !== ""
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            text: backend.nexusApiKey !== ""
+                                  ? qsTr("See what's trending on Nexus for %1 without leaving Modbox:").arg(backend.currentGame.title || "")
+                                  : qsTr("Want 1-click Nexus downloads? Paste your free Nexus API key in Share & Settings.")
+                        }
+                        Button {
+                            text: backend.nexusApiKey !== "" ? qsTr("Show trending mods") : qsTr("Get free key")
+                            Material.roundedScale: theme.radius
+                            onClicked: {
+                                if (backend.nexusApiKey !== "") {
+                                    backend.storeSource = "nexus"
+                                    backend.refreshStore(true)
+                                } else {
+                                    backend.openNexusApiKeysPage()
                                 }
                             }
                         }

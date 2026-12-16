@@ -8,6 +8,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QProcess>
 #include <QQmlApplicationEngine>
@@ -16,6 +17,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -689,6 +691,73 @@ private slots:
         QVERIFY(PackSync::importUniversalBundle(game, "", dir.filePath("evil.modbox.zip"), deployer, &summary, &err));
         QVERIFY(deployer.loadState("g").findProfile("Evil")->mods.isEmpty());
         QVERIFY(QDir(deployer.stagingRoot("g")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    }
+
+    void getModsOnlyShowsTheSelectedGame() {
+        // Nothing here may reach the network; a closed port keeps a forced refresh waiting or failing.
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 1));
+        const auto restoreProxy = qScopeGuard([] { QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy); });
+
+        QTemporaryDir dir;
+        const auto catalog = [&](const QByteArray &slug, const QByteArray &mod) {
+            return write(dir.filePath("data/cache/thunderstore-" + slug + ".json"),
+                         "[{\"name\":\"" + mod + "\",\"full_name\":\"Me-" + mod + "\",\"owner\":\"Me\",\"versions\":"
+                         "[{\"version_number\":\"1.0.0\",\"dependencies\":[],\"download_url\":\"http://127.0.0.1:1/x\"}]}]");
+        };
+        QVERIFY(catalog("alpha", "AlphaMod"));
+        QVERIFY(catalog("other-game", "OtherMod"));
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-communities.json"),
+                      "[{\"identifier\":\"other-game\",\"name\":\"Other Game\"}]"));
+        for (const char *name : {"Alpha", "Beta", "Gamma"})
+            QVERIFY(QDir().mkpath(dir.filePath(QString("games/") + name)));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("games/Alpha"), "BepInEx", "alpha", "", ""));
+        QVERIFY(backend.addCustomGame("Beta", dir.filePath("games/Beta"), "BepInEx", "beta", "", ""));
+        QVERIFY(backend.addCustomGame("Gamma", dir.filePath("games/Gamma"), "BepInEx", "", "gamma", ""));
+        backend.loadThunderstoreCommunities();
+        const auto shown = [&] {
+            QStringList names;
+            for (const QVariant &pkg : backend.storePackages())
+                names << pkg.toMap().value("name").toString();
+            return names;
+        };
+
+        // The game search box moves the selection too, so the mods and the mod search go with it.
+        backend.selectGameById("custom-alpha");
+        backend.refreshStore(false);
+        QCOMPARE(shown(), QStringList{"AlphaMod"});
+        backend.setStoreQuery("alpha");
+        backend.setGameFilter("Gamma");
+        QCOMPARE(backend.selectedGameId(), QString("custom-gamma"));
+        QCOMPARE(shown(), QStringList());
+        QCOMPARE(backend.storeQuery(), QString());
+        backend.setGameFilter("");
+
+        // Leaving a game whose list is still on its way must not leave the next one loading forever.
+        backend.selectGameById("custom-beta");
+        backend.refreshStore(true);
+        QVERIFY(backend.storeLoading());
+        backend.selectGameById("custom-alpha");
+        QVERIFY(!backend.storeLoading());
+
+        // Saving the settings untouched is not a link; a typed one is named and can be undone.
+        backend.updateGameSettings("alpha", "", "BepInEx", "");
+        QCOMPARE(backend.linkedCommunity(), QString());
+        backend.selectGameById("custom-gamma");
+        backend.updateGameSettings("other-game", "gamma", "BepInEx", "");
+        QCOMPARE(backend.selectedGameId(), QString("custom-gamma"));
+        QCOMPARE(backend.linkedCommunity(), QString("Other Game"));
+        backend.refreshStore(false);
+        QCOMPARE(shown(), QStringList{"OtherMod"});
+        backend.unlinkThunderstore();
+        QCOMPARE(backend.selectedGameId(), QString("custom-gamma"));
+        QCOMPARE(backend.linkedCommunity(), QString());
+        QCOMPARE(shown(), QStringList());
+        QCOMPARE(backend.currentGame().value("thunderstoreSlug").toString(), QString());
+        QCOMPARE(backend.currentGame().value("nexusDomain").toString(), QString("gamma"));
     }
 
     void setupLeavesUnsupportedGamesAlone() {

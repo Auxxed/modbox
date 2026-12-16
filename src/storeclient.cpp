@@ -442,12 +442,12 @@ void StoreClient::fetchNexusTrending(const QString &nexusDomain, const QString &
     const QString domain = nexusDomain.trimmed().toLower();
     if (domain.isEmpty()) {
         emit catalogUnavailable(QStringLiteral("nexus"), QString(),
-                                QStringLiteral("Set a Nexus Mods game domain in Config & Proton to browse Nexus Mods here."));
+                                QStringLiteral("Set a Nexus Mods game domain in Share & Settings to browse Nexus Mods here."));
         return;
     }
     if (apiKey.trimmed().isEmpty()) {
         emit catalogUnavailable(QStringLiteral("nexus"), domain,
-                                QStringLiteral("Add your free Nexus Mods personal API key in Config & Proton — or click Open on Nexus Mods to download and drop mods directly into Modbox."));
+                                QStringLiteral("Add your free Nexus Mods personal API key in Share & Settings — or click Open on Nexus Mods to download and drop mods directly into Modbox."));
         return;
     }
 
@@ -466,7 +466,7 @@ void StoreClient::fetchNexusTrending(const QString &nexusDomain, const QString &
         if (reply->error() != QNetworkReply::NoError) {
             if (httpStatus == 401 || httpStatus == 403) {
                 emit catalogUnavailable(QStringLiteral("nexus"), domain,
-                                        QStringLiteral("Nexus Mods rejected the API key. Double-check it in Config & Proton, or open Nexus in your browser."));
+                                        QStringLiteral("Nexus Mods rejected the API key. Double-check it in Share & Settings, or open Nexus in your browser."));
                 return;
             }
             if (isUnavailableCommunityError(httpStatus, body)) {

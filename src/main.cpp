@@ -43,6 +43,7 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    backend.loadThunderstoreCommunities();
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

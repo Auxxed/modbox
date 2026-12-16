@@ -497,7 +497,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         } else if (!game.appId.isEmpty() && game.source == "Steam") {
             QProcess::startDetached("steam", {"-applaunch", game.appId});
         } else {
-            err << "No launch command configured for " << game.title << ". Set one in Modbox Config & Proton.\n";
+            err << "No launch command configured for " << game.title << ". Set one in Modbox Share & Settings.\n";
             return 1;
         }
         out << "Launched " << game.title << " (" << prof << ")\n";

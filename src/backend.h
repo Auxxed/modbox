@@ -31,8 +31,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
-    Q_PROPERTY(QVariantList thunderstoreCommunities READ thunderstoreCommunities NOTIFY communitiesChanged)
-    Q_PROPERTY(QString communityFilter READ communityFilter WRITE setCommunityFilter NOTIFY communitiesChanged)
+    Q_PROPERTY(QString linkedCommunity READ linkedCommunity NOTIFY linkedCommunityChanged)
     Q_PROPERTY(QString storeSource READ storeSource WRITE setStoreSource NOTIFY storeChanged)
     Q_PROPERTY(QString storeQuery READ storeQuery WRITE setStoreQuery NOTIFY storeChanged)
     Q_PROPERTY(QString storeSort READ storeSort WRITE setStoreSort NOTIFY storeChanged)
@@ -81,9 +80,8 @@ public:
     QVariantMap protonReport() const;
 
     QVariantList storePackages() const;
-    QVariantList thunderstoreCommunities() const;
-    QString communityFilter() const { return m_communityFilter; }
-    void setCommunityFilter(const QString &filter);
+    // The Thunderstore community linked to this game by hand, or "" when Modbox matched it.
+    QString linkedCommunity() const;
     QString storeSource() const { return m_storeSource; }
     void setStoreSource(const QString &source);
     QString storeQuery() const { return m_storeQuery; }
@@ -149,7 +147,7 @@ public:
     Q_INVOKABLE void installStorePackage(const QString &fullName);
     Q_INVOKABLE void runOneClickSetup();
     Q_INVOKABLE void loadThunderstoreCommunities();
-    Q_INVOKABLE void setGameThunderstoreSlug(const QString &slug);
+    Q_INVOKABLE void unlinkThunderstore();
 
     // Desktop shortcuts & drag-and-drop
     Q_INVOKABLE void openGameFolder();
@@ -179,7 +177,7 @@ signals:
     void selectionChanged();
     void profileStateChanged();
     void storeChanged();
-    void communitiesChanged();
+    void linkedCommunityChanged();
     void configChanged();
     void syncChanged();
     void settingsChanged();
@@ -194,6 +192,7 @@ private:
     bool isShown(const QString &source, const QString &community) const;
     QList<GameEntry> filteredGames() const;
     void reloadCurrentGameState();
+    void clearStore();
     void reloadConfigs();
     void setStatus(const QString &message, bool isError = false);
     void setBusy(bool busy);
@@ -216,7 +215,8 @@ private:
 
     QList<StorePackage> m_rawCatalog;
     QList<ThunderstoreCommunity> m_communities;
-    QString m_communityFilter;
+    bool m_rematchGames = false;   // No community list yet at startup: match again once it arrives
+    QString m_storeGameId;         // The game the store fields below belong to
     QString m_storeSource = QStringLiteral("thunderstore");
     QString m_storeQuery;
     QString m_storeSort = QStringLiteral("downloads");

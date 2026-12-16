@@ -116,11 +116,10 @@ QString normalizeTitleKey(const QString &title) {
 }
 
 const QHash<QString, QString> &cachedThunderstoreCommunities() {
+    // On the first run the list is still downloading, so keep looking until it is there.
     static QHash<QString, QString> map;
-    static bool loaded = false;
-    if (loaded)
+    if (!map.isEmpty())
         return map;
-    loaded = true;
 
     const QStringList candidates = {
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/cache/thunderstore-communities.json",
