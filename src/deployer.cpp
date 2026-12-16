@@ -273,6 +273,39 @@ QString leadsOutside(const QString &gameRoot, const QString &folder) {
     return {};
 }
 
+// Whether a file is one of the archive kinds mods come in. bsdtar reads many more, and one of those,
+// mtree, is a text file that names files on this PC as its content, which some versions then copy.
+bool isRealArchive(const QString &path) {
+    // Undoes any compression, so a .tar.gz is judged by what is in it.
+    QProcess cat;
+    cat.setStandardInputFile(QProcess::nullDevice());
+    cat.setStandardErrorFile(QProcess::nullDevice());
+    cat.start("bsdcat", {QFileInfo(path).absoluteFilePath()});
+    QByteArray head;
+    while (head.size() < 512 && (cat.bytesAvailable() > 0 || cat.waitForReadyRead(10000)))
+        head += cat.read(512 - head.size());
+    cat.kill();
+    cat.waitForFinished();
+    if (QFile file(path); head.isEmpty() && file.open(QIODevice::ReadOnly))
+        head = file.read(512);
+
+    if (head.startsWith("#mtree"))
+        return false;
+    for (const char *start : {"PK\x03\x04", "PK\x05\x06", "PK00PK\x03\x04", "7z\xBC\xAF\x27\x1C", "Rar!\x1A\x07"}) {
+        if (head.startsWith(start))
+            return true;
+    }
+    if (head.size() < 512 || head.mid(257, 5) == "ustar")
+        return head.size() == 512;
+    // Tars from before that mark only have a sum of their first block.
+    uint sum = 8 * ' ';
+    for (int i = 0; i < 512; ++i)
+        sum += i >= 148 && i < 156 ? 0 : uchar(head[i]);
+    bool isNumber = false;
+    const uint written = QByteArray(head.mid(148, 8).constData()).trimmed().toUInt(&isNumber, 8);
+    return isNumber && written == sum;
+}
+
 // Older zip programs write names in the PC's own character set. Qt doesn't list files with such
 // names, so they would go missing without a word.
 void repairNames(const QByteArray &folder) {
@@ -479,7 +512,7 @@ QString Deployer::sanitizeModId(const QString &raw) {
 }
 
 QString Deployer::plainText(const QString &text, int maxLength) {
-    static const QRegularExpression markup("\\x1b\\[[0-9;?]*[ -/]*[@-~]|<[^<>]*>");
+    static const QRegularExpression markup("\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|<[^<>]*>");
     QString out;
     for (const char32_t c : text.left(64 * 1024).remove(markup).toUcs4()) {
         if (c != '<' && c != '>')
@@ -570,6 +603,8 @@ QString Deployer::findUnrealWin64Dir(const QString &installPath) {
 
 Deployer::Unpacked Deployer::unpack(const QString &archivePath, const QString &destDir) {
     QDir().mkpath(destDir);
+    if (!isRealArchive(archivePath))
+        return Unpacked::Damaged;
     const quint64 limit = kUnpackAllowance + kMaxRatio * QFileInfo(archivePath).size();
     const auto measure = [&] {
         // Not with QDir, which leaves out names that aren't valid UTF-8.

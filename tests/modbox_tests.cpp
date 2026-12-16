@@ -1158,7 +1158,7 @@ private slots:
 
     void whatAManifestSaysIsPlainText() {
         ModBench b;
-        const QByteArray manifest = "{\"name\": \"<img src=http://x/y.png>\\u001b[31mCool\\u202e Mod\", \"version_number\": \"1.2<b>\\n3\", \"description\": \""
+        const QByteArray manifest = "{\"name\": \"<img src=http://x/y.png>\\u001b]0;owned\\u0007\\u001b[31mCool\\u202e Mod\", \"version_number\": \"1.2<b>\\n3\", \"description\": \""
                                     + QByteArray(3000, 'd') + "\", \"dependencies\": [\"a\\nb\"]}";
         QVERIFY(write(b.dir.filePath("m/manifest.json"), manifest));
         QVERIFY(write(b.dir.filePath("m/a.dll"), "a"));
@@ -1194,6 +1194,45 @@ private slots:
         QVERIFY(QFileInfo(dir.filePath("out2/shut")).isReadable());
         QVERIFY(!QFileInfo(dir.filePath("out2/shut/secret.txt")).isSymLink());
         QVERIFY(QFileInfo::exists(dir.filePath("out2/shut/b.txt")));
+    }
+
+    void onlyRealArchivesAreUnpacked() {
+        ModBench b;
+        QVERIFY(write(b.dir.filePath("cool/plugins/cool.dll"), QByteArray(300000, 'c')));
+        QVERIFY(write(b.dir.filePath("cool/manifest.json"), "{\"name\": \"Cool\"}"));
+        const auto pack = [&](const QString &name, const QStringList &options) {
+            return QProcess::execute("bsdtar", options + QStringList{"-cf", b.dir.filePath(name), "-C", b.dir.filePath("cool"), "plugins", "manifest.json"}) == 0;
+        };
+        QVERIFY(pack("bsd.7z", {"--format", "7zip"}));
+        QVERIFY(pack("new.tar.zst", {"--zstd"}));
+        QVERIFY(pack("new.tar.gz", {"-z", "--format", "gnutar"}));
+        QVERIFY(pack("old.tar", {"--format", "v7tar"}));
+        QVERIFY(pack("plain.zip", {"--format", "zip"}));
+        QStringList archives{"bsd.7z", "new.tar.zst", "new.tar.gz", "old.tar", "plain.zip"};
+        // The program most people pack with, where it is installed.
+        if (!QStandardPaths::findExecutable("7z").isEmpty()) {
+            QCOMPARE(QProcess::execute("7z", {"a", "-bso0", "-bsp0", b.dir.filePath("seven.7z"), b.dir.filePath("cool/plugins"), b.dir.filePath("cool/manifest.json")}), 0);
+            archives << "seven.7z";
+        }
+        for (const QString &name : std::as_const(archives)) {
+            const QString out = b.dir.filePath("out-" + name);
+            QVERIFY2(Deployer::extractArchive(b.dir.filePath(name), out, &b.error), qPrintable(name + ": " + b.error));
+            QCOMPARE(read(out + "/plugins/cool.dll"), QByteArray(300000, 'c'));
+        }
+
+        // A list that names a file on this PC as its content, also compressed and without its first line.
+        QVERIFY(write(b.dir.filePath("private.txt"), "top secret"));
+        const QByteArray entry = "./plugins type=dir mode=0755\n./plugins/key.txt type=file mode=0644 size=10 contents=" + b.dir.filePath("private.txt").toUtf8() + "\n";
+        QVERIFY(write(b.dir.filePath("list.zip"), "#mtree\n" + entry));
+        QVERIFY(write(b.dir.filePath("bare.zip"), entry));
+        QVERIFY(write(b.dir.filePath("list"), "#mtree\n" + entry));
+        QCOMPARE(QProcess::execute("gzip", {b.dir.filePath("list")}), 0);
+        QVERIFY(QFile::rename(b.dir.filePath("list.gz"), b.dir.filePath("list.tar.gz")));
+        for (const char *name : {"list.zip", "bare.zip", "list.tar.gz"}) {
+            QVERIFY2(!b.deployer.installFromPath(b.game, "Default", b.dir.filePath(name), {}, nullptr, &b.error), name);
+            QVERIFY2(b.error.contains("isn't a mod archive"), qPrintable(b.error));
+        }
+        QVERIFY(b.holding("top secret").isEmpty());
     }
 
     void modsStayInsideTheGameFolder() {
