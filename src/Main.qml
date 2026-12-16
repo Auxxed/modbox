@@ -551,8 +551,15 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.preferredHeight: statusRow.implicitHeight + 8
                 visible: backend.statusMessage !== ""
-                color: backend.statusError ? theme.colors.red : theme.selection
+                // Not the accent colour: in a red theme, good news would look like an error.
+                color: backend.statusError ? theme.colors.red : theme.panel
 
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: theme.outline
+                    visible: !backend.statusError
+                }
                 RowLayout {
                     id: statusRow
                     anchors.left: parent.left
@@ -561,6 +568,14 @@ ApplicationWindow {
                     anchors.leftMargin: 20
                     anchors.rightMargin: 12
                     spacing: 10
+                    Label {
+                        visible: backend.statusError
+                        text: "!"
+                        font.pixelSize: 15
+                        font.bold: true
+                        color: statusBar.ink
+                        Accessible.name: qsTr("Error")
+                    }
                     Label {
                         objectName: "statusText"
                         Layout.fillWidth: true
