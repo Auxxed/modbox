@@ -50,7 +50,7 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         if (canon.isEmpty() || seen.contains(canon) || !isInside(canon, rootCanon))
             return;
         seen.insert(canon);
-        found.append({label, canon, fi.size()});
+        found.append({label, canon, fi.size(), fi.lastModified()});
     };
 
     auto addInGame = [&](const QString &label, const QString &relative) {
@@ -96,7 +96,22 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         addInPrefix(QStringLiteral("SFSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Starfield/SFSE/sfse.log"));
     }
 
+    std::stable_sort(found.begin(), found.end(), [](const LoaderLogEntry &a, const LoaderLogEntry &b) {
+        return a.lastModified > b.lastModified;
+    });
     return found;
+}
+
+QString LogReader::redactHome(const QString &text, const QString &homePath) {
+    QString out = text;
+    const QString cleanHome = QDir::cleanPath(homePath);
+    if (!cleanHome.isEmpty() && cleanHome != "/") {
+        out.replace(cleanHome, QStringLiteral("~"));
+        QString winHome = cleanHome;
+        winHome.replace('/', '\\');
+        out.replace(winHome, QStringLiteral("~"), Qt::CaseInsensitive);
+    }
+    return out;
 }
 
 LoaderLogSnippet LogReader::readTail(const LoaderLogEntry &entry, int maxLines) {

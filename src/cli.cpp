@@ -17,6 +17,7 @@
 #include "deployer.h"
 #include "logreader.h"
 #include "packsync.h"
+#include "pluginfile.h"
 #include "protonbridge.h"
 
 namespace {
@@ -126,9 +127,35 @@ bool findGame(const QList<GameEntry> &games, const QString &query, GameEntry *ou
     return false;
 }
 
-bool findMod(const ProfileEntry &profile, const QString &query, ModEntry *out, QTextStream &err) {
+bool rejectUnknownOptions(const QStringList &args,
+                          const QSet<QString> &allowedFlags,
+                          const QSet<QString> &allowedValueFlags,
+                          QTextStream &err) {
+    for (int i = 2; i < args.size(); ++i) {
+        const QString &arg = args[i];
+        if (!arg.startsWith('-'))
+            continue;
+        if (allowedValueFlags.contains(arg)) {
+            if (i + 1 >= args.size()) {
+                err << "Missing value for " << arg << "\n";
+                return false;
+            }
+            ++i;
+            continue;
+        }
+        if (allowedFlags.contains(arg))
+            continue;
+        err << "Unknown option: " << arg << "\n";
+        return false;
+    }
+    return true;
+}
+
+// Modifying commands (toggle, remove) require an exact ID or exact name so a typo or short fragment
+// never removes or flips the wrong mod. Near matches are listed as hints.
+bool findModExact(const ProfileEntry &profile, const QString &query, ModEntry *out, QTextStream &err) {
     const QString q = query.trimmed();
-    QList<ModEntry> similar;
+    QList<ModEntry> near;
     for (const ModEntry &m : profile.mods) {
         if (m.id.startsWith(Deployer::packSettingsPrefix()))
             continue;
@@ -137,19 +164,14 @@ bool findMod(const ProfileEntry &profile, const QString &query, ModEntry *out, Q
             return true;
         }
         if (!q.isEmpty() && (m.name.contains(q, Qt::CaseInsensitive) || m.id.contains(q, Qt::CaseInsensitive)))
-            similar.append(m);
+            near.append(m);
     }
-    if (similar.size() == 1) {
-        *out = similar.first();
-        return true;
+    err << "Mod not found: " << query << "\n";
+    if (!near.isEmpty()) {
+        err << "Did you mean one of these? Use the exact name or ID:\n";
+        for (const ModEntry &m : std::as_const(near))
+            err << "  " << shown(m.id) << "\t" << shown(m.name) << "\n";
     }
-    if (similar.isEmpty()) {
-        err << "Mod not found: " << query << "\n";
-        return false;
-    }
-    err << "More than one mod matches \"" << query << "\". Use the ID:\n";
-    for (const ModEntry &m : std::as_const(similar))
-        err << "  " << shown(m.id) << "\t" << shown(m.name) << "\n";
     return false;
 }
 
@@ -418,6 +440,8 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
     }
 
     if (cmd == "mods") {
+        if (!rejectUnknownOptions(arguments, {"--json"}, {"--profile", "--data-dir"}, err))
+            return 1;
         if (pos.size() < 2) {
             err << "Usage: modbox mods <game> [--profile <name>] [--json]\n";
             return 1;
@@ -460,6 +484,8 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
     }
 
     if (cmd == "conflicts") {
+        if (!rejectUnknownOptions(arguments, {"--json"}, {"--profile", "--data-dir"}, err))
+            return 1;
         if (pos.size() < 2) {
             err << "Usage: modbox conflicts <game> [--profile <name>] [--json]\n";
             return 1;
@@ -530,6 +556,12 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
     }
 
     if (cmd == "toggle") {
+        if (!rejectUnknownOptions(arguments, {"--on", "--off", "--deploy", "--auto-proton", "--json"}, {"--profile", "--data-dir"}, err))
+            return 1;
+        if (arguments.contains("--on") && arguments.contains("--off")) {
+            err << "Use either --on or --off, not both.\n";
+            return 1;
+        }
         if (pos.size() < 3) {
             err << "Usage: modbox toggle <game> <mod> [--on|--off] [--profile <name>] [--deploy] [--auto-proton] [--json]\n";
             return 1;
@@ -545,7 +577,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         ModEntry mod;
-        if (!findMod(*prof, pos[2], &mod, err))
+        if (!findModExact(*prof, pos[2], &mod, err))
             return 1;
         const bool nextEnabled = arguments.contains("--on") ? true : arguments.contains("--off") ? false : !mod.enabled;
         QString error;
@@ -569,15 +601,23 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             {"modId", mod.id},
             {"enabled", nextEnabled},
             {"deployed", shouldDeploy},
+            {"notice", deployRes.notice},
         };
-        if (json)
+        if (json) {
             printJson(res);
-        else
+        } else {
             out << (nextEnabled ? "Enabled " : "Disabled ") << shown(mod.name) << " in " << prof->name << ".\n";
+            if (shouldDeploy && !deployRes.notice.isEmpty())
+                out << deployRes.notice << "\n";
+            else if (!shouldDeploy)
+                out << "Run modbox deploy \"" << shown(game.title) << "\" to put the change into the game.\n";
+        }
         return 0;
     }
 
     if (cmd == "remove") {
+        if (!rejectUnknownOptions(arguments, {"--deploy", "--auto-proton", "--json"}, {"--profile", "--data-dir"}, err))
+            return 1;
         if (pos.size() < 3) {
             err << "Usage: modbox remove <game> <mod> [--profile <name>] [--deploy] [--auto-proton] [--json]\n";
             return 1;
@@ -593,7 +633,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         ModEntry mod;
-        if (!findMod(*prof, pos[2], &mod, err))
+        if (!findModExact(*prof, pos[2], &mod, err))
             return 1;
         QString error;
         if (!deployer.removeMod(game.id, prof->name, mod.id, &error)) {
@@ -615,15 +655,23 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             {"profile", prof->name},
             {"modId", mod.id},
             {"deployed", shouldDeploy},
+            {"notice", deployRes.notice},
         };
-        if (json)
+        if (json) {
             printJson(res);
-        else
+        } else {
             out << "Removed " << shown(mod.name) << " from " << prof->name << ".\n";
+            if (shouldDeploy && !deployRes.notice.isEmpty())
+                out << deployRes.notice << "\n";
+            else if (!shouldDeploy)
+                out << "Run modbox deploy \"" << shown(game.title) << "\" to put the change into the game.\n";
+        }
         return 0;
     }
 
     if (cmd == "log") {
+        if (!rejectUnknownOptions(arguments, {"--json"}, {"--lines", "--data-dir"}, err))
+            return 1;
         if (pos.size() < 2) {
             err << "Usage: modbox log <game> [--lines <n>] [--json]\n";
             return 1;
@@ -663,6 +711,8 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
     }
 
     if (cmd == "doctor") {
+        if (!rejectUnknownOptions(arguments, {"--json"}, {"--data-dir"}, err))
+            return 1;
         QList<GameEntry> targets;
         if (pos.size() >= 2) {
             GameEntry game;
@@ -707,6 +757,34 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
                 issues << (pr.prefixExists
                                ? QStringLiteral("Proton overrides are not wired yet.")
                                : QStringLiteral("Proton prefix not created yet; start the game once first."));
+            }
+            if (prof && !prof->isVanilla && g.loaderType == "CreationEngine") {
+                bool hasPlugin = false;
+                for (const ModEntry &m : prof->mods) {
+                    if (!m.enabled)
+                        continue;
+                    for (const QString &f : m.files) {
+                        const QString lower = f.toLower();
+                        if (lower.startsWith("data/") && !lower.mid(5).contains('/')
+                            && (lower.endsWith(".esp") || lower.endsWith(".esm") || lower.endsWith(".esl"))) {
+                            hasPlugin = true;
+                        }
+                    }
+                }
+                if (hasPlugin && (g.protonPrefix.isEmpty() || !QDir(g.protonPrefix).exists())) {
+                    issues << QStringLiteral("The mods aren't turned on in %1 yet. Start the game once, quit it, then run modbox deploy.").arg(shown(g.title));
+                }
+                // Check for missing master plugins in deployed Data/ files.
+                const QDir dataDir(g.installPath + "/" + Deployer::resolveCaseInsensitivePath(g.installPath, "Data"));
+                QSet<QString> present;
+                for (const QString &name : dataDir.entryList({"*.esm", "*.esp", "*.esl"}, QDir::Files | QDir::System))
+                    present.insert(name.toLower());
+                for (const QString &name : dataDir.entryList({"*.esm", "*.esp", "*.esl"}, QDir::Files | QDir::System)) {
+                    for (const QString &master : pluginMasters(dataDir.filePath(name))) {
+                        if (!present.contains(master.toLower()))
+                            issues << QStringLiteral("%1 needs %2, which is missing.").arg(shown(name), shown(master));
+                    }
+                }
             }
             if (st.needsDeploy())
                 issues << QStringLiteral("Active pack has unapplied changes (run modbox deploy).");

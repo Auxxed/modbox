@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QDateTime>
+#include <QDir>
 #include <QList>
 #include <QString>
 
@@ -9,6 +11,7 @@ struct LoaderLogEntry {
     QString label;
     QString path;
     qint64 totalBytes = 0;
+    QDateTime lastModified;
 };
 
 struct LoaderLogSnippet {
@@ -32,4 +35,7 @@ public:
     // Reads at most the tail (maxReadBytes / maxLines) of a discovered log file, stripped of control
     // characters and ANSI escapes so it is safe for both QML plain text and terminals.
     static LoaderLogSnippet readTail(const LoaderLogEntry &entry, int maxLines = defaultMaxLines);
+
+    // Removes the user's home folder path (and username inside Wine/Linux paths) before sharing a log.
+    static QString redactHome(const QString &text, const QString &homePath = QDir::homePath());
 };

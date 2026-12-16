@@ -10,13 +10,15 @@ Dialog {
     readonly property bool done: Boolean(mod.installed) && !mod.updateAvailable
     readonly property bool hasKey: backend.nexusApiKey !== ""
 
-    function openFor(pkg) {
+    function openFor(pkg, keepLoadedFiles) {
         if (!pkg || !pkg.fullName)
             return
         mod = pkg
-        backend.clearNexusModFiles()
-        if (pkg.source === "nexus" && backend.nexusApiKey !== "")
-            backend.fetchNexusModFiles(pkg.packageUrl || "")
+        if (!keepLoadedFiles) {
+            backend.clearNexusModFiles()
+            if (pkg.source === "nexus" && backend.nexusApiKey !== "")
+                backend.fetchNexusModFiles(pkg.packageUrl || "")
+        }
         open()
     }
 

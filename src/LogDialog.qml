@@ -76,7 +76,7 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
-                text: qsTr("Read it before sharing — it can contain your user name and folder names.")
+                text: qsTr("Your home folder name is removed when you copy it, but check the rest before sharing.")
                 textFormat: Text.PlainText
                 font.pixelSize: 12
                 color: theme.secondaryText
@@ -172,7 +172,7 @@ Dialog {
                 objectName: "logCopyButton"
                 enabled: (dialog.snippet.text || "") !== ""
                 text: qsTr("Copy log")
-                onClicked: backend.copyText(dialog.snippet.text || "", qsTr("mod log"))
+                onClicked: backend.copyLoaderLog(dialog.snippet.text || "")
             }
 
             AccentButton {

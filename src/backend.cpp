@@ -839,6 +839,31 @@ QVariantMap Backend::readLoaderLog(int index) const {
     };
 }
 
+void Backend::copyLoaderLog(const QString &text) {
+    copyText(LogReader::redactHome(text), tr("mod log"));
+}
+
+void Backend::copyModList() {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !p)
+        return;
+    QList<ModEntry> sorted;
+    for (const ModEntry &m : p->mods) {
+        if (!m.id.startsWith(Deployer::packSettingsPrefix()))
+            sorted.append(m);
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
+        return a.priority < b.priority;
+    });
+    QStringList lines;
+    lines << QStringLiteral("%1 (%2)").arg(g->title, p->name == "Default" ? tr("Modded") : p->name == "Vanilla" ? tr("Original (no mods)") : p->name);
+    for (const ModEntry &m : sorted) {
+        lines << QStringLiteral("- [%1] %2 v%3").arg(m.enabled ? "on" : "off", m.name, m.version);
+    }
+    copyText(lines.join('\n'), tr("mod list"));
+}
+
 QVariantMap Backend::protonReport() const {
     QVariantMap map = m_protonReport.toVariantMap();
     // %command% is Steam's; other launchers take the variable on its own.
@@ -1806,6 +1831,55 @@ void Backend::clearNexusModFiles() {
     }
 }
 
+static QVariantList parseNexusFilesList(const QJsonArray &files) {
+    struct Row {
+        int rank = 0;
+        qint64 uploaded = 0;
+        QVariantMap map;
+    };
+    QList<Row> rows;
+    for (const QJsonValue &v : files) {
+        const QJsonObject f = v.toObject();
+        const qint64 fileId = f.value("file_id").toInteger();
+        if (fileId <= 0)
+            continue;
+        const QString cat = f.value("category_name").toString().toUpper();
+        if (cat == "ARCHIVED" || cat == "OLD_VERSION" || cat == "REMOVED")
+            continue;
+        const bool isPrimary = f.value("is_primary").toBool();
+        const int rank = cat == "MAIN" ? (isPrimary ? 4 : 3)
+                         : cat == "UPDATE" ? 2
+                         : cat == "OPTIONAL" ? 1 : 0;
+        const QString catLabel = cat == "MAIN" ? Backend::tr("Main file")
+                                 : cat == "UPDATE" ? Backend::tr("Update")
+                                 : cat == "OPTIONAL" ? Backend::tr("Optional")
+                                 : QString();
+        const QString name = Deployer::plainText(f.value("name").toString(), 120);
+        const QString version = Deployer::plainText(f.value("version").toString(), 40);
+        const QString desc = Deployer::plainText(f.value("description").toString(), 400);
+        rows.append({
+            rank,
+            f.value("uploaded_timestamp").toInteger(),
+            QVariantMap{
+                {"fileId", QString::number(fileId)},
+                {"name", name.isEmpty() ? Deployer::plainText(f.value("file_name").toString(), 120) : name},
+                {"version", version},
+                {"description", desc},
+                {"sizeKb", f.value("size_kb").toInteger()},
+                {"categoryLabel", catLabel},
+                {"isMain", cat == "MAIN"},
+            },
+        });
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+        return a.rank != b.rank ? a.rank > b.rank : a.uploaded > b.uploaded;
+    });
+    QVariantList list;
+    for (const Row &r : rows)
+        list.append(r.map);
+    return list;
+}
+
 void Backend::fetchNexusModFiles(const QString &packageUrl) {
     static const QRegularExpression page(QStringLiteral("^https://www\\.nexusmods\\.com/([a-z0-9]+)/mods/(\\d+)$"));
     const QRegularExpressionMatch m = page.match(packageUrl);
@@ -1834,52 +1908,7 @@ void Backend::fetchNexusModFiles(const QString &packageUrl) {
         }
 
         const QJsonArray files = QJsonDocument::fromJson(reply->read(4 * 1024 * 1024)).object().value("files").toArray();
-        struct Row {
-            int rank = 0;
-            qint64 uploaded = 0;
-            QVariantMap map;
-        };
-        QList<Row> rows;
-        for (const QJsonValue &v : files) {
-            const QJsonObject f = v.toObject();
-            const qint64 fileId = f.value("file_id").toInteger();
-            if (fileId <= 0)
-                continue;
-            const QString cat = f.value("category_name").toString().toUpper();
-            if (cat == "ARCHIVED" || cat == "OLD_VERSION" || cat == "REMOVED")
-                continue;
-            const bool isPrimary = f.value("is_primary").toBool();
-            const int rank = cat == "MAIN" ? (isPrimary ? 4 : 3)
-                             : cat == "UPDATE" ? 2
-                             : cat == "OPTIONAL" ? 1 : 0;
-            const QString catLabel = cat == "MAIN" ? tr("Main file")
-                                     : cat == "UPDATE" ? tr("Update")
-                                     : cat == "OPTIONAL" ? tr("Optional")
-                                     : QString();
-            const QString name = Deployer::plainText(f.value("name").toString(), 120);
-            const QString version = Deployer::plainText(f.value("version").toString(), 40);
-            const QString desc = Deployer::plainText(f.value("description").toString(), 400);
-            rows.append({
-                rank,
-                f.value("uploaded_timestamp").toInteger(),
-                QVariantMap{
-                    {"fileId", QString::number(fileId)},
-                    {"name", name.isEmpty() ? Deployer::plainText(f.value("file_name").toString(), 120) : name},
-                    {"version", version},
-                    {"description", desc},
-                    {"sizeKb", f.value("size_kb").toInteger()},
-                    {"categoryLabel", catLabel},
-                    {"isMain", cat == "MAIN"},
-                },
-            });
-        }
-        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
-            return a.rank != b.rank ? a.rank > b.rank : a.uploaded > b.uploaded;
-        });
-        QVariantList list;
-        for (const Row &r : rows)
-            list.append(r.map);
-        m_nexusModFiles = list;
+        m_nexusModFiles = parseNexusFilesList(files);
         if (m_nexusModFiles.isEmpty())
             m_nexusFilesError = tr("No downloadable files were listed for this mod.");
         emit nexusFilesChanged();
@@ -1936,15 +1965,40 @@ void Backend::downloadFromNexus(NexusLink link, const QString &profile) {
         const QJsonArray files = answer.value("files").toArray();
         const auto idOf = [](const QJsonValue &v) { return QString::number(v.toObject().value("file_id").toInteger()); };
         if (link.fileId.isEmpty()) {
+            int mainCount = 0;
             std::pair<int, qint64> best{0, 0};
             for (const QJsonValue &v : files) {
                 const QJsonObject f = v.toObject();
                 const QString kind = f.value("category_name").toString().toUpper();
+                if (kind == "MAIN")
+                    ++mainCount;
                 const int rank = kind != "MAIN" ? 0 : f.value("is_primary").toBool() ? 2 : 1;
                 if (const std::pair<int, qint64> score{rank, f.value("uploaded_timestamp").toInteger()}; rank > 0 && score > best) {
                     best = score;
                     link.fileId = idOf(v);
                 }
+            }
+            if (mainCount > 1) {
+                setBusy(false);
+                m_nexusFilesLoading = false;
+                m_nexusFilesError.clear();
+                m_nexusModFiles = parseNexusFilesList(files);
+                emit nexusFilesChanged();
+                QVariantMap modInfo{
+                    {"fullName", "nexus-" + link.domain + "-" + link.modId},
+                    {"name", link.modName},
+                    {"source", QStringLiteral("nexus")},
+                    {"packageUrl", link.url},
+                };
+                for (const StorePackage &p : m_rawCatalog) {
+                    if (p.packageUrl == link.url) {
+                        modInfo = p.toVariantMap();
+                        break;
+                    }
+                }
+                setStatus(tr("%1 has more than one main file. Pick the one for your game.").arg(link.modName));
+                emit nexusFileChoiceNeeded(modInfo);
+                return;
             }
             if (link.fileId.isEmpty()) {
                 setBusy(false);

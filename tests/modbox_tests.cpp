@@ -4923,14 +4923,17 @@ private slots:
         QTemporaryDir dir;
         const QString gameDir = dir.filePath("Game");
         const QString stagingDir = dir.filePath("staging/mod1");
-        const QString outsideFile = dir.filePath("outside.cfg");
-        QVERIFY(write(stagingDir + "/BepInEx/config/Hero.cfg", "[Main]\r\nEnabled = true\r\n"));
+        const QString otherDriveCfg = dir.filePath("other-drive/External.cfg");
+        // Mix of CRLF and LF lines + Windows-1252 accented bytes (J\xfcrgen) to verify byte-exact preservation.
+        QVERIFY(write(stagingDir + "/BepInEx/config/Hero.cfg", QByteArray("[Main]\r\nAuthor = J\xfcrgen\nEnabled = true\r\n")));
+        QVERIFY(write(stagingDir + "/BepInEx/config/Bom.cfg", QByteArray("\xEF\xBB\xBF[Main]\nKey = old\n")));
         QVERIFY(write(gameDir + "/UserData/MelonPreferences.cfg", "[Melon]\nDebug = false\n"));
         QVERIFY(write(gameDir + "/Data/SKSE/Plugins/SkyUI.ini", "[UI]\nScale = 1.0\n"));
-        QVERIFY(write(outsideFile, "[Secret]\nKey = value\n"));
+        QVERIFY(write(otherDriveCfg, "[Drive]\nKey = value\n"));
         QVERIFY(QDir().mkpath(gameDir + "/BepInEx/config"));
         QVERIFY(QFile::link(stagingDir + "/BepInEx/config/Hero.cfg", gameDir + "/BepInEx/config/Hero.cfg"));
-        QVERIFY(QFile::link(outsideFile, gameDir + "/BepInEx/config/escape.cfg"));
+        // Users who symlink a config onto another drive still see it.
+        QVERIFY(QFile::link(otherDriveCfg, gameDir + "/BepInEx/config/External.cfg"));
 
         GameEntry game;
         game.id = "custom-game";
@@ -4947,15 +4950,18 @@ private slots:
         QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("Hero.cfg"); }));
         QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("MelonPreferences.cfg"); }));
         QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("SkyUI.ini"); }));
-        QVERIFY(std::none_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("escape.cfg"); }));
+        QVERIFY(std::any_of(found.cbegin(), found.cend(), [](const QString &p) { return p.endsWith("External.cfg"); }));
 
-        // Updating via the game symlink preserves the symlink, writes the staged target, preserves CRLF, and strips newlines.
+        // Updating preserves symlink, Windows-1252 bytes, per-line CRLF/LF endings, and strips newlines from value.
         QString err;
         QVERIFY2(ConfigEditor::updateConfigValue(gameDir + "/BepInEx/config/Hero.cfg", "Main", "Enabled", "false\nInjected = 1", &err), qPrintable(err));
         QVERIFY(QFileInfo(gameDir + "/BepInEx/config/Hero.cfg").isSymLink());
         const QByteArray updated = read(stagingDir + "/BepInEx/config/Hero.cfg");
-        QVERIFY2(updated.contains("Enabled = falseInjected = 1\r\n"), updated.constData());
-        QVERIFY(!updated.contains("\nInjected"));
+        QCOMPARE(updated, QByteArray("[Main]\r\nAuthor = J\xfcrgen\nEnabled = falseInjected = 1\r\n"));
+
+        // UTF-8 BOM survives editing too.
+        QVERIFY2(ConfigEditor::updateConfigValue(stagingDir + "/BepInEx/config/Bom.cfg", "Main", "Key", "new", &err), qPrintable(err));
+        QCOMPARE(read(stagingDir + "/BepInEx/config/Bom.cfg"), QByteArray("\xEF\xBB\xBF[Main]\nKey = new\n"));
     }
 
     void logReaderFindsLogsSafelyAndBoundsHugeFiles() {
@@ -4968,12 +4974,18 @@ private slots:
         // Malicious symlink pointing outside the game folder must be ignored.
         QVERIFY(QFile::link(outside, gameDir + "/BepInEx/LogOutput.log"));
 
-        // Huge MelonLoader log with ANSI escape codes (> 64 KB).
+        // Huge MelonLoader log with ANSI escape codes (> 64 KB), newer than SKSE log.
         QByteArray huge;
         for (int i = 0; i < 4000; ++i)
             huge += "\x1b[32mLine " + QByteArray::number(i) + " padding-padding-padding-padding\x1b[0m\n";
+        const QString skseLog = prefix + "/drive_c/users/steamuser/Documents/My Games/Skyrim Special Edition/SKSE/skse64.log";
+        QVERIFY(write(skseLog, "SKSE64 runtime\n"));
+        {
+            QFile older(skseLog);
+            QVERIFY(older.open(QIODevice::ReadWrite));
+            older.setFileTime(QDateTime::currentDateTime().addDays(-2), QFileDevice::FileModificationTime);
+        }
         QVERIFY(write(gameDir + "/MelonLoader/Latest.log", huge));
-        QVERIFY(write(prefix + "/drive_c/users/steamuser/Documents/My Games/Skyrim Special Edition/SKSE/skse64.log", "SKSE64 runtime\n"));
 
         GameEntry game;
         game.id = "custom-game";
@@ -4982,17 +4994,21 @@ private slots:
 
         const QList<LoaderLogEntry> logs = LogReader::discoverLogs(game);
         QVERIFY(std::none_of(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "BepInEx"; }));
-        QVERIFY(std::any_of(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "MelonLoader"; }));
+        QVERIFY(logs.size() >= 2);
+        // Newest log comes first!
+        QCOMPARE(logs.first().label, QString("MelonLoader"));
         QVERIFY(std::any_of(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "SKSE"; }));
 
-        const auto melonIt = std::find_if(logs.cbegin(), logs.cend(), [](const LoaderLogEntry &e) { return e.label == "MelonLoader"; });
-        QVERIFY(melonIt != logs.cend());
-        const LoaderLogSnippet snip = LogReader::readTail(*melonIt, 10);
+        const LoaderLogSnippet snip = LogReader::readTail(logs.first(), 10);
         QVERIFY(snip.ok);
         QVERIFY(snip.truncated);
         QCOMPARE(snip.text.split('\n').size(), 10);
         QVERIFY(!snip.text.contains("\x1b["));
         QVERIFY(snip.text.endsWith("Line 3999 padding-padding-padding-padding"));
+
+        // Home path redaction removes both Linux and Wine paths.
+        QCOMPARE(LogReader::redactHome("/home/alice/Games/foo and Z:\\home\\alice\\bar", "/home/alice"),
+                 QString("~/Games/foo and Z:~\\bar"));
     }
 
     void cliModsConflictsToggleRemoveLogAndDoctor() {
@@ -5059,10 +5075,19 @@ private slots:
         QCOMPARE(docOkCode, 0);
         QCOMPARE(QJsonDocument::fromJson(docOkOut).object().value("ok").toBool(), true);
 
-        QCOMPARE(runCli({"toggle", "CliGame", "Bravo", "--off", "--deploy", "--json"}).first, 0);
+        // Partial names and mistyped flags are refused by toggle/remove!
+        QCOMPARE(runCli({"remove", "CliGame", "Bra"}).first, 1);
+        QCOMPARE(runCli({"toggle", "CliGame", "Bravo", "--of"}).first, 1);
+        // Without --deploy, toggle reminds the user to run modbox deploy.
+        auto [togNoDepCode, togNoDepOut] = runCli({"toggle", "CliGame", "Bravo", "--off"});
+        QCOMPARE(togNoDepCode, 0);
+        QVERIFY(QString::fromUtf8(togNoDepOut).contains("modbox deploy"));
+        QCOMPARE(runCli({"toggle", "CliGame", "Bravo", "--on", "--deploy", "--auto-proton", "--json"}).first, 0);
+
+        QCOMPARE(runCli({"toggle", "CliGame", "Bravo", "--off", "--deploy", "--auto-proton", "--json"}).first, 0);
         QCOMPARE(read(gameDir + "/BepInEx/plugins/shared.dll"), QByteArray("a"));
 
-        QCOMPARE(runCli({"remove", "CliGame", "Bravo", "--deploy", "--json"}).first, 0);
+        QCOMPARE(runCli({"remove", "CliGame", "Bravo", "--deploy", "--auto-proton", "--json"}).first, 0);
         auto [modsAfterCode, modsAfterOut] = runCli({"mods", "CliGame", "--json"});
         QCOMPARE(modsAfterCode, 0);
         QCOMPARE(QJsonDocument::fromJson(modsAfterOut).object().value("mods").toArray().size(), 1);
@@ -5073,6 +5098,25 @@ private slots:
         auto [docBadCode, docBadOut] = runCli({"doctor", "CliGame", "--json"});
         QCOMPARE(docBadCode, 1);
         QVERIFY(QJsonDocument::fromJson(docBadOut).object().value("issueCount").toInt() >= 2);
+
+        // Skyrim without a Proton prefix yet: doctor warns that plugins aren't turned on yet!
+        const QString skyDir = dir.filePath("SkyNoPfx");
+        QVERIFY(write(skyDir + "/SkyrimSE.exe", peHeader(0x8664)));
+        QVERIFY(write(skyDir + "/Data/Skyrim.esm", "master"));
+        const QString skyMod = dir.filePath("SkyMod");
+        QVERIFY(write(skyMod + "/Quest.esp", "esp"));
+        GameEntry sky;
+        sky.id = "custom-skynopfx";
+        sky.title = "SkyNoPfx";
+        sky.installPath = skyDir;
+        sky.loaderType = "CreationEngine";
+        sky.isCustom = true;
+        QVERIFY(GameDiscovery::saveCustomGames(xdgPaths.customGamesJson, {game, sky}));
+        QCOMPARE(runCli({"install", "SkyNoPfx", skyMod}).first, 0);
+        QCOMPARE(runCli({"deploy", "SkyNoPfx"}).first, 0);
+        auto [skyDocCode, skyDocOut] = runCli({"doctor", "SkyNoPfx", "--json"});
+        QCOMPARE(skyDocCode, 1);
+        QVERIFY(QString::fromUtf8(skyDocOut).contains("aren't turned on"));
     }
 
     void logDialogAndModDetailNexusPickerWork() {
@@ -5106,18 +5150,24 @@ private slots:
         QTcpServer server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
         const QString baseUrl = "http://127.0.0.1:" + QString::number(server.serverPort());
+        bool multiMain = false;
         connect(&server, &QTcpServer::newConnection, this, [&] {
             QTcpSocket *socket = server.nextPendingConnection();
-            connect(socket, &QTcpSocket::readyRead, this, [socket, baseUrl, zipBytes] {
+            connect(socket, &QTcpSocket::readyRead, this, [&, socket, baseUrl, zipBytes] {
                 const QByteArray req = socket->readAll();
                 const QByteArray firstLine = req.left(req.indexOf("\r\n"));
                 QByteArray body;
                 if (firstLine.contains("/files.json")) {
-                    body = "{\"files\":["
-                           "{\"file_id\":101,\"name\":\"Main File\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"is_primary\":true,\"size_kb\":500,\"uploaded_timestamp\":100},"
-                           "{\"file_id\":202,\"name\":\"Optional Patch\",\"version\":\"1.1\",\"category_name\":\"OPTIONAL\",\"is_primary\":false,\"size_kb\":120,\"uploaded_timestamp\":200},"
-                           "{\"file_id\":303,\"name\":\"Old Build\",\"version\":\"0.9\",\"category_name\":\"ARCHIVED\",\"is_primary\":false,\"size_kb\":400,\"uploaded_timestamp\":50}"
-                           "]}";
+                    body = multiMain
+                               ? "{\"files\":["
+                                 "{\"file_id\":101,\"name\":\"For 1.5.97\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"is_primary\":true,\"size_kb\":500,\"uploaded_timestamp\":100},"
+                                 "{\"file_id\":102,\"name\":\"For 1.6.1170\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"is_primary\":false,\"size_kb\":510,\"uploaded_timestamp\":200}"
+                                 "]}"
+                               : "{\"files\":["
+                                 "{\"file_id\":101,\"name\":\"Main File\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"is_primary\":true,\"size_kb\":500,\"uploaded_timestamp\":100},"
+                                 "{\"file_id\":202,\"name\":\"Optional Patch\",\"version\":\"1.1\",\"category_name\":\"OPTIONAL\",\"is_primary\":false,\"size_kb\":120,\"uploaded_timestamp\":200},"
+                                 "{\"file_id\":303,\"name\":\"Old Build\",\"version\":\"0.9\",\"category_name\":\"ARCHIVED\",\"is_primary\":false,\"size_kb\":400,\"uploaded_timestamp\":50}"
+                                 "]}";
                 } else if (firstLine.contains("/files/202/download_link.json")) {
                     body = "[{\"URI\":\"" + baseUrl.toUtf8() + "/dl/optional.zip\"}]";
                 } else if (firstLine.contains("/dl/optional.zip")) {
@@ -5142,7 +5192,7 @@ private slots:
             {"source", "nexus"},
             {"packageUrl", "https://www.nexusmods.com/demo/mods/42"},
         };
-        QVERIFY(QMetaObject::invokeMethod(detailDialog, "openFor", Q_ARG(QVariant, pkg)));
+        QVERIFY(QMetaObject::invokeMethod(detailDialog, "openFor", Q_ARG(QVariant, pkg), Q_ARG(QVariant, false)));
         QTRY_VERIFY(detailDialog->property("opened").toBool());
         QTRY_COMPARE(app.backend.nexusModFiles().size(), 2); // Archived file filtered out!
         QCOMPARE(app.backend.nexusModFiles().at(0).toMap().value("fileId").toString(), QString("101"));
@@ -5153,6 +5203,14 @@ private slots:
         QTRY_VERIFY(!app.backend.busy());
         QCOMPARE(read(gameDir + "/BepInEx/plugins/nexus-demo-42-202/optional-patch.txt"), QByteArray("opt-content"));
 
+        QVERIFY(QMetaObject::invokeMethod(detailDialog, "close"));
+        QTRY_VERIFY(!detailDialog->property("opened").toBool());
+
+        // When a Nexus mod has multiple MAIN files, clicking Add automatically opens the file picker instead of guessing!
+        multiMain = true;
+        app.backend.installNexusMod("https://www.nexusmods.com/demo/mods/42", "nexus-demo-42", "Demo Mod");
+        QTRY_VERIFY(detailDialog->property("opened").toBool());
+        QCOMPARE(app.backend.nexusModFiles().size(), 2);
         QVERIFY(QMetaObject::invokeMethod(detailDialog, "close"));
         QTRY_VERIFY(!detailDialog->property("opened").toBool());
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));

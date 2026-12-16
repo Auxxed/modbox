@@ -34,6 +34,13 @@ Item {
         objectName: "modDetailDialog"
     }
 
+    Connections {
+        target: backend
+        function onNexusFileChoiceNeeded(modInfo) {
+            detailDialog.openFor(modInfo, true)
+        }
+    }
+
     FittingPage {
         anchors.fill: parent
         spacing: 12

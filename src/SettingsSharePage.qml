@@ -395,8 +395,14 @@ Item {
                     AccentButton {
                         objectName: "viewLogButton"
                         visible: backend.loaderLogs.length > 0
-                        text: qsTr("View mod log")
+                        text: qsTr("Show what the mod loader said")
                         onClicked: logDialog.openLog()
+                    }
+                    AccentButton {
+                        objectName: "copyModListButton"
+                        visible: !page.blocked && backend.mods.length > 0
+                        text: qsTr("Copy mod list")
+                        onClicked: backend.copyModList()
                     }
                 }
 

@@ -20,10 +20,11 @@ bool isSupportedConfigExt(const QString &path) {
     return lower.endsWith(".cfg") || lower.endsWith(".ini") || lower.endsWith(".toml");
 }
 
-bool isUnderRoot(const QString &canonicalPath, const QString &canonicalRoot) {
-    if (canonicalPath.isEmpty() || canonicalRoot.isEmpty())
-        return false;
-    return canonicalPath == canonicalRoot || canonicalPath.startsWith(canonicalRoot + "/");
+QString decodePreservingBytes(const QByteArray &bytes, bool *isUtf8Out) {
+    const bool validUtf8 = QUtf8StringView(bytes).isValidUtf8();
+    if (isUtf8Out)
+        *isUtf8Out = validUtf8;
+    return validUtf8 ? QString::fromUtf8(bytes) : QString::fromLatin1(bytes);
 }
 
 QString inferType(const QString &value, const QString &hintLine) {
@@ -42,30 +43,13 @@ QString inferType(const QString &value, const QString &hintLine) {
 } // namespace
 
 QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const ProfileEntry &profile) {
-    // Only edit files whose real target lives inside the game folder or an enabled mod's staging folder.
-    QStringList allowedRoots;
-    if (!game.installPath.isEmpty()) {
-        if (const QString canon = QFileInfo(game.installPath).canonicalFilePath(); !canon.isEmpty())
-            allowedRoots << canon;
-    }
-    for (const ModEntry &m : profile.mods) {
-        if (!m.enabled || m.stagingPath.isEmpty())
-            continue;
-        if (const QString canon = QFileInfo(m.stagingPath).canonicalFilePath(); !canon.isEmpty())
-            allowedRoots << canon;
-    }
-
     // Deployed files are links to the staged ones, so the same file turns up under both paths.
+    // Users sometimes keep BepInEx/config on another drive via a symlink, so follow links freely here.
     QSet<QString> found, seen;
     auto add = [&](const QString &path) {
         const QFileInfo info(path);
         const QString real = info.canonicalFilePath();
         if (real.isEmpty() || !QFileInfo(real).isFile() || seen.contains(real))
-            return;
-        const bool safe = std::any_of(allowedRoots.cbegin(), allowedRoots.cend(), [&](const QString &root) {
-            return isUnderRoot(real, root);
-        });
-        if (!safe)
             return;
         seen.insert(real);
         found.insert(info.absoluteFilePath());
@@ -140,8 +124,13 @@ QList<ConfigField> ConfigEditor::parseConfigFile(const QString &filePath) {
     QString defaultHint;
 
     // Line by line, and no further than what the window shows: mods can bring huge files.
+    bool firstLine = true;
     while (!file.atEnd() && fields.size() < maxFields) {
-        const QString trimmed = QString::fromUtf8(file.readLine()).trimmed();
+        QByteArray rawLine = file.readLine();
+        if (firstLine && rawLine.startsWith("\xEF\xBB\xBF"))
+            rawLine.remove(0, 3);
+        firstLine = false;
+        const QString trimmed = decodePreservingBytes(rawLine, nullptr).trimmed();
         if (trimmed.isEmpty()) {
             pendingComments.clear();
             settingTypeHint.clear();
@@ -216,24 +205,44 @@ bool ConfigEditor::updateConfigValue(const QString &filePath,
     const QByteArray raw = file.readAll();
     file.close();
 
-    const bool useCrLf = raw.contains("\r\n");
-    QString text = QString::fromUtf8(raw);
-    text.replace("\r\n", "\n");
-    QStringList lines = text.split('\n');
+    const bool hasBom = raw.startsWith("\xEF\xBB\xBF");
+    const QByteArray body = hasBom ? raw.mid(3) : raw;
+    bool isUtf8 = true;
+    const QString text = decodePreservingBytes(body, &isUtf8);
+
+    // Split while preserving each line's own ending (\r\n, \n, or none on the final line).
+    struct LineWithEnd {
+        QString content;
+        QString ending;
+    };
+    QList<LineWithEnd> lines;
+    qsizetype pos = 0;
+    while (pos < text.size()) {
+        const qsizetype lf = text.indexOf('\n', pos);
+        if (lf < 0) {
+            lines.append({text.mid(pos), QString()});
+            break;
+        }
+        if (lf > pos && text[lf - 1] == '\r')
+            lines.append({text.mid(pos, lf - pos - 1), QStringLiteral("\r\n")});
+        else
+            lines.append({text.mid(pos, lf - pos), QStringLiteral("\n")});
+        pos = lf + 1;
+    }
 
     QString currentSection = QStringLiteral("General");
     bool updated = false;
-    for (QString &line : lines) {
-        const QString trimmed = line.trimmed();
+    for (LineWithEnd &entry : lines) {
+        const QString trimmed = entry.content.trimmed();
         if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
             currentSection = trimmed.mid(1, trimmed.size() - 2).trimmed();
             continue;
         }
         if (trimmed.isEmpty() || trimmed.startsWith('#') || trimmed.startsWith(';'))
             continue;
-        const int eq = line.indexOf('=');
-        if (eq > 0 && currentSection == section && line.left(eq).trimmed() == key) {
-            line = line.left(eq + 1) + " " + cleanValue;
+        const int eq = entry.content.indexOf('=');
+        if (eq > 0 && currentSection == section && entry.content.left(eq).trimmed() == key) {
+            entry.content = entry.content.left(eq + 1) + " " + cleanValue;
             updated = true;
             break;
         }
@@ -245,7 +254,14 @@ bool ConfigEditor::updateConfigValue(const QString &filePath,
         return false;
     }
 
-    const QByteArray outBytes = lines.join(useCrLf ? QStringLiteral("\r\n") : QStringLiteral("\n")).toUtf8();
+    QString rebuilt;
+    rebuilt.reserve(text.size() + cleanValue.size() + 8);
+    for (const LineWithEnd &entry : lines)
+        rebuilt += entry.content + entry.ending;
+
+    QByteArray outBytes = isUtf8 ? rebuilt.toUtf8() : rebuilt.toLatin1();
+    if (hasBom)
+        outBytes.prepend("\xEF\xBB\xBF");
     QSaveFile out(targetPath);
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly) || out.write(outBytes) != outBytes.size()) {

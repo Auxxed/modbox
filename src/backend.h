@@ -119,6 +119,8 @@ public:
     QStringList manualOverrides() const; // Added by hand to this pack
     QVariantList loaderLogs() const;
     Q_INVOKABLE QVariantMap readLoaderLog(int index = 0) const;
+    Q_INVOKABLE void copyLoaderLog(const QString &text);
+    Q_INVOKABLE void copyModList();
 
     QVariantList storePackages() const;
     // The Thunderstore community linked to this game by hand, or "" when Modbox matched it.
@@ -264,6 +266,7 @@ signals:
     void profileStateChanged();
     void storeChanged();
     void nexusFilesChanged();
+    void nexusFileChoiceNeeded(const QVariantMap &mod);
     void linkedCommunityChanged();
     void configChanged();
     void syncChanged();
