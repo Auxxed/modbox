@@ -159,6 +159,7 @@ int importSnapshot(const GameEntry &game, const QString &path, const QString &pr
         return 1;
     }
     error = PackSync::refusal(game, pack, deployer.dataRoot());
+    const QString previousProfile = deployer.loadState(game.id).activeProfile;
     if (!error.isEmpty() || !PackSync::installPack(game, profileName, pack, deployer, &install, &error)) {
         err << error << "\n";
         return 1;
@@ -194,7 +195,15 @@ int importSnapshot(const GameEntry &game, const QString &path, const QString &pr
             err << mod.pkg.name << " failed: " << error << "\n";
         }
     }
-    const int settings = PackSync::finishPack(game, install.profileName, pack, deployer);
+    int settings = 0;
+    if (install.installed == 0 && !pack.mods.isEmpty()) {
+        // Nothing arrived, so don't leave an empty pack behind.
+        deployer.deleteProfile(game.id, install.profileName);
+        deployer.setActiveProfile(game.id, previousProfile);
+        install.profileName.clear();
+    } else {
+        settings = PackSync::finishPack(game, install.profileName, pack, deployer);
+    }
 
     const qsizetype listed = pack.mods.size() + pack.unavailable.size();
     const bool ok = install.installed == listed;
@@ -208,8 +217,11 @@ int importSnapshot(const GameEntry &game, const QString &path, const QString &pr
                               {"unavailable", QJsonArray::fromStringList(pack.unavailable)},
                               {"skippedFiles", pack.skippedFiles}});
     } else {
-        out << "Imported " << install.profileName << ": " << install.installed << " of " << listed << " mods, "
-            << settings << " settings files\n";
+        if (install.profileName.isEmpty())
+            out << "Nothing in this pack could be installed\n";
+        else
+            out << "Imported " << install.profileName << ": " << install.installed << " of " << listed << " mods, "
+                << settings << " settings files\n";
         if (!install.failed.isEmpty())
             out << "Couldn't be installed: " << install.failed.join(", ") << "\n";
         if (!pack.unavailable.isEmpty())
