@@ -23,7 +23,7 @@ depends=(
   'xdg-utils'          # opens web pages and game folders
 )
 makedepends=('cmake')
-checkdepends=('ttf-dejavu')
+checkdepends=('ttf-font') # any font; the tests render the window
 optdepends=(
   '7zip: unpack .7z and .rar mods that bsdtar cannot read'
   'steam: start Steam games from Modbox'
