@@ -17,7 +17,7 @@ Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanc
 
 Work down this list and try the game after each step.
 
-1. **Finish the setup.** If **My Mods** shows **1-Click Mod Setup**, click it. When it's done, the top of a wide window says **Setup ready ✓**.
+1. **Finish the setup.** If there is a card at the top of **My Mods**, do what it says. When nothing is left to do, the top of a wide window says **Setup ready ✓**.
 2. **Click Play with Mods.** If the header says **Original (no mods)**, your mods are paused.
 3. **Close the game and click Re-apply mods** under **Advanced**. A game update can replace the files a mod needs.
 4. **Find out whether the mod loader starts.** Click **Open game folder** and look for its log:
@@ -36,15 +36,16 @@ Work down this list and try the game after each step.
 
 Windows games run through Proton, and each game gets a folder of Windows settings called a prefix. Proton ignores most mod loaders until a setting in there allows them. Modbox sets that for you, but the prefix only exists after the first start.
 
-1. Start the game once the normal way, then quit.
-2. In Modbox, press **R** to look at your games again.
-3. Run setup again, or click **Wire Proton** under **Advanced**.
+**My Mods** says which step is missing:
 
-If **Wire Proton** stays grey, Modbox doesn't know where the prefix is. Pass the setting along when the game starts instead:
+- **Start … once:** start the game, quit it, then click **Play with Mods**. Modbox finds the new prefix by itself.
+- **One last step for …:** Modbox doesn't know where the prefix is, so pass the setting along when the game starts instead:
+  1. Click **Copy**. The launch option looks like `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
+  2. **Steam:** right-click the game, then **Properties**, and paste it into **Launch Options**.
+     **Other launchers:** add an environment variable to the game named `WINEDLLOVERRIDES`, with the part between the quotes as its value, such as `winhttp=n,b`.
+  3. Click **Done**.
 
-1. Under **Advanced**, click **Copy launch option**. It looks like `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
-2. **Steam:** right-click the game, then **Properties**, and paste it into **Launch Options**.
-   **Other launchers:** add an environment variable to the game named `WINEDLLOVERRIDES`, with the part between the quotes as its value, such as `winhttp=n,b`.
+If the card is gone and the loader still doesn't start, click **Wire Proton** under **Advanced**. The launch option is there too, under **Copy launch option**.
 
 Take it out again when you stop using mods. Modbox doesn't change your launch options, so it can't remove this for you.
 
@@ -65,9 +66,11 @@ Modbox looks for:
 - Lutris games
 - games in Omakade
 
-For anything else, click **+ Add** and enter the path of the folder that holds the game's `.exe`. You need to do this for the Flatpak versions of Steam and Lutris too, because they keep their games somewhere else.
+For anything else, click **+ Add** and pick the folder that holds the game's `.exe`. You need to do this for the Flatpak versions of Steam and Lutris too, because they keep their games somewhere else.
 
-A game that you just installed shows up after you press **R**. Games without a known mod site are further down, under their own heading.
+A game that you just installed shows up after you press **R**. Games without a known mod site are further down, under their own heading: click it to open the list.
+
+To take a game you added off the list, click **Remove game from Modbox** under **Advanced**. The game itself stays where it is.
 
 ## Play doesn't start the game
 
@@ -100,6 +103,8 @@ If something still looks wrong, let Steam repair the game *after* you click **Re
   ```bash
   xdg-mime default modbox.desktop x-scheme-handler/nxm
   ```
+
+If you click a link before there is a key, Modbox waits for it and then goes on with that mod. It always asks before it adds one.
 
 You can always use **Manual Download** on Nexus and drop the file onto Modbox.
 

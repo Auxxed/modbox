@@ -49,9 +49,10 @@ cmake --install build --prefix ~/.local
 
 ## First steps
 
-1. Start the game once the normal way and quit, so that Proton creates its folder.
-2. Open Modbox, pick the game and click **1-Click Mod Setup**.
-3. Choose mods under **Get Mods**, then click **Play with Mods**.
+1. Open Modbox, pick the game and click **1-Click Mod Setup**.
+2. Choose mods under **Get Mods**, then click **Play with Mods**.
+
+If one more step is needed, **My Mods** says so. A game that never ran, for example, has to start once so that Proton can set it up.
 
 Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers how to undo everything and how to remove Modbox.
 
@@ -60,8 +61,10 @@ Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers
 | Key | Action |
 | --- | --- |
 | `1` – `3` | My Mods, Get Mods, Share & Settings |
-| `↑` / `↓` | Choose a game |
-| `Space` | Turn the selected mod on or off |
+| `↑` / `↓` | Choose a game, or a mod when the mod list has the keys |
+| `Tab` | Go to the next button, field or list |
+| `Space` | Turn the marked mod on or off |
+| `Delete` | Remove the marked mod |
 | `S` | Run 1-click mod setup |
 | `L` | Apply mods and start the game |
 | `A` | Add a game folder |
@@ -70,7 +73,7 @@ Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers
 | `R` | Look for games again |
 | `/` | Search your games |
 | `?` | Show the shortcuts |
-| `Esc` | Close a dialog or message |
+| `Esc` | Close a dialog or message, or leave a field or the mod list |
 | `Q` | Quit |
 
 ## Bar plugin
