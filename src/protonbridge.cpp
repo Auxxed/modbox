@@ -10,6 +10,8 @@
 #include <QSaveFile>
 #include <QSet>
 
+#include "filelock.h"
+
 namespace {
 
 const QHash<QString, QString> &knownInjectorDlls() {
@@ -52,7 +54,7 @@ bool writeAtomically(const QString &path, const QByteArray &contents, QString *e
     if (out.open(QIODevice::WriteOnly) && out.write(contents) == contents.size() && out.commit())
         return true;
     if (error)
-        *error = QStringLiteral("Cannot save %1: %2").arg(QFileInfo(path).fileName(), out.errorString());
+        *error = ProtonBridge::tr("Couldn't save %1: %2").arg(QFileInfo(path).fileName(), out.errorString());
     return false;
 }
 
@@ -125,10 +127,17 @@ struct OverrideRecord {
         if (!f.open(QIODevice::ReadOnly))
             return {};
         const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
-        // Modbox 7c48463 wrote the dlls at the top level and knew no games.
-        if (!obj.value("games").isObject())
-            return {{}, obj};
-        return {obj.value("games").toObject(), obj.value("dlls").toObject()};
+        if (obj.value("games").isObject())
+            return {obj.value("games").toObject(), obj.value("dlls").toObject()};
+        // Modbox 7c48463 wrote the dlls at the top level and knew no games. They stay wired under no
+        // game's name until the one that needs them turns up.
+        QJsonArray unowned;
+        for (auto it = obj.begin(); it != obj.end(); ++it) {
+            const QString norm = ProtonBridge::normalizeOverride(it.key() + "=" + it.value().toObject().value("set").toString().remove('"'));
+            if (!norm.isEmpty())
+                unowned.append(norm);
+        }
+        return {unowned.isEmpty() ? QJsonObject() : QJsonObject{{QString(), unowned}}, obj};
     }
 
     bool write(const QString &userRegPath, QString *error) const;
@@ -166,12 +175,19 @@ bool OverrideRecord::write(const QString &userRegPath, QString *error) const {
 }
 
 // Makes the registry match what one game now asks for (nothing, to revert it), next to what the
-// other games in the same prefix still need.
-bool wire(const QString &userRegPath, const QString &gameId, const QStringList &overrides, QString *error) {
+// other games in the same prefix still need. `formerly` is what the game had wired until now.
+bool wire(const QString &userRegPath, const QString &gameId, const QStringList &overrides, const QStringList &formerly, QString *error) {
+    // Two games can share a prefix, so their own locks don't keep them apart here.
+    const FileLock lock(QFileInfo(userRegPath).absolutePath(), O_RDONLY | O_DIRECTORY, 5000);
+    if (!lock.held()) {
+        if (error)
+            *error = ProtonBridge::tr("Proton is being set up for another game. Try again in a moment.");
+        return false;
+    }
     QFile file(userRegPath);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = QStringLiteral("Cannot open Proton user.reg: ") + userRegPath;
+            *error = ProtonBridge::tr("Couldn't open %1. Start the game once so Proton can set it up.").arg(userRegPath);
         return false;
     }
     const QString original = QString::fromLatin1(file.readAll());
@@ -181,6 +197,22 @@ bool wire(const QString &userRegPath, const QString &gameId, const QStringList &
     OverrideRecord after;
     after.games = before.games;
     after.games.remove(gameId);
+
+    // Overrides no game is named for go to this one when it needs them or had them, or when the
+    // prefix is its own.
+    if (const QJsonArray unowned = after.games.take(QString()).toArray(); !unowned.isEmpty()
+        && !userRegPath.contains("/compatdata/" + gameId.section('-', -1) + "/")) {
+        QSet<QString> claimed;
+        for (const QString &ov : overrides + formerly)
+            claimed.insert(ProtonBridge::normalizeOverride(ov).section('=', 0, 0));
+        QJsonArray left;
+        for (const QJsonValue &ov : unowned) {
+            if (!claimed.contains(ov.toString().section('=', 0, 0)))
+                left.append(ov);
+        }
+        if (!left.isEmpty())
+            after.games.insert(QString(), left);
+    }
 
     // This game's own entries go last, so they win over another game's different mode.
     QStringList all;
@@ -290,12 +322,12 @@ QString ProtonBridge::formatWineDllOverrides(const QStringList &overrides) {
     return cleaned.join(';');
 }
 
-bool ProtonBridge::patchUserReg(const QString &userRegPath, const QString &gameId, const QStringList &overrides, QString *error) {
-    return wire(userRegPath, gameId, overrides, error);
+bool ProtonBridge::patchUserReg(const QString &userRegPath, const QString &gameId, const QStringList &overrides, QString *error, const QStringList &formerly) {
+    return wire(userRegPath, gameId, overrides, formerly, error);
 }
 
-bool ProtonBridge::unpatchUserReg(const QString &userRegPath, const QString &gameId, QString *error) {
-    return !QFileInfo::exists(userRegPath) || wire(userRegPath, gameId, {}, error);
+bool ProtonBridge::unpatchUserReg(const QString &userRegPath, const QString &gameId, QString *error, const QStringList &formerly) {
+    return !QFileInfo::exists(userRegPath) || wire(userRegPath, gameId, {}, formerly, error);
 }
 
 bool ProtonBridge::isUserRegPatched(const QString &userRegPath, const QStringList &expectedOverrides) {
@@ -339,13 +371,13 @@ bool ProtonBridge::writeLaunchWrapper(const QString &wrapperPath,
     out.setDirectWriteFallback(false);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
         if (error)
-            *error = QStringLiteral("Cannot write launch wrapper: ") + out.errorString();
+            *error = tr("Couldn't save %1: %2").arg(QFileInfo(wrapperPath).fileName(), out.errorString());
         return false;
     }
     out.write(script.toUtf8());
     if (!out.commit()) {
         if (error)
-            *error = QStringLiteral("Cannot commit launch wrapper: ") + out.errorString();
+            *error = tr("Couldn't save %1: %2").arg(QFileInfo(wrapperPath).fileName(), out.errorString());
         return false;
     }
     QFile::setPermissions(wrapperPath,
@@ -398,27 +430,24 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
         }
     }
 
+    // A loader the user put in by hand. One that Modbox linked there itself goes away with its mod.
+    const auto ownLoader = [&](const QString &relative) {
+        const QFileInfo file(game.installPath + "/" + relative);
+        return file.exists() && !(file.isSymLink() && QDir::cleanPath(file.symLinkTarget()).contains("/staging/" + game.id + "/"));
+    };
     bool hasOnDiskLoader = false;
     if (!profile.isVanilla && deployedFiles.isEmpty() && !game.installPath.isEmpty()) {
         if (game.loaderType == "BepInEx") {
-            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/winhttp.dll");
+            hasOnDiskLoader = ownLoader("winhttp.dll");
         } else if (game.loaderType == "Lovely") {
-            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/winmm.dll")
-                              || QFileInfo::exists(game.installPath + "/version.dll");
+            hasOnDiskLoader = ownLoader("winmm.dll") || ownLoader("version.dll");
         } else if (game.loaderType == "MelonLoader") {
-            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/version.dll")
-                              && QFileInfo(game.installPath + "/MelonLoader").isDir();
+            hasOnDiskLoader = ownLoader("version.dll") && QFileInfo(game.installPath + "/MelonLoader").isDir();
         } else if (game.loaderType == "UE4SS") {
-            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/dwmapi.dll");
-            if (!hasOnDiskLoader) {
-                QDir root(game.installPath);
-                for (const QString &sub : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-                    if (QFileInfo::exists(root.filePath(sub + "/Binaries/Win64/dwmapi.dll"))) {
-                        hasOnDiskLoader = true;
-                        break;
-                    }
-                }
-            }
+            hasOnDiskLoader = ownLoader("dwmapi.dll");
+            const QStringList folders = QDir(game.installPath).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (auto it = folders.begin(); !hasOnDiskLoader && it != folders.end(); ++it)
+                hasOnDiskLoader = ownLoader(*it + "/Binaries/Win64/dwmapi.dll");
         }
     }
 
@@ -451,21 +480,23 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
                              || r.currentSteamOption.contains(r.wrapperScriptPath));
     r.prefixPatched = r.prefixExists && isUserRegPatched(r.userRegPath, combined);
 
-    if (profile.isVanilla) {
-        r.summary = QStringLiteral("Vanilla profile active — no DLL overrides needed.");
-    } else if (!r.isProton) {
-        r.summary = QStringLiteral("Native / non-Proton game — mods load directly without Wine overrides.");
-    } else if (combined.isEmpty()) {
-        r.summary = QStringLiteral("Proton prefix ready — no DLL injector overrides required.");
-    } else if (r.prefixPatched) {
-        r.summary = QStringLiteral("Proton prefix wired automatically — ready to launch from Steam or Omakade.");
-    } else if (r.steamLaunchWired) {
-        r.summary = QStringLiteral("Steam Launch Options already wired for this profile.");
-    } else if (r.prefixExists) {
-        r.summary = QStringLiteral("Click Wire Proton Prefix to inject DLL overrides automatically (no Steam edit needed).");
-    } else {
-        r.summary = QStringLiteral("Launch the game once to create its Proton prefix, or paste the Steam Launch Options below.");
-    }
+    // Discovery only knows a game runs on Proton once it has a prefix.
+    const bool isWindowsGame = r.isProton || game.executable.endsWith(".exe", Qt::CaseInsensitive)
+                               || (!game.installPath.isEmpty() && !QDir(game.installPath).entryList({"*.exe"}, QDir::Files).isEmpty());
+    if (profile.isVanilla)
+        r.summary = tr("The original game needs no setup.");
+    else if (!isWindowsGame)
+        r.summary = tr("This game runs without Proton, so there is nothing to set up.");
+    else if (r.steamLaunchWired)
+        r.summary = tr("The launch options in Steam are set up for mods.");
+    else if (!r.prefixExists)
+        r.summary = tr("Start the game once so Proton can set it up.");
+    else if (combined.isEmpty())
+        r.summary = tr("These mods need no Proton setup.");
+    else if (r.prefixPatched)
+        r.summary = tr("Proton is set up for mods.");
+    else
+        r.summary = tr("Click Wire Proton below.");
 
     return r;
 }
