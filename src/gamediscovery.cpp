@@ -439,7 +439,7 @@ QString slugify(const QString &input) {
 DiscoveryPaths DiscoveryPaths::defaults() {
     DiscoveryPaths paths;
     const QString home = QDir::homePath();
-    // Where the distribution's own package, Flatpak and Snap keep things.
+    // Where the distribution's own package and Flatpak keep things. A Snap can't be let into Modbox's folder.
     const auto firstThere = [&](const QStringList &places) {
         for (const QString &place : places) {
             if (QFileInfo::exists(home + place))
@@ -448,7 +448,7 @@ DiscoveryPaths DiscoveryPaths::defaults() {
         return home + places.first();
     };
     paths.steamRoot = firstThere({"/.local/share/Steam", "/.steam/steam", "/.steam/debian-installation",
-                                  "/.var/app/com.valvesoftware.Steam/.local/share/Steam", "/snap/steam/common/.local/share/Steam"});
+                                  "/.var/app/com.valvesoftware.Steam/.local/share/Steam"});
     if (const QString real = QFileInfo(paths.steamRoot).canonicalFilePath(); !real.isEmpty() && !paths.steamRoot.endsWith("/.local/share/Steam"))
         paths.steamRoot = real;
 
@@ -650,6 +650,43 @@ static QString missingLoaderFor(const QString &communityLoader, const QString &n
     return byNexus.value(nexusDomain);
 }
 
+QString GameDiscovery::flatpakOf(const QString &path) {
+    static const QRegularExpression folder(QStringLiteral("/\\.var/app/([A-Za-z0-9_.-]+)/"));
+    return folder.match(path).captured(1);
+}
+
+bool GameDiscovery::flatpakMaySee(const QString &app, const QString &folder, const QString &home) {
+    if (app.isEmpty() || app == "net.lutris.Lutris")
+        return true; // Comes with access to the home folder
+    for (const QString &overrides : {home + "/.local/share/flatpak/overrides/", QStringLiteral("/var/lib/flatpak/overrides/")}) {
+        for (const QString &name : {app, QStringLiteral("global")}) {
+            QFile file(overrides + name);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+                continue;
+            for (QString line : QString::fromUtf8(file.readAll()).split('\n')) {
+                if (!line.startsWith("filesystems="))
+                    continue;
+                for (QString place : line.mid(12).split(';', Qt::SkipEmptyParts)) {
+                    // Mods save their settings in that folder, so reading alone isn't enough.
+                    if (place.startsWith('!') || place.endsWith(":ro"))
+                        continue;
+                    place = place.section(':', 0, 0);
+                    if (place == "host" || place == "home")
+                        return true;
+                    if (place.startsWith("xdg-data"))
+                        place.replace(0, 8, home + "/.local/share");
+                    else if (place.startsWith('~'))
+                        place.replace(0, 1, home);
+                    place = QDir::cleanPath(place);
+                    if (place.startsWith('/') && (folder == place || folder.startsWith(place + "/")))
+                        return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 QString GameDiscovery::missingLoaderFor(const GameEntry &game) {
     return ::missingLoaderFor(communityLoader(game.thunderstoreSlug), game.nexusDomain);
 }
@@ -839,6 +876,7 @@ QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
             game.installPath = fullInstallPath;
             game.protonPrefix = findProtonPrefix(libraries, appId);
             game.isProton = !game.protonPrefix.isEmpty();
+            game.flatpak = flatpakOf(steamRoot);
             game.coverPath = findSteamCoverImage(steamRoot, appId, false);
             game.heroCoverPath = findSteamCoverImage(steamRoot, appId, true);
             enrichMetadata(&game);
@@ -1057,6 +1095,7 @@ QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
         game.id = makeGameId("heroic", it.key());
         game.title = title;
         game.source = QStringLiteral("Heroic");
+        game.flatpak = flatpakOf(installedJsonPath);
         game.installPath = path;
         game.executable = obj.value("executable").toString();
         // Heroic keeps one settings file per game, next to the folder with its library.
@@ -1196,7 +1235,9 @@ QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath, const QString 
                     game.executable = exePath;
                     game.protonPrefix = (!winePrefix.isEmpty() && QDir(winePrefix).exists()) ? winePrefix : QString();
                     game.isProton = usesWine || !game.protonPrefix.isEmpty();
-                    game.customLaunchCommand = slug.isEmpty() ? QString() : QStringLiteral("lutris lutris:rungame/") + slug;
+                    game.flatpak = flatpakOf(dbPath);
+                    if (!slug.isEmpty())
+                        game.customLaunchCommand = (game.flatpak.isEmpty() ? QStringLiteral("lutris") : "flatpak run " + game.flatpak) + " lutris:rungame/" + slug;
                     enrichMetadata(&game);
                     results.append(game);
                 }

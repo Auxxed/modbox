@@ -5,6 +5,7 @@
   "%1 changed while mods were on. The new file is in the game, and the original is in %2.": "تغيّر %1 أثناء تفعيل التعديلات. الملف الجديد في اللعبة، والأصلي في %2.",
   "%1 downloaded your pack.": "نزّل %1 حزمتك.",
   "%1 downloads": "التنزيلات: %1",
+  "%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here: %2": "لا يستطيع %1 المثبّت من Flatpak رؤية التعديلات بعد. شغّل هذا الأمر مرة واحدة في الطرفية، ثم أعد تشغيل %1 واضغط R هنا: %2",
   "%1 has no Thunderstore page, and these mods come from there.": "ليس للعبة %1 صفحة على Thunderstore، وهذه التعديلات مصدرها هناك.",
   "%1 has no Thunderstore page, so a code can't carry its mods. Save a pack file instead.": "ليس للعبة %1 صفحة على Thunderstore، لذا لا يمكن لرمز أن يحمل تعديلاتها. احفظ ملف حزمة بدلًا من ذلك.",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "لا تحتاج %1 إلى تثبيت محمّل تعديلات. أفلت تعديلًا على Modbox وسيوضع في مجلد اللعبة.",

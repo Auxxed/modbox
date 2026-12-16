@@ -4,7 +4,7 @@
 
 A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get it ready for mods, add the mods you want and press play. Your original game files are kept, and one click brings them back.
 
-> **Early version (0.1).** It works, but it's young. Copy your saves before you try big mods: Modbox protects the game's files, not your saved games.
+> **Early version (0.3).** It works, but it's young. Copy your saves before you try big mods: Modbox protects the game's files, not your saved games.
 
 ## What it does
 
@@ -30,7 +30,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 
-BepInEx mods also work in the Linux version of a Unity game. Other mods need the Windows version, and Modbox tells you when to switch a game to Proton.
+Unity games that run as a Linux version get the Linux BepInEx. Other mods need the Windows version, and Modbox tells you when to switch a game to Proton.
 
 ## Install
 

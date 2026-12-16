@@ -5,6 +5,7 @@
   "%1 changed while mods were on. The new file is in the game, and the original is in %2.": "%1 blev ændret, mens mods var slået til. Den nye fil er i spillet, og originalen ligger i %2.",
   "%1 downloaded your pack.": "%1 hentede din pakke.",
   "%1 downloads": "%1 downloads",
+  "%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here: %2": "%1 fra Flatpak kan ikke se dine mods endnu. Kør dette én gang i en terminal, genstart %1, og tryk på R her: %2",
   "%1 has no Thunderstore page, and these mods come from there.": "%1 har ingen side på Thunderstore, og disse mods kommer derfra.",
   "%1 has no Thunderstore page, so a code can't carry its mods. Save a pack file instead.": "%1 har ingen side på Thunderstore, så en kode kan ikke rumme dens mods. Gem en pakkefil i stedet.",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "%1 har ingen mod-loader, der skal installeres. Slip en mod på Modbox, så lægges den i spilmappen.",

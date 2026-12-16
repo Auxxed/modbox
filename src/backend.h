@@ -315,7 +315,7 @@ private:
     static bool profileHasLoader(const ProfileEntry &profile, const QString &loaderType);
     bool loaderReady(const GameEntry &game) const;
     // Why this game's mods can't work with Modbox, or "" when they can.
-    static QString unsupportedReason(const GameEntry &game);
+    QString unsupportedReason(const GameEntry &game) const;
     static bool needsProton(const GameEntry &game);
     void findPrefix(const QString &gameId);
     // Puts a mod into a pack, and the pack into the game if it is the one in use. Sets the status.

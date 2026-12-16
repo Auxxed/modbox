@@ -51,7 +51,12 @@ Take it out again when you stop using mods. Modbox doesn't change your launch op
 
 ## Setup says no
 
-- **"… is running its Linux version"**: these mods only work in the Windows version. In Steam, open the game's **Properties > Compatibility**, force a Proton version, let the game update, start it once and run setup again.
+- **"… is running its Linux version"**: this game's mods only work in the Windows version. In Steam, open the game's **Properties > Compatibility**, force a Proton version, let the game update, start it once and run setup again.
+- **"Steam from Flatpak can't see the mods yet"** (or Heroic): Flatpak keeps its apps away from most folders, also from the one with your mods. Allow it once in a terminal, restart Steam and press **R** in Modbox. For Heroic, use `com.heroicgameslauncher.hgl` instead.
+
+  ```bash
+  flatpak override --user --filesystem=~/.local/share/modbox com.valvesoftware.Steam
+  ```
 - **"… mods need …, which Modbox can't install yet"**: the game uses a mod loader that Modbox doesn't support.
 - **"… is an online game with anti-cheat"**: Modbox doesn't put any mods into these, because that can get your account banned. There is no setting to turn this off.
 - **"… uses anti-cheat"**: people do mod this game, but only offline. Don't go online while mods are on.
@@ -61,12 +66,12 @@ Take it out again when you stop using mods. Modbox doesn't change your launch op
 
 Modbox looks for:
 
-- Steam games, in every Steam library
+- Steam games, in every Steam library, also with Steam from Flatpak
 - Epic games installed with Heroic, also its Flatpak version
-- Lutris games
+- Lutris games, also its Flatpak version
 - games in Omakade
 
-For anything else, click **+ Add** and pick the folder that holds the game's `.exe`. You need to do this for the Flatpak versions of Steam and Lutris too, because they keep their games somewhere else.
+Steam from Snap isn't supported. For anything else, click **+ Add** and pick the folder that holds the game's `.exe`.
 
 A game that you just installed shows up after you press **R**. Games without a known mod site are further down, under their own heading: click it to open the list.
 
