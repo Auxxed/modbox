@@ -457,6 +457,24 @@ private slots:
         QVERIFY(deployer.deployProfile(game, "Default").ok);
     }
 
+    void tidyingUpEndsWhenFoldersVanishMeanwhile() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("game");
+        QVERIFY(QDir().mkpath(game + "/New"));
+        QVERIFY(write(game + "/Kept/file.txt", "x"));
+        // Steam removed New/a/b just now. This used to spin forever, so it gets its own thread.
+        QThread *worker = QThread::create([game] {
+            Deployer::removeEmptyParents(game + "/New/a/b/mod.txt", game);
+            Deployer::removeEmptyParents(game + "/Kept/gone/mod.txt", game);
+            Deployer::removeEmptyParents(game + "/mod.txt", game);
+        });
+        worker->start();
+        QVERIFY(worker->wait(5000)); // a stuck thread can't be ended, so a failure leaves it behind
+        delete worker;
+        QCOMPARE(QDir(game).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"Kept"});
+        QVERIFY(QFileInfo::exists(game + "/Kept/file.txt"));
+    }
+
     void modsShareOneSpellingOfAFolder() {
         QTemporaryDir dir;
         GameEntry game;

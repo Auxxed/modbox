@@ -76,6 +76,9 @@ public:
     // Helpers exposed for testing & reuse by StoreClient / PackSync.
     static QString sha256File(const QString &path);
     static QString resolveCaseInsensitivePath(const QString &rootDir, const QString &relativePath);
+    // Removes the folders a file was in, up to but not including root, as long as they are empty.
+    static void removeEmptyParents(const QString &filePath, const QString &root);
+
     static QString findUnrealPaksDir(const QString &installPath);
     static QString findUnrealWin64Dir(const QString &installPath);
     static bool extractArchive(const QString &archivePath, const QString &destDir, QString *error = nullptr);

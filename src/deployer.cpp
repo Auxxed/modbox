@@ -203,19 +203,6 @@ void removeEmptyFolders(const QString &root) {
         QDir().rmdir(folder);
 }
 
-void removeEmptyParents(const QString &filePath, const QString &stopAtRoot) {
-    const QString cleanRoot = QDir::cleanPath(stopAtRoot);
-    QDir dir = QFileInfo(filePath).dir();
-    while (QDir::cleanPath(dir.absolutePath()) != cleanRoot
-           && QDir::cleanPath(dir.absolutePath()).startsWith(cleanRoot + "/")) {
-        if (!dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty())
-            break;
-        const QString toRemove = dir.absolutePath();
-        dir.cdUp();
-        dir.rmdir(QFileInfo(toRemove).fileName());
-    }
-}
-
 } // namespace
 
 ProfileEntry *GameModState::findProfile(const QString &name) {
@@ -378,6 +365,17 @@ QString Deployer::resolveCaseInsensitivePath(const QString &rootDir, const QStri
         current += "/" + matched;
     }
     return resolved.join('/');
+}
+
+void Deployer::removeEmptyParents(const QString &filePath, const QString &root) {
+    // Steam or the game can remove these folders at the same moment, so one that is already gone
+    // counts as removed and the walk only ever goes up.
+    const QString inside = QDir::cleanPath(root) + "/";
+    QString folder = QFileInfo(QDir::cleanPath(filePath)).path();
+    for (; folder.startsWith(inside); folder = QFileInfo(folder).path()) {
+        if (!QDir().rmdir(folder) && QFileInfo::exists(folder))
+            break;
+    }
 }
 
 QString Deployer::findUnrealPaksDir(const QString &installPath) {
@@ -1137,7 +1135,7 @@ DeployResult Deployer::restoreGame(const GameEntry &game, bool unpatchProton) co
             continue;
         if (target.startsWith(stagingPrefix))
             staged << stagingPrefix + target.mid(stagingPrefix.size()).section('/', 0, 0);
-        if (!QFile::remove(fullPath))
+        if (!QFile::remove(fullPath) && QFileInfo(fullPath).isSymLink())
             failed << rel;
         else if (!record.contains("folders")) // records from before they listed the folders
             removeEmptyParents(fullPath, game.installPath);
