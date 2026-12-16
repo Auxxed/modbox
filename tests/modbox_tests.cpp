@@ -3808,12 +3808,24 @@ private slots:
                 const QColor surface = theme.colors().value(fill).value<QColor>();
                 reads(fill, Theme::textOn(surface), surface, 4.5);
             }
-            // The picked row: its texts, and the mark that shows where selection is the panel's color.
-            reads("foreground", theme.foreground(), theme.selection(), 4.5);
-            reads("secondaryText on the picked row", Theme::readable(theme.secondaryText(), theme.selection()), theme.selection(), 4.5);
-            reads("green on the picked row", Theme::readable(green, theme.selection()), theme.selection(), 4.5);
-            reads("the mark of the picked row", theme.accent(), theme.selection(), 2);
-            reads("the mark of the picked row", theme.accent(), theme.panel(), 2);
+            // ListRow.qml, BadgePill.qml and the header lay a little of one color over another.
+            const auto tint = [](const QColor &base, const QColor &over, float part) {
+                return QColor::fromRgbF(base.redF() + (over.redF() - base.redF()) * part, base.greenF() + (over.greenF() - base.greenF()) * part,
+                                        base.blueF() + (over.blueF() - base.blueF()) * part);
+            };
+            for (const QColor &ground : {theme.panel(), theme.background()}) {
+                const QColor picked = tint(ground, theme.accent(), .2f);
+                reads("foreground on the picked row", Theme::readable(theme.foreground(), picked), picked, 4.5);
+                reads("secondaryText on the picked row", Theme::readable(theme.secondaryText(), picked), picked, 4.5);
+                reads("green on the picked row", Theme::readable(green, picked), picked, 4.5);
+                reads("the mark of the picked row", theme.accent(), picked, 1.8);
+                reads("foreground on a button", theme.foreground(), tint(ground, theme.foreground(), .14f), 4.5);
+                const QColor pill = tint(ground, theme.foreground(), .09f);
+                reads("a badge", Theme::readable(theme.secondaryText(), pill), pill, 4.5);
+            }
+            const QColor overPicture = tint(theme.background(), theme.light() ? Qt::black : Qt::white, theme.light() ? .07f : .13f);
+            reads("the title over the picture", theme.foreground(), overPicture, 4.5);
+            reads("secondaryText over the picture", Theme::readable(theme.secondaryText(), overPicture), overPicture, 4.5);
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
@@ -4084,6 +4096,154 @@ private slots:
         for (int i = 0; i < 4; ++i)
             QTest::keyClick(app.window, Qt::Key_Up);
         QCOMPARE(app.backend.currentGame().value("title").toString(), QString("Alpha"));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void picturesFromStrangersOnlyComeOverHttps() {
+        QTemporaryDir dir;
+        Theme theme{dir.path()};
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        QQmlComponent component(&engine, QUrl("qrc:/Picture.qml"));
+        const std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        QObject *image = object->findChild<QObject *>("picture");
+        QVERIFY(image);
+        QVERIFY(image->property("asynchronous").toBool());
+        QVERIFY(image->property("sourceSize").toSize().width() <= 128);
+
+        for (const char *refused : {"http://example.org/a.png", "file:///etc/passwd", "data:image/png;base64,AAAA", "/etc/passwd", "qrc:/modbox.svg", "ftp://example.org/a.png"}) {
+            object->setProperty("url", refused);
+            QVERIFY2(image->property("source").toUrl().isEmpty(), refused);
+        }
+        object->setProperty("url", "https://127.0.0.1:1/a.png");
+        QCOMPARE(image->property("source").toUrl(), QUrl("https://127.0.0.1:1/a.png"));
+        object->setProperty("wanted", false);
+        QVERIFY(image->property("source").toUrl().isEmpty());
+
+        // A cover's path can hold anything a file name can.
+        const QString path = dir.filePath("100% #1? cover.png");
+        QImage cover(300, 450, QImage::Format_RGB32);
+        cover.fill(Qt::red);
+        QVERIFY(cover.save(path));
+        object->setProperty("path", path);
+        object->setProperty("wanted", true);
+        QTRY_COMPARE(image->property("status").toInt(), 1); // Image.Ready
+        QCOMPARE(image->property("source").toUrl().toLocalFile(), path);
+        QCOMPARE(image->property("implicitWidth").toInt(), 72);
+    }
+
+    void onlyCoversNearTheViewLoad() {
+        AppWindow app;
+        const QString cover = app.dir.filePath("cover.png");
+        QImage image(60, 90, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(cover));
+        QJsonArray games;
+        for (int i = 0; i < 200; ++i) {
+            QVERIFY(QDir(app.dir.path()).mkpath(QString("games/%1").arg(i)));
+            games << QJsonObject{{"id", QString("custom-%1").arg(i)}, {"title", QString("Game %1").arg(i, 3, 10, QChar('0'))}, {"source", "Custom"},
+                                 {"installPath", app.dir.filePath(QString("games/%1").arg(i))}, {"loaderType", "BepInEx"},
+                                 {"thunderstoreSlug", "demo"}, {"coverPath", cover}};
+        }
+        QVERIFY(write(app.dir.filePath("custom.json"), QJsonDocument(games).toJson()));
+        app.backend.rescanGames();
+        QTRY_COMPARE(app.backend.moddableGames().size(), 200);
+        QVERIFY(app.show());
+
+        QQuickItem *list = app.find("gameList");
+        QVERIFY(list);
+        const auto loading = [&] {
+            int count = 0;
+            QList<QQuickItem *> items{list};
+            while (!items.isEmpty()) {
+                QQuickItem *next = items.takeLast();
+                items << next->childItems();
+                count += next->objectName() == "picture" && !next->property("source").toUrl().isEmpty();
+            }
+            return count;
+        };
+        QTRY_VERIFY(loading() > 5);
+        QVERIFY2(loading() < 40, qPrintable(QString::number(loading())));
+        list->setProperty("contentY", 6000);
+        QTRY_VERIFY(loading() > 5);
+        QVERIFY2(loading() < 40, qPrintable(QString::number(loading())));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void movingAModTakesTheMarkAlong() {
+        AppWindow app;
+        QVERIFY(app.addGame("Demo"));
+        for (const QString name : {"Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"})
+            QVERIFY(app.addMod(name, {name + ".dll"}));
+        QVERIFY(app.show());
+        const auto order = [&] {
+            QString letters;
+            for (const QVariant &mod : app.backend.mods())
+                letters += mod.toMap().value("name").toString().at(0);
+            return letters;
+        };
+        QCOMPARE(order(), QString("ABCDEF"));
+        QQuickItem *list = app.find("modList");
+        QVERIFY(list);
+        list->forceActiveFocus();
+        list->setProperty("currentIndex", 0);
+
+        QTest::keyClick(app.window, Qt::Key_Up, Qt::AltModifier); // Already at the top
+        QCOMPARE(order(), QString("ABCDEF"));
+        QTest::keyClick(app.window, Qt::Key_Down, Qt::AltModifier);
+        QTest::keyClick(app.window, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(order(), QString("BCADEF"));
+        QCOMPARE(list->property("currentIndex").toInt(), 2);
+
+        // While searching, the list is only a part of the order, so nothing moves.
+        QQuickItem *filter = app.find("modFilter");
+        QVERIFY(filter && filter->isVisible());
+        filter->setProperty("text", "a"); // Bravo, Charlie, Alpha, Delta
+        QTRY_COMPARE(list->property("count").toInt(), 4);
+        list->forceActiveFocus();
+        QTest::keyClick(app.window, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(order(), QString("BCADEF"));
+        filter->setProperty("text", "nothing like it");
+        QTRY_COMPARE(list->property("count").toInt(), 0);
+        QVERIFY(filter->isVisible());
+
+        // Another game starts without the search.
+        QVERIFY(app.addGame("Other"));
+        QTRY_COMPARE(filter->property("text").toString(), QString());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void thePickedModSiteStaysForThisGame() {
+        AppWindow app;
+        app.backend.setThunderstoreUrl("http://127.0.0.1:1");
+        app.backend.setNexusUrl("http://127.0.0.1:1");
+        for (const QString name : {"Alpha", "Beta"}) {
+            QVERIFY(QDir().mkpath(app.dir.filePath(name)));
+            QVERIFY(app.backend.addCustomGame(name, app.dir.filePath(name), "BepInEx", name.toLower(), name.toLower(), ""));
+        }
+        QVERIFY(QDir().mkpath(app.dir.filePath("Gamma")));
+        QVERIFY(app.backend.addCustomGame("Gamma", app.dir.filePath("Gamma"), "BepInEx", "", "gamma", ""));
+        app.backend.selectGameById("custom-alpha");
+        QVERIFY(app.show());
+        QTest::keyClick(app.window, Qt::Key_2);
+        QTRY_COMPARE(app.backend.storeSource(), QString("thunderstore"));
+
+        QQuickItem *nexus = app.find("nexusSegment");
+        QVERIFY(nexus && nexus->isVisible());
+        nexus->forceActiveFocus();
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QCOMPARE(app.backend.storeSource(), QString("nexus"));
+        QVERIFY(app.addMod("Sky", {"sky.dll"})); // Tells the window that the selection may have changed
+        app.window->setProperty("mode", 0);
+        app.window->setProperty("mode", 1);
+        QCOMPARE(app.backend.storeSource(), QString("nexus"));
+
+        app.backend.selectGameById("custom-beta");
+        QCOMPARE(app.backend.storeSource(), QString("thunderstore"));
+        app.backend.selectGameById("custom-gamma"); // Only Nexus has it
+        QCOMPARE(app.backend.storeSource(), QString("nexus"));
+        QVERIFY(!app.find("nexusSegment") || !app.find("nexusSegment")->isVisible());
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 

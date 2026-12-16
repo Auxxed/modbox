@@ -186,7 +186,7 @@ Item {
                 // Counted rather than handed the list, which every switch would rebuild from the top.
                 readonly property var mods: page.shownMods
                 model: mods.length
-                activeFocusOnTab: count > 0
+                activeFocusOnTab: count > 0 || activeFocus // It can't be taken away while the keyboard is in here
                 Keys.onSpacePressed: if (currentIndex >= 0) page.change(mods[currentIndex], false)
                 Keys.onDeletePressed: if (currentIndex >= 0) page.change(mods[currentIndex], true)
                 Keys.onPressed: event => {
@@ -259,8 +259,7 @@ Item {
                                     font.pixelSize: 15
                                     font.bold: true
                                     elide: Text.ElideRight
-                                    color: modRow.modelData.enabled ? theme.foreground
-                                                                    : theme.readable(theme.secondaryText, modRow.surface)
+                                    color: theme.readable(modRow.modelData.enabled ? theme.foreground : theme.secondaryText, modRow.surface)
                                 }
                                 BadgePill {
                                     Layout.fillWidth: true

@@ -47,6 +47,7 @@ ListRow {
                 horizontalAlignment: Text.AlignLeft // set, so that it mirrors in Arabic
                 font.pixelSize: 13
                 font.bold: row.selected
+                color: theme.readable(theme.foreground, row.surface)
                 elide: Text.ElideRight
             }
             Label {
