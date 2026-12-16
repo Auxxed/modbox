@@ -514,6 +514,41 @@ private slots:
         QVERIFY(deployer.deployProfile(game, "Default").ok);
     }
 
+    void knowsWhichGamesModsAreInAFolder() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "g";
+        game.installPath = dir.filePath("game");
+        QVERIFY(QDir().mkpath(game.installPath));
+        QVERIFY(QFile::link(game.installPath, dir.filePath("shortcut")));
+        QVERIFY(write(dir.filePath("a/x.txt"), "x"));
+        const Deployer deployer(dir.filePath("data"));
+        ModEntry a;
+        a.id = "a";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("a"), a));
+        QVERIFY(deployer.deployedGameAt(game.installPath).isEmpty());
+        QVERIFY(deployer.deployedFolder("g").isEmpty());
+
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(deployer.deployedFolder("g"), game.installPath);
+        QCOMPARE(deployer.deployedGameAt(game.installPath), QString("g"));
+        QCOMPARE(deployer.deployedGameAt(dir.filePath("shortcut")), QString("g"));
+        QVERIFY(deployer.deployedGameAt(dir.path()).isEmpty());
+        QVERIFY(deployer.deployedGameAt(dir.filePath("nowhere")).isEmpty());
+
+        // A record from before it kept the path.
+        const QString recordPath = deployer.deploymentRecordPath("g");
+        QJsonObject record = QJsonDocument::fromJson(read(recordPath)).object();
+        record.remove("installPath");
+        QVERIFY(write(recordPath, QJsonDocument(record).toJson()));
+        QVERIFY(deployer.deployedFolder("g").isEmpty());
+        QCOMPARE(deployer.deployedGameAt(game.installPath), QString("g"));
+
+        QVERIFY(deployer.undeploy(game).ok);
+        QVERIFY(deployer.deployedGameAt(game.installPath).isEmpty());
+        QVERIFY(deployer.deployedFolder("g").isEmpty());
+    }
+
     void tidyingUpEndsWhenFoldersVanishMeanwhile() {
         QTemporaryDir dir;
         const QString game = dir.filePath("game");
