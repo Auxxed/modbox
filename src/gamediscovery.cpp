@@ -448,6 +448,8 @@ DiscoveryPaths DiscoveryPaths::defaults() {
 
     paths.omakadeDb = home + "/.local/share/omakade/library.sqlite3";
     paths.heroicInstalledJson = home + "/.config/heroic/legendaryConfig/legendary/installed.json";
+    if (!QFileInfo::exists(paths.heroicInstalledJson))
+        paths.heroicInstalledJson = home + "/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json";
     paths.lutrisDb = home + "/.local/share/lutris/pga.db";
     paths.customGamesJson = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/custom-games.json";
     return paths;
@@ -558,10 +560,20 @@ QString GameDiscovery::resolveGameRoot(const QString &installPath) {
     auto hasExe = [](const QString &path) {
         return !QDir(path).entryList({"*.exe"}, QDir::Files).isEmpty();
     };
+    // bin/bg3.exe and bin/x64/witcher3.exe: the game is the folder around bin, whatever tools lie next to it.
+    auto hasBin = [&](const QString &path) {
+        for (const QString &bin : QDir(path).entryList({"bin", "binaries"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString at = path + "/" + bin;
+            const QStringList subs = QDir(at).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            if (hasExe(at) || std::any_of(subs.cbegin(), subs.cend(), [&](const QString &sub) { return hasExe(at + "/" + sub); }))
+                return true;
+        }
+        return false;
+    };
     // Unreal and Unity folders are recognisable even when the exe sits deeper.
     auto looksLikeGame = [&](const QString &path) {
         const QDir dir(path);
-        if (hasExe(path) || dir.exists("Engine") || !dir.entryList({"*_Data"}, QDir::Dirs).isEmpty())
+        if (hasExe(path) || hasBin(path) || dir.exists("Engine") || !dir.entryList({"*_Data"}, QDir::Dirs).isEmpty())
             return true;
         const QStringList subs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
         return std::any_of(subs.cbegin(), subs.cend(), [&](const QString &sub) { return dir.exists(sub + "/Content/Paks"); });
@@ -574,7 +586,7 @@ QString GameDiscovery::resolveGameRoot(const QString &installPath) {
         for (const QString &sub : QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             const QString lower = sub.toLower();
             if (lower.contains("redist") || lower == "support" || lower == "directx" || lower == "engine"
-                || lower == "bin" || lower == "binaries")
+                || lower == "bin" || lower == "binaries" || lower == "launcher" || lower == "tools")
                 continue;
             if (hasExe(root + "/" + sub))
                 candidates << sub;
@@ -615,11 +627,32 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
     return build;
 }
 
-void GameDiscovery::enrichMetadata(GameEntry *game) {
+// Names what a game's mods need when Modbox can't set it up, so it never claims they'll work.
+static QString missingLoaderFor(const QString &communityLoader, const QString &nexusDomain) {
+    static const QHash<QString, QString> byCommunity = {
+        {"godotml", "Godot Mod Loader"}, {"umm", "Unity Mod Manager"}, {"return-of-modding", "Return of Modding"},
+        {"mio", "MIO"}, {"northstar", "Northstar"}, {"bepisloader", "BepisLoader"}, {"rivet", "Rivet"}, {"gdweave", "GDWeave"},
+    };
+    if (byCommunity.contains(communityLoader))
+        return byCommunity.value(communityLoader);
+    if (!communityLoader.isEmpty())
+        return {};
+    static const QHash<QString, QString> byNexus = {
+        {"stardewvalley", "SMAPI"}, {"eldenring", "Mod Engine"}, {"slaythespire", "ModTheSpire"}, {"baldursgate3", "BG3 Mod Manager"},
+        {"skyrim", "SKSE"}, {"skyrimspecialedition", "SKSE"}, {"fallout4", "F4SE"}, {"starfield", "SFSE"},
+    };
+    return byNexus.value(nexusDomain);
+}
+
+QString GameDiscovery::missingLoaderFor(const GameEntry &game) {
+    return ::missingLoaderFor(communityLoader(game.thunderstoreSlug), game.nexusDomain);
+}
+
+void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
     if (!game)
         return;
 
-    if (game->loaderType != "SwitchMod" && game->loaderType != "Emulator" && game->loaderType != "Recomp")
+    if (!keepFolder && game->loaderType != "SwitchMod" && game->loaderType != "Emulator" && game->loaderType != "Recomp")
         game->installPath = resolveGameRoot(game->installPath);
 
     const auto &byId = knownBySteamAppId();
@@ -660,6 +693,8 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
             game->loaderType = QStringLiteral("Generic");
     }
 
+    game->missingLoader = missingLoaderFor(*game);
+
     const bool knownHub = !community.isEmpty()
                           || (matched && (!info.nexusDomain.isEmpty() || !info.thunderstoreSlug.isEmpty() || info.hasSteamWorkshop));
     game->hasAntiCheat = hasAntiCheatFiles(game->installPath);
@@ -677,10 +712,14 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
     const bool hasTs = !game->thunderstoreSlug.isEmpty();
     const bool hasNexus = !game->nexusDomain.isEmpty();
     const bool hasWorkshop = matched && info.hasSteamWorkshop;
+    game->hasSteamWorkshop = hasWorkshop;
 
     if (game->modsBlocked) {
         game->modsAvailable = false;
         game->modHubLabel = QStringLiteral("Online / Anti-cheat");
+    } else if (!game->missingLoader.isEmpty() && !hasWorkshop) {
+        game->modsAvailable = false;
+        game->modHubLabel = QStringLiteral("Not supported yet");
     } else if (hasTs && hasNexus) {
         game->modsAvailable = true;
         game->modHubLabel = QStringLiteral("1-click mods + Nexus");
@@ -965,6 +1004,20 @@ QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
         game.source = QStringLiteral("Heroic");
         game.installPath = path;
         game.executable = obj.value("executable").toString();
+        // Heroic keeps one settings file per game, next to the folder with its library.
+        const QString heroic = QDir::cleanPath(QFileInfo(installedJsonPath).absolutePath() + "/../..");
+        QFile config(heroic + "/GamesConfig/" + it.key() + ".json");
+        if (config.open(QIODevice::ReadOnly)) {
+            const QJsonObject settings = QJsonDocument::fromJson(config.readAll()).object().value(it.key()).toObject();
+            const QString prefix = settings.value("winePrefix").toString();
+            if (!prefix.isEmpty()) {
+                // Proton keeps the prefix in pfx/, plain Wine uses the folder itself.
+                const bool proton = settings.value("wineVersion").toObject().value("type").toString() == "proton";
+                const bool nested = QFileInfo::exists(prefix + "/pfx/user.reg") || (proton && !QFileInfo::exists(prefix + "/user.reg"));
+                game.protonPrefix = QDir::cleanPath(nested ? prefix + "/pfx" : prefix);
+                game.isProton = true;
+            }
+        }
         enrichMetadata(&game);
         results.append(game);
     }

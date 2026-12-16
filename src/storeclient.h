@@ -26,6 +26,7 @@ public:
 
     // Parse raw Thunderstore v1 package array JSON into sorted StorePackage entries.
     static QList<StorePackage> parseThunderstoreCatalog(const QByteArray &jsonBytes);
+    static QByteArray thunderstoreJson(const QList<StorePackage> &catalog);
 
     // Parse Thunderstore /api/experimental/community/ page JSON.
     static QList<ThunderstoreCommunity> parseThunderstoreCommunities(const QByteArray &jsonBytes,
@@ -42,6 +43,8 @@ public:
     // Which mod loader a package is: "bepinex", "melonloader", "lovely", "steamodded", "ue4ss", a
     // loader Modbox cannot install yet ("gdweave", "northstar", "umm"...), or "" for a mod.
     static QString loaderFamily(const QString &fullName);
+    // Also knows a loader that was added by hand, by the files it brings.
+    static QString loaderFamily(const ModEntry &mod);
     static bool isSupportedLoader(const QString &family);
 
     // The loader packages mods in this community are built on, dependencies first. Picks one

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QSet>
@@ -13,6 +14,8 @@
 #include "models.h"
 #include "packsync.h"
 #include "storeclient.h"
+
+class QNetworkReply;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -29,9 +32,13 @@ class Backend : public QObject {
     Q_PROPERTY(QString moddedProfile READ moddedProfile NOTIFY profileStateChanged)
     Q_PROPERTY(bool needsDeploy READ needsDeploy NOTIFY profileStateChanged)
     Q_PROPERTY(bool modSetupReady READ modSetupReady NOTIFY profileStateChanged)
+    Q_PROPERTY(QString setupStep READ setupStep NOTIFY profileStateChanged)
+    Q_PROPERTY(QString unsupportedReason READ unsupportedReason NOTIFY profileStateChanged)
+    Q_PROPERTY(QVariantMap pendingLink READ pendingLink NOTIFY pendingLinkChanged)
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
+    Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
     Q_PROPERTY(QString linkedCommunity READ linkedCommunity NOTIFY linkedCommunityChanged)
@@ -81,10 +88,19 @@ public:
     // While playing without mods: the profile Play with Mods returns to, or "" when none has mods on.
     QString moddedProfile() const;
     bool needsDeploy() const;
-    bool modSetupReady() const;
+    bool modSetupReady() const { return setupStep() == "ready" || setupStep() == "blocked"; }
+    // What stands between this game and working mods:
+    //   ready, blocked (online game), unsupported (see unsupportedReason), setup (1-click setup),
+    //   firstStart (Proton's folder for it appears when the game is started once),
+    //   launchOption (Modbox can't find that folder, so the launcher needs the launch option).
+    QString setupStep() const;
+    QString unsupportedReason() const;
+    // A mod from a nexusmods.com link that waits for the user's yes: {gameTitle, modName}, or empty.
+    QVariantMap pendingLink() const;
     QString modSetupSummary() const;
     QVariantList mods() const;
     QVariantMap protonReport() const;
+    QStringList manualOverrides() const; // Added by hand to this pack
 
     QVariantList storePackages() const;
     // The Thunderstore community linked to this game by hand, or "" when Modbox matched it.
@@ -114,6 +130,7 @@ public:
     QString lastBundlePath() const { return m_lastBundlePath; }
     // Where profile codes and the mods in shared packs come from. Tests point it at their own server.
     void setThunderstoreUrl(const QString &url) { m_thunderstoreUrl = url; }
+    void setNexusUrl(const QString &url) { m_nexusUrl = url; }
 
     bool autoPatchProton() const { return m_autoPatchProton; }
     void setAutoPatchProton(bool enabled);
@@ -127,6 +144,11 @@ public:
     bool statusError() const { return m_statusError; }
 
     // Game & profile management
+    // Every game found, with what its packs and the user's settings say about it.
+    static QList<GameEntry> gamesWithState(const DiscoveryPaths &paths, const Deployer &deployer);
+    // Adds a game by hand, or changes one, unless its folder or name already belongs to another.
+    static bool saveCustomGame(const DiscoveryPaths &paths, const Deployer &deployer, GameEntry *game, QString *error);
+    static QString loaderTypeIn(const GameModState &state, const QString &current);
     Q_INVOKABLE void rescanGames();
     Q_INVOKABLE void selectGameById(const QString &gameId);
     Q_INVOKABLE void selectAdjacentGame(int delta);
@@ -138,19 +160,22 @@ public:
                                    const QString &thunderstoreSlug,
                                    const QString &nexusDomain,
                                    const QString &launchCommand);
+    Q_INVOKABLE bool removeCustomGame(const QString &gameId);
+    Q_INVOKABLE void confirmLaunchOption();
     Q_INVOKABLE void updateGameSettings(const QString &thunderstoreSlug,
                                         const QString &nexusDomain,
                                         const QString &loaderType,
                                         const QString &launchCommand);
     Q_INVOKABLE void selectProfile(const QString &name);
     Q_INVOKABLE bool createProfile(const QString &name, bool cloneCurrent);
+    Q_INVOKABLE bool renameProfile(const QString &from, const QString &to);
     Q_INVOKABLE void deleteProfile(const QString &name);
 
     // Mod actions
     Q_INVOKABLE void toggleMod(const QString &modId);
     Q_INVOKABLE void moveMod(const QString &modId, int delta);
     Q_INVOKABLE void removeMod(const QString &modId);
-    Q_INVOKABLE void installLocalMod(const QString &localPathOrUrl);
+    Q_INVOKABLE bool installLocalMod(const QString &localPathOrUrl);
     Q_INVOKABLE void deployActiveProfile();
     Q_INVOKABLE void undeployCurrentGame();
     Q_INVOKABLE void launchCurrentGame();
@@ -169,16 +194,20 @@ public:
     Q_INVOKABLE void openSteamWorkshop();
     Q_INVOKABLE void handleDroppedUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void handleNxmLink(const QString &nxmUrl);
+    Q_INVOKABLE void acceptLink();
+    Q_INVOKABLE void dismissLink();
 
     // Proton & config actions
     Q_INVOKABLE void patchProtonPrefix();
     Q_INVOKABLE void unpatchProtonPrefix();
     Q_INVOKABLE void addManualDllOverride(const QString &dllOverride);
+    Q_INVOKABLE void removeManualDllOverride(const QString &dllOverride);
     Q_INVOKABLE void updateConfigValue(const QString &section, const QString &key, const QString &value);
     Q_INVOKABLE void copyText(const QString &text, const QString &label = {});
 
     // Pack sync, r2modman codes & LAN share
     Q_INVOKABLE void exportUniversalPack();
+    Q_INVOKABLE void openPacksFolder();
     Q_INVOKABLE void importUniversalPack(const QString &bundlePathOrUrl, const QString &targetProfileName = {});
     Q_INVOKABLE void exportR2ModmanCode();
     Q_INVOKABLE void importR2ModmanCode(const QString &codeOrPayload, const QString &targetProfileName = {});
@@ -195,11 +224,12 @@ signals:
     void syncChanged();
     void settingsChanged();
     void statusChanged();
+    void pendingLinkChanged();
 
 private:
+    static void applyState(GameEntry *game, const Deployer &deployer);
     const GameEntry *selectedGame() const;
     const GameEntry *gameById(const QString &gameId) const;
-    static void applyState(GameEntry *game, const GameModState &state);
     void selectRow(const QString &gameId);
     void refreshGame(const QString &gameId);
     bool isShown(const QString &source, const QString &community) const;
@@ -268,6 +298,16 @@ private:
     void failSetup(const QString &message);
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile, const QString &loaderType);
+    bool loaderReady(const GameEntry &game) const;
+    // Why this game's mods can't work with Modbox, or "" when they can.
+    static QString unsupportedReason(const GameEntry &game);
+    static bool needsProton(const GameEntry &game);
+    void findPrefix(const QString &gameId);
+    // Puts a mod into a pack, and the pack into the game if it is the one in use. Sets the status.
+    bool addMod(const GameEntry &game, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error = nullptr);
+    QString addedMessage(const GameEntry &game, const QString &profile, const QString &name) const;
+    bool inUse(const QString &gameId, const QString &profile) const;
+    void noticeOutsideChanges();
     bool refusedForAntiCheat(const GameEntry &game);
 
     // One shared pack at a time goes into its new profile, whatever game is on screen meanwhile.
@@ -294,4 +334,16 @@ private:
     };
     QList<QueuedDownload> m_downloadQueue;
     bool m_downloading = false;
+    QStringList m_failedDownloads; // Names, until the queue is empty
+
+    struct NexusLink {
+        QString url, domain, modId, fileId, query, gameId, modName;
+    };
+    NexusLink m_link;         // Waits for the user's yes
+    QString m_linkWithoutKey; // Clicked before there was an API key
+    QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
+    // Names of the mods in this pack that are on and say they need this one.
+    static QStringList neededBy(const ProfileEntry &pack, const QString &modId);
+    QNetworkReply *askNexus(const QString &path, const QString &query = {});
+    QFileSystemWatcher m_stateWatcher;
 };

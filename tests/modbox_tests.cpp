@@ -1361,9 +1361,11 @@ private slots:
         QVERIFY(QFileInfo::exists(games + "/Zulu/winhttp.dll"));
         QVERIFY(!QFileInfo::exists(games + "/Alpha/winhttp.dll"));
         // No Proton prefix here, so it must say so instead of claiming the mods will load.
-        QVERIFY(backend.statusError());
-        QVERIFY2(backend.statusMessage().contains("Proton prefix"), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.statusMessage().contains("launch option"), qPrintable(backend.statusMessage()));
         backend.selectGameById("custom-zulu");
+        QCOMPARE(backend.setupStep(), QString("launchOption"));
+        QCOMPARE(backend.protonReport().value("launchOption").toString(), QString("WINEDLLOVERRIDES=\"winhttp=n,b\""));
+        backend.confirmLaunchOption();
         QVERIFY(backend.modSetupReady());
 
         // A failed download stays a failure and leaves the setup button there to retry.
@@ -1371,7 +1373,7 @@ private slots:
         backend.runOneClickSetup();
         QTRY_VERIFY(!backend.busy());
         QVERIFY(backend.statusError());
-        QVERIFY2(backend.statusMessage().startsWith("Download failed"), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.statusMessage().startsWith("Couldn't download BepInExPack"), qPrintable(backend.statusMessage()));
         QVERIFY(!backend.modSetupReady());
 
         // Playing the original game takes every mod file out; setup still counts as done.
@@ -1853,7 +1855,7 @@ private slots:
         QCOMPARE(answer.mid(answer.indexOf("\r\n\r\n") + 4), payload);
         QCOMPARE(served, 1);
 
-        // A crowd that never asks for anything gets eight places, and stopping sends everyone away.
+        // A crowd that never asks for anything gets a few places, and stopping sends everyone away.
         std::vector<std::unique_ptr<QTcpSocket>> idle;
         for (int i = 0; i < 12; ++i) {
             idle.push_back(std::make_unique<QTcpSocket>());
@@ -1863,7 +1865,7 @@ private slots:
             return int(std::count_if(idle.begin(), idle.end(), [](const auto &s) { return s->state() == QAbstractSocket::ConnectedState; }));
         };
         QTest::qWait(200);
-        QTRY_COMPARE(connected(), 8);
+        QTRY_COMPARE(connected(), 4);
         sync.stopLanShare();
         QTRY_COMPARE(connected(), 0);
         QVERIFY(sync.lanShareUrl().isEmpty());
@@ -2252,6 +2254,355 @@ private slots:
         QCOMPARE(friendProf->mods[0].name, QString("HDHud"));
     }
 
+    // A click on Play Original while a mod is still on its way.
+    void downloadsNeverUndoPlayOriginal() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path());
+        QVERIFY(store.add("Me-Late-1.0.0", {{"plugins/late.dll", "x"}}));
+        const QString game = dir.filePath("games/Alpha");
+        QVERIFY(QDir().mkpath(game + "/BepInEx"));
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"),
+                      "[{\"name\":\"Late\",\"full_name\":\"Me-Late\",\"owner\":\"Me\",\"versions\":[{\"version_number\":\"1.0.0\","
+                      "\"dependencies\":[],\"download_url\":\"" + store.url().toUtf8() + "/package/download/Me/Late/1.0.0/\"}]}]"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "BepInEx", "alpha", "", "true"));
+        backend.refreshStore(false);
+        backend.installStorePackage("Me-Late");
+        QVERIFY(backend.busy());
+        backend.launchOriginalGame();
+        QTRY_VERIFY(!backend.busy());
+
+        QCOMPARE(backend.activeProfile(), QString("Vanilla"));
+        QVERIFY(!QFileInfo::exists(game + "/BepInEx/plugins/late.dll"));
+        const GameModState state = Deployer(dir.filePath("data")).loadState("custom-alpha");
+        QCOMPARE(state.findProfile("Default")->mods.size(), 1);
+        QVERIFY2(backend.statusMessage().startsWith("Added Late to Modded."), qPrintable(backend.statusMessage()));
+        QVERIFY2(!backend.statusMessage().contains("ready to play"), qPrintable(backend.statusMessage()));
+    }
+
+    void aMissingDependencyIsNotForgotten() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path());
+        QVERIFY(store.add("Me-Main-1.0.0", {{"plugins/main.dll", "x"}}));
+        const auto entry = [&](const QByteArray &name, const QByteArray &needs) {
+            return "{\"name\":\"" + name + "\",\"full_name\":\"Me-" + name + "\",\"owner\":\"Me\",\"versions\":[{\"version_number\":\"1.0.0\","
+                   "\"dependencies\":[" + needs + "],\"download_url\":\"" + store.url().toUtf8() + "/package/download/Me/" + name + "/1.0.0/\"}]}";
+        };
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"), "[" + entry("Main", "\"Me-Gone-1.0.0\"") + "," + entry("Gone", "") + "]"));
+        QVERIFY(QDir().mkpath(dir.filePath("Alpha/BepInEx")));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "alpha", "", ""));
+        backend.refreshStore(false);
+        backend.installStorePackage("Me-Main");
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.statusError());
+        QVERIFY2(backend.statusMessage().contains("Gone"), qPrintable(backend.statusMessage()));
+        QCOMPARE(backend.mods().size(), 1);
+        QVERIFY(!backend.storePackages()[0].toMap().value("updateAvailable").toBool());
+    }
+
+    void nexusLinksAskFirstAndFindTheirGame() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("mod/plugins/sky.dll"), "x"));
+        QVERIFY(zip(dir.filePath("mod"), dir.filePath("mod.zip")));
+        const QByteArray archive = contents(dir.filePath("mod.zip"));
+        QTcpServer nexus;
+        QVERIFY(nexus.listen(QHostAddress::LocalHost));
+        const QByteArray url = "http://127.0.0.1:" + QByteArray::number(nexus.serverPort());
+        QStringList asked;
+        connect(&nexus, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = nexus.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [&, socket] {
+                const QByteArray path = socket->readAll().split(' ').value(1);
+                asked << QString::fromLatin1(path);
+                const QByteArray body = path.contains("download_link") ? "[{\"URI\":\"" + url + "/file/Sky%20Mod-12-1-0-99.zip?md5=a\"}]"
+                                        : path.startsWith("/file/")    ? archive
+                                                                       : QByteArray("{\"name\":\"Sky <b>Mod</b>\"}");
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        for (const QString name : {"Alpha", "Beta"})
+            QVERIFY(QDir().mkpath(dir.filePath(name + "/BepInEx")));
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setNexusUrl(url);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "", "alpha", ""));
+        QVERIFY(backend.addCustomGame("Beta", dir.filePath("Beta"), "BepInEx", "", "beta", ""));
+        backend.selectGameById("custom-beta");
+        const QString link = "nxm://alpha/mods/12/files/34?key=k&expires=9";
+
+        // A game that isn't there: nothing is asked or installed, whatever is selected.
+        backend.setNexusApiKey(" secret ");
+        backend.handleNxmLink("nxm://skyrimspecialedition/mods/1/files/2?key=a&expires=1");
+        QVERIFY(backend.statusError());
+        QVERIFY(backend.statusMessage().contains("skyrimspecialedition"));
+        QVERIFY(asked.isEmpty());
+
+        // No key yet: the link waits for it.
+        backend.setNexusApiKey("");
+        backend.handleNxmLink(link);
+        QVERIFY(asked.isEmpty());
+        backend.setNexusApiKey("secret");
+        QTRY_VERIFY(!backend.pendingLink().isEmpty());
+        QCOMPARE(backend.pendingLink().value("gameTitle").toString(), QString("Alpha"));
+        QCOMPARE(backend.pendingLink().value("modName").toString(), QString("Sky <b>Mod</b>"));
+
+        // No means no.
+        backend.dismissLink();
+        backend.acceptLink();
+        QVERIFY(!backend.busy());
+        QCOMPARE(asked.size(), 1);
+
+        // A search that hides the game doesn't send the mod elsewhere.
+        backend.setGameFilter("Beta");
+        backend.handleNxmLink(link);
+        QTRY_VERIFY(!backend.pendingLink().isEmpty());
+        backend.acceptLink();
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(asked.contains("/v1/games/alpha/mods/12/files/34/download_link.json?key=k&expires=9"));
+        QVERIFY(QFileInfo::exists(dir.filePath("Alpha/BepInEx/plugins/sky.dll")));
+        QVERIFY(QDir(dir.filePath("Beta/BepInEx")).isEmpty());
+        QVERIFY(QDir(dir.filePath("data/downloads")).isEmpty());
+    }
+
+    void failedImportsKeepWhatTheUserAdded() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path()); // Has nothing, so every download fails
+        QVERIFY(write(dir.filePath("r2/export.r2x"), "profileName: Friday\nmods:\n  - name: Me-Gone\n    version:\n      major: 1\n      minor: 0\n"
+                                                     "      patch: 0\n    enabled: true\n"));
+        QVERIFY(zip(dir.filePath("r2"), dir.filePath("friday.r2z")));
+        QVERIFY(write(dir.filePath("mine/plugins/mine.dll"), "mine"));
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(QDir().mkpath(game + "/BepInEx"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setThunderstoreUrl(store.url());
+        QVERIFY(backend.addCustomGame("Alpha", game, "BepInEx", "alpha", "", ""));
+        backend.importUniversalPack(dir.filePath("friday.r2z"));
+        QVERIFY(backend.busy());
+        QCOMPARE(backend.activeProfile(), QString("Friday"));
+        QVERIFY(backend.installLocalMod(dir.filePath("mine")));
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.statusError());
+        QCOMPARE(backend.activeProfile(), QString("Friday"));
+        QCOMPARE(backend.mods().size(), 1);
+        QVERIFY(QFileInfo::exists(game + "/BepInEx/plugins/mine.dll"));
+
+        // With nothing in it, the pack goes again.
+        backend.selectProfile("Default");
+        backend.importUniversalPack(dir.filePath("friday.r2z"));
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.activeProfile(), QString("Default"));
+        QCOMPARE(backend.profiles().size(), 3);
+    }
+
+    void changesFromOutsideShowUp() {
+        QTemporaryDir dir;
+        QVERIFY(QDir().mkpath(dir.filePath("Alpha")));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "", "alpha", ""));
+        QCOMPARE(backend.activeProfile(), QString("Default"));
+        QVERIFY(Deployer(dir.filePath("data")).setActiveProfile("custom-alpha", "Vanilla")); // the bar plugin
+        QTRY_COMPARE(backend.activeProfile(), QString("Vanilla"));
+    }
+
+    // Steam makes a game's Proton folder on its first start, while Modbox may be open.
+    void theFirstStartFinishesTheSetup() {
+        QTemporaryDir dir;
+        const QString steam = dir.filePath("steam");
+        const QString game = steam + "/steamapps/common/Solo";
+        QVERIFY(write(steam + "/steamapps/libraryfolders.vdf", "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + steam.toUtf8() + "\"\n\t}\n}\n"));
+        QVERIFY(write(steam + "/steamapps/appmanifest_4242.acf", "\"AppState\"\n{\n\t\"appid\"\t\t\"4242\"\n\t\"name\"\t\t\"Solo\"\n\t\"installdir\"\t\t\"Solo\"\n}\n"));
+        QVERIFY(write(game + "/Solo.exe", peHeader(0x8664)));
+        QVERIFY(QDir().mkpath(game + "/Solo_Data"));
+        QVERIFY(write(dir.filePath("loader/winhttp.dll"), "x"));
+        QVERIFY(write(dir.filePath("loader/doorstop_config.ini"), "enabled=true"));
+        QVERIFY(write(dir.filePath("loader/BepInEx/core/BepInEx.dll"), "x"));
+
+        DiscoveryPaths paths;
+        paths.steamRoot = steam;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.selectGameById("steam-4242");
+        backend.updateGameSettings("", "solo", "BepInEx", "true");
+        QCOMPARE(backend.setupStep(), QString("setup"));
+        QVERIFY(backend.installLocalMod(dir.filePath("loader")));
+        QCOMPARE(backend.setupStep(), QString("firstStart"));
+        QVERIFY2(!backend.statusMessage().contains("ready to play"), qPrintable(backend.statusMessage()));
+
+        const QString reg = steam + "/steamapps/compatdata/4242/pfx/user.reg";
+        QVERIFY(write(reg, "WINE REGISTRY Version 2\n"));
+        backend.launchWithMods();
+        QVERIFY(read(reg).contains("\"winhttp\"=\"native,builtin\""));
+        QCOMPARE(backend.setupStep(), QString("ready"));
+    }
+
+    void oneFolderIsOneGame() {
+        QTemporaryDir dir;
+        for (const char *folder : {"Alpha", "Other", "mod/BepInEx/plugins"})
+            QVERIFY(QDir().mkpath(dir.filePath(folder)));
+        QVERIFY(write(dir.filePath("mod/BepInEx/plugins/a.dll"), "x"));
+        QVERIFY(QFile::link(dir.filePath("Alpha"), dir.filePath("shortcut")));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("", dir.filePath("Alpha"), "BepInEx", "", "", "")); // Named after its folder
+        QCOMPARE(backend.selectedGameId(), QString("custom-alpha"));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+
+        QVERIFY(!backend.addCustomGame("Again", dir.filePath("shortcut"), "BepInEx", "", "", ""));
+        QVERIFY2(backend.statusMessage().contains("Alpha"), qPrintable(backend.statusMessage()));
+        QVERIFY(!backend.addCustomGame("Alpha", dir.filePath("Other"), "BepInEx", "", "", ""));
+        QCOMPARE(backend.games().size(), 1);
+        QVERIFY(backend.addCustomGame("Alpha", "file://" + dir.filePath("Alpha"), "BepInEx", "alpha", "", "")); // New details
+        QCOMPARE(backend.currentGame().value("thunderstoreSlug").toString(), QString("alpha"));
+
+        QVERIFY(backend.removeCustomGame("custom-alpha"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("Alpha/BepInEx/plugins/a.dll")));
+        QCOMPARE(backend.games().size(), 0);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "", "", ""));
+        QCOMPARE(backend.mods().size(), 1); // Its packs were kept
+    }
+
+    // A mod can bring a program in a folder of its own, which looks like the real game one level down.
+    void modsNeverMoveTheGame() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(write(game + "/readme.txt", "x"));
+        QVERIFY(write(dir.filePath("mod/Tool/Tool.exe"), peHeader(0x8664)));
+        QVERIFY(write(dir.filePath("mod/Tool/Tool_Data/x"), "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "Generic", "", "alpha", ""));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+        QVERIFY(QFileInfo::exists(game + "/Tool/Tool.exe"));
+        backend.rescanGames();
+        QCOMPARE(backend.currentGame().value("installPath").toString(), game);
+        backend.selectProfile("Vanilla");
+        QVERIFY(!QFileInfo::exists(game + "/Tool"));
+    }
+
+    void renamedAndDeletedPacksKeepTheGameRight() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(QDir().mkpath(game + "/BepInEx"));
+        QVERIFY(write(dir.filePath("mod/plugins/a.dll"), "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "BepInEx", "", "", ""));
+        QVERIFY(backend.createProfile("Friday", false));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+        QVERIFY(!backend.renameProfile("Friday", "Original"));
+        QVERIFY(backend.statusError());
+        QVERIFY(backend.renameProfile("Friday", " Saturday "));
+        QCOMPARE(backend.activeProfile(), QString("Saturday"));
+        QCOMPARE(backend.currentGame().value("deployedProfile").toString(), QString("Saturday"));
+        QCOMPARE(backend.mods().size(), 1);
+        QVERIFY(QFileInfo::exists(game + "/BepInEx/plugins/a.dll"));
+
+        backend.deleteProfile("Saturday");
+        QCOMPARE(backend.activeProfile(), QString("Default"));
+        QVERIFY(!QFileInfo(game + "/BepInEx/plugins/a.dll").isSymLink());
+        QVERIFY(!QFileInfo::exists(game + "/BepInEx/plugins/a.dll"));
+    }
+
+    void heroicGamesKnowTheirPrefix() {
+        QTemporaryDir dir;
+        const QString heroic = dir.filePath("heroic");
+        QVERIFY(QDir().mkpath(dir.filePath("Solo")));
+        QVERIFY(write(heroic + "/legendaryConfig/legendary/installed.json",
+                      "{\"Abc\":{\"title\":\"Solo\",\"executable\":\"Solo.exe\",\"install_path\":\"" + dir.filePath("Solo").toUtf8() + "\"}}"));
+        const auto prefix = [&](const QByteArray &type) {
+            write(heroic + "/GamesConfig/Abc.json", "{\"Abc\":{\"winePrefix\":\"" + dir.filePath("prefix").toUtf8()
+                                                        + "\",\"wineVersion\":{\"type\":\"" + type + "\"}},\"version\":\"v0\"}");
+            const QList<GameEntry> games = GameDiscovery::scanHeroic(heroic + "/legendaryConfig/legendary/installed.json");
+            return games.size() == 1 ? games.first().protonPrefix : QString("no game");
+        };
+        QCOMPARE(prefix("proton"), dir.filePath("prefix/pfx")); // Also before the first start
+        QCOMPARE(prefix("wine"), dir.filePath("prefix"));
+    }
+
+    void toolsNextToTheGameAreNotTheGame() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("bg3/bin/bg3.exe"), "x"));
+        QVERIFY(write(dir.filePath("bg3/Launcher/LariLauncher.exe"), "x"));
+        QCOMPARE(GameDiscovery::resolveGameRoot(dir.filePath("bg3")), dir.filePath("bg3"));
+        QVERIFY(write(dir.filePath("witcher/bin/x64/witcher3.exe"), "x"));
+        QVERIFY(write(dir.filePath("witcher/Merger/WitcherScriptMerger.exe"), "x"));
+        QCOMPARE(GameDiscovery::resolveGameRoot(dir.filePath("witcher")), dir.filePath("witcher"));
+        QVERIFY(write(dir.filePath("plate/PlateUp/PlateUp.exe"), "x")); // One folder deeper is still found
+        QCOMPARE(GameDiscovery::resolveGameRoot(dir.filePath("plate")), dir.filePath("plate/PlateUp"));
+    }
+
+    void unsupportedGamesSayWhatTheyNeed() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("Stardew/Stardew Valley.exe"), "x"));
+        QVERIFY(write(dir.filePath("mod/thing.dll"), "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Stardew Valley", dir.filePath("Stardew"), "", "", "stardewvalley", ""));
+        QCOMPARE(backend.setupStep(), QString("unsupported"));
+        QVERIFY(backend.unsupportedReason().contains("SMAPI"));
+        backend.runOneClickSetup();
+        QVERIFY(backend.statusError() && !backend.busy());
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+        QVERIFY2(backend.statusMessage().contains("SMAPI") && !backend.statusMessage().contains("ready"), qPrintable(backend.statusMessage()));
+    }
+
+    void handAddedLoadersDecideTheKind() {
+        ModEntry melon, bepinex;
+        melon.id = "MelonLoader.x64";
+        melon.files = QStringList{"version.dll", "MelonLoader/net6/MelonLoader.dll"};
+        bepinex.id = "BepInEx_win_x64";
+        bepinex.files = QStringList{"winhttp.dll", "BepInEx/core/BepInEx.dll"};
+        ProfileEntry vanilla, pack;
+        vanilla.name = "Vanilla";
+        vanilla.isVanilla = true;
+        pack.name = "Default";
+        pack.mods = {melon};
+        GameModState state;
+        state.profiles = {vanilla, pack};
+        state.activeProfile = "Vanilla"; // Its files are out of the game, so only the pack can tell
+        QCOMPARE(Backend::loaderTypeIn(state, "BepInEx"), QString("MelonLoader"));
+        QCOMPARE(Backend::loaderTypeIn(state, "UnrealPak"), QString("UnrealPak"));
+        state.profiles[1].mods = {melon, bepinex};
+        QCOMPARE(Backend::loaderTypeIn(state, "BepInEx"), QString("BepInEx"));
+    }
+
+    void theSavedCatalogIsSmallAndComplete() {
+        StorePackage p = package("Me-Mod", {"A-B-1.0.0"}, 12345);
+        p.description = "d";
+        p.categories = {"Tools"};
+        p.ratingScore = 3;
+        p.deprecated = true;
+        p.dateUpdated = "2026-01-01";
+        const QList<StorePackage> back = StoreClient::parseThunderstoreCatalog(StoreClient::thunderstoreJson({p}));
+        QCOMPARE(back.size(), 1);
+        p.source = "thunderstore";
+        QCOMPARE(back.first().toVariantMap(), p.toVariantMap());
+        QCOMPARE(back.first().dependencies, p.dependencies);
+    }
+
+    void endlessDependencyChainsStop() {
+        QList<StorePackage> catalog;
+        for (int i = 0; i < 20000; ++i)
+            catalog << package("A-M" + QString::number(i), {"A-M" + QString::number(i + 1) + "-1.0.0"});
+        QVERIFY(StoreClient::resolveDependencies(catalog, "A-M0").size() < 500);
+    }
+
     void commandsNeverGuessBetweenGames() {
         QTemporaryDir dir;
         QList<GameEntry> games;
@@ -2278,6 +2629,20 @@ private slots:
                 return "error: " + QString::fromUtf8(proc.readAllStandardError());
             return QJsonDocument::fromJson(proc.readAllStandardOutput()).object().value("gameId").toString();
         };
+        const auto command = [&](const QStringList &words) {
+            QProcess proc;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("HOME", dir.path());
+            env.remove("XDG_DATA_HOME");
+            proc.setProcessEnvironment(env);
+            proc.start(MODBOX_BINARY, words + QStringList{"--data-dir", dir.filePath("data")});
+            return proc.waitForFinished(10000) ? proc.exitCode() : -1;
+        };
+        QCOMPARE(command({"whatever"}), 1); // a mistyped command doesn't open the window
+        QCOMPARE(command({"switch", "Hades", "Original"}), 0);
+        QCOMPARE(Deployer(dir.filePath("data")).loadState("custom-hades").activeProfile, QString("Vanilla"));
+        QCOMPARE(command({"switch", "Hades", "modded"}), 0);
+        QCOMPARE(Deployer(dir.filePath("data")).loadState("custom-hades").activeProfile, QString("Default"));
         QCOMPARE(run("portal"), "custom-portal");            // an exact title beats the longer ones
         QCOMPARE(run("had"), "custom-hades");                // a part that fits one game
         QVERIFY(run("port").contains("custom-portal-2"));    // a part that fits several lists them

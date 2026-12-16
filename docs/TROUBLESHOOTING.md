@@ -61,11 +61,11 @@ Take it out again when you stop using mods. Modbox doesn't change your launch op
 Modbox looks for:
 
 - Steam games, in every Steam library
-- Epic games installed with Heroic
+- Epic games installed with Heroic, also its Flatpak version
 - Lutris games
 - games in Omakade
 
-For anything else, click **+ Add** and enter the path of the folder that holds the game's `.exe`. You need to do this for Flatpak versions of Steam, Heroic and Lutris too, because they keep their games somewhere else.
+For anything else, click **+ Add** and enter the path of the folder that holds the game's `.exe`. You need to do this for the Flatpak versions of Steam and Lutris too, because they keep their games somewhere else.
 
 A game that you just installed shows up after you press **R**. Games without a known mod site are further down, under their own heading.
 

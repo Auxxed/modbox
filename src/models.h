@@ -26,6 +26,8 @@ struct GameEntry {
     bool modsAvailable = false;   // True when game has a known mod hub, active mods, or custom mod setup
     bool hasAntiCheat = false;    // Anti-cheat files were found in the game folder
     bool modsBlocked = false;     // Online game: never install a mod loader, whatever it is linked to
+    bool hasSteamWorkshop = false;
+    QString missingLoader;        // What this game's mods need and Modbox can't set up: "SMAPI", "load order"
     bool isProton = false;
     bool isCustom = false;
     int enabledModCount = 0;
@@ -52,6 +54,8 @@ struct GameEntry {
             {"modsAvailable", modsAvailable},
             {"hasAntiCheat", hasAntiCheat},
             {"modsBlocked", modsBlocked},
+            {"hasSteamWorkshop", hasSteamWorkshop},
+            {"missingLoader", missingLoader},
             {"isProton", isProton},
             {"isCustom", isCustom},
             {"enabledModCount", enabledModCount},

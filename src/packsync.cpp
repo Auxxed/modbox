@@ -34,9 +34,11 @@ constexpr qint64 kMaxListBytes = 4 * 1024 * 1024;       // export.r2x or modbox-
 constexpr qint64 kMaxCodeBytes = 64 * 1024 * 1024;      // A profile code as text
 constexpr qint64 kMaxR2zBytes = 20 * 1000 * 1000;       // What r2modman accepts as a code
 constexpr qint64 kMaxSettingBytes = 8 * 1024 * 1024;
+constexpr qsizetype kMaxSettings = 3000;
 
 constexpr quint16 kSharePort = 47811; // Always the same one when it is free, so a firewall can allow it
-constexpr int kMaxClients = 8;
+constexpr int kMaxClients = 16;
+constexpr int kMaxPerVisitor = 4;
 constexpr int kRequestTimeoutMs = 15000;
 constexpr int kStallTimeoutMs = 60000;
 constexpr qint64 kChunk = 256 * 1024;
@@ -253,6 +255,7 @@ bool readModboxList(const QByteArray &json, const QString &bundleDir, const Game
             out->dllOverrides << normalized;
     }
     out->dllOverrides.removeDuplicates();
+    out->dllOverrides = out->dllOverrides.mid(0, 64); // A real loader needs one or two
 
     QList<ModEntry> listed;
     for (const QJsonValue &v : root.value("mods").toArray())
@@ -308,7 +311,7 @@ bool readModboxList(const QByteArray &json, const QString &bundleDir, const Game
 // A free profile name: a shared pack never goes into a profile that is already there, and
 // "Vanilla" and "Default" are Modbox's own.
 QString newProfileName(const GameModState &state, const QString &wanted) {
-    QString base = plain(wanted, 36); // leaves room for a number in the 40 a name can have
+    QString base = plain(wanted, 36).trimmed(); // Leaves room for a number within the 40 a name may have
     if (base.isEmpty() || base.compare("Vanilla", Qt::CaseInsensitive) == 0 || base.compare("Default", Qt::CaseInsensitive) == 0)
         base = QStringLiteral("Imported");
     QString name = base;
@@ -321,33 +324,53 @@ bool sameContents(const QString &a, const QString &b) {
     return QFileInfo(a).size() == QFileInfo(b).size() && Deployer::sha256File(a) == Deployer::sha256File(b);
 }
 
+// What a mod ships and where its files went, by lower-case file name, so a pack with thousands of
+// settings doesn't read through the mod's folder for each one.
+struct ShippedFiles {
+    QMultiHash<QString, QString> staged;
+    QHash<QString, QString> placed;
+    QString program; // Where its first .dll went
+};
+
+ShippedFiles shippedFiles(const ModEntry &mod) {
+    ShippedFiles out;
+    QDirIterator it(mod.stagingPath, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString file = it.next();
+        if (const QString name = it.fileName().toLower(); out.staged.count(name) < 20)
+            out.staged.insert(name, file);
+    }
+    for (const QString &file : mod.files) {
+        if (const QString name = QFileInfo(file).fileName().toLower(); !out.placed.contains(name))
+            out.placed.insert(name, file);
+        if (out.program.isEmpty() && file.endsWith(".dll", Qt::CaseInsensitive))
+            out.program = file;
+    }
+    return out;
+}
+
 // r2modman gives every mod its own folder and shares whatever lies in it. Modbox may have put that
 // mod's files elsewhere, so this finds where the file goes here, or "" when it is just a copy of
 // what the mod ships.
-QString besideItsMod(const ProfileEntry &profile, const QString &target, const QString &file) {
+QString besideItsMod(const ProfileEntry &profile, QHash<QString, ShippedFiles> *known, const QString &target, const QString &file) {
     static const QRegularExpression inModFolder("^BepInEx/(?:plugins|patchers|monomod)/([^/]+)/(.+)$", QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch m = inModFolder.match(target);
     if (!m.hasMatch())
         return target;
-    for (const ModEntry &mod : profile.mods) {
-        if (mod.id.compare(m.captured(1), Qt::CaseInsensitive) != 0)
-            continue;
-        const QString name = QFileInfo(file).fileName();
-        QDirIterator it(mod.stagingPath, {name}, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            if (sameContents(it.next(), file))
-                return {};
-        }
-        for (const QString &placed : mod.files) {
-            if (QFileInfo(placed).fileName().compare(name, Qt::CaseInsensitive) == 0)
-                return placed;
-        }
-        for (const QString &placed : mod.files) {
-            if (placed.endsWith(".dll", Qt::CaseInsensitive))
-                return QFileInfo(placed).path() + "/" + m.captured(2);
-        }
-    }
-    return target;
+    const auto mod = std::find_if(profile.mods.cbegin(), profile.mods.cend(),
+                                  [&](const ModEntry &e) { return e.id.compare(m.captured(1), Qt::CaseInsensitive) == 0; });
+    if (mod == profile.mods.cend())
+        return target;
+    if (!known->contains(mod->id))
+        known->insert(mod->id, shippedFiles(*mod));
+    const ShippedFiles &shipped = (*known)[mod->id];
+    const QString name = QFileInfo(file).fileName().toLower();
+    const QStringList copies = shipped.staged.values(name);
+    if (std::any_of(copies.cbegin(), copies.cend(), [&](const QString &copy) { return sameContents(copy, file); }))
+        return {};
+    if (shipped.placed.contains(name))
+        return shipped.placed.value(name);
+    return shipped.program.isEmpty() ? target : QFileInfo(shipped.program).path() + "/" + m.captured(2);
 }
 
 // Only this home's own devices: a PC that sits directly on the internet must not serve the world.
@@ -579,7 +602,10 @@ bool PackSync::readPack(const GameEntry &game,
             const QString rel = settings.relativeFilePath(found);
             const QString target = it.fileInfo().size() > kMaxSettingBytes ? QString() : settingsTarget(game, rel);
             if (!target.isEmpty())
-                out->settings.insert(target, found);
+                if (out->settings.size() < kMaxSettings)
+                    out->settings.insert(target, found);
+                else
+                    ++out->skippedFiles;
             else if (rel.contains('/') && !Deployer::isSettingsFile(rel))
                 ++out->skippedFiles;
         }
@@ -733,8 +759,9 @@ int PackSync::finishPack(const GameEntry &game, const QString &profileName, cons
     int count = 0;
     if (!pack.settings.isEmpty()) {
         QTemporaryDir staged(pack.files->filePath("settings-XXXXXX"));
+        QHash<QString, ShippedFiles> shipped;
         for (auto it = pack.settings.begin(); it != pack.settings.end(); ++it) {
-            const QString target = besideItsMod(*profile, it.key(), it.value());
+            const QString target = besideItsMod(*profile, &shipped, it.key(), it.value());
             const QString path = staged.filePath(target);
             if (!target.isEmpty() && QDir().mkpath(QFileInfo(path).absolutePath()) && QFile::copy(it.value(), path)) {
                 // Mods write their settings back, whatever the pack says about the file.
@@ -842,7 +869,9 @@ void PackSync::stopLanShare() {
 
 void PackSync::serve(QTcpSocket *socket) {
     connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
-    if (!isNearby(socket->peerAddress()) || m_server.findChildren<QTcpSocket *>().size() > kMaxClients) {
+    const QList<QTcpSocket *> open = m_server.findChildren<QTcpSocket *>();
+    const auto same = std::count_if(open.cbegin(), open.cend(), [&](const QTcpSocket *s) { return s->peerAddress() == socket->peerAddress(); });
+    if (!isNearby(socket->peerAddress()) || open.size() > kMaxClients || same > kMaxPerVisitor) {
         socket->abort();
         return;
     }
