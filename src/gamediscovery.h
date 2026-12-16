@@ -20,6 +20,7 @@ struct UnityBuild {
     bool il2cpp = false;
     bool is32Bit = false;
     bool nativeLinux = false;
+    QString executableName;
 };
 
 class GameDiscovery {

@@ -261,6 +261,13 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
         setStatus(tr("LAN pack downloaded by %1").arg(peer));
     });
 
+    m_nexusSearchTimer.setSingleShot(true);
+    m_nexusSearchTimer.setInterval(350);
+    connect(&m_nexusSearchTimer, &QTimer::timeout, this, [this]() {
+        if (m_storeSource == "nexus")
+            refreshStore(true);
+    });
+
     if (autoDiscover)
         rescanGames();
 }
@@ -469,9 +476,13 @@ bool Backend::modSetupReady() const {
 
     if (g->loaderType == "BepInEx" || g->loaderType == "Lovely") {
         // While mods are paused, any pack that has the loader counts.
+        const bool winBepOnDisk = QFileInfo(g->installPath + "/winhttp.dll").isFile()
+                                  && QDir(g->installPath + "/BepInEx/core").exists();
+        const bool linuxBepOnDisk = QFileInfo(g->installPath + "/libdoorstop.so").isFile()
+                                    && QFileInfo(g->installPath + "/run_bepinex.sh").isFile()
+                                    && QDir(g->installPath + "/BepInEx/core").exists();
         const bool installed = hasLoaderInProfile()
-                               || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
-                                   && QDir(g->installPath + "/BepInEx/core").exists());
+                               || (g->loaderType == "BepInEx" && (winBepOnDisk || linuxBepOnDisk));
         // A loader that Proton ignores is not set up.
         return installed && protonOk;
     }
@@ -505,8 +516,11 @@ QString Backend::modSetupSummary() const {
         return tr("Installs Lovely + Steamodded, wires Proton, and links your Mods folder in one click.");
     if (!g->thunderstoreSlug.isEmpty())
         return tr("Automatically installs this game's required mod loader & dependencies and sets up Proton in one click.");
-    if (g->loaderType == "BepInEx")
+    if (g->loaderType == "BepInEx") {
+        if (GameDiscovery::inspectUnity(g->installPath).nativeLinux)
+            return tr("Installs native Linux BepInEx so mods load directly on Linux without switching to Proton.");
         return tr("Installs the BepInEx version this game needs and configures Proton so mods load automatically.");
+    }
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
     if (g->loaderType == "REDengine")
@@ -723,6 +737,11 @@ void Backend::setStoreQuery(const QString &query) {
         return;
     m_storeQuery = query;
     emit storeChanged();
+    if (m_storeSource == "nexus") {
+        const GameEntry *g = selectedGame();
+        if (g && !g->nexusDomain.isEmpty())
+            m_nexusSearchTimer.start();
+    }
 }
 
 void Backend::setStoreSort(const QString &sort) {
@@ -730,6 +749,11 @@ void Backend::setStoreSort(const QString &sort) {
         return;
     m_storeSort = sort;
     emit storeChanged();
+    if (m_storeSource == "nexus") {
+        const GameEntry *g = selectedGame();
+        if (g && !g->nexusDomain.isEmpty())
+            refreshStore(true);
+    }
 }
 
 QStringList Backend::configFiles() const {
@@ -1190,10 +1214,35 @@ void Backend::launchCurrentGame() {
     }
 
     if (!game.customLaunchCommand.isEmpty()) {
+#ifdef Q_OS_WIN
+        QProcess::startDetached("cmd.exe", {"/C", game.customLaunchCommand}, game.installPath);
+#else
         QProcess::startDetached("/bin/sh", {"-c", game.customLaunchCommand}, game.installPath);
+#endif
         setStatus(tr("Launching %1...").arg(game.title));
+    } else if (!game.isProton && m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) != 0
+               && QFileInfo::exists(game.installPath + "/run_bepinex.sh")) {
+        QProcess proc;
+        proc.setProgram("/bin/sh");
+        proc.setArguments({"./run_bepinex.sh"});
+        proc.setWorkingDirectory(game.installPath);
+        if (!game.appId.isEmpty()) {
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("SteamAppId", game.appId);
+            env.insert("SteamGameId", game.appId);
+            proc.setProcessEnvironment(env);
+        }
+        proc.startDetached();
+        setStatus(tr("Launching %1 with native Linux BepInEx...").arg(game.title));
     } else if (!game.appId.isEmpty() && game.source == "Steam") {
-        QProcess::startDetached("steam", {"-applaunch", game.appId});
+#if defined(Q_OS_LINUX)
+        if (!QStandardPaths::findExecutable("steam").isEmpty())
+            QProcess::startDetached("steam", {"-applaunch", game.appId});
+        else
+            QDesktopServices::openUrl(QUrl(QStringLiteral("steam://rungameid/%1").arg(game.appId)));
+#else
+        QDesktopServices::openUrl(QUrl(QStringLiteral("steam://rungameid/%1").arg(game.appId)));
+#endif
         setStatus(tr("Launching %1 via Steam...").arg(game.title));
     } else {
         setStatus(tr("Mods applied for %1 — start the game from your launcher.").arg(game.title));
@@ -1219,7 +1268,7 @@ void Backend::refreshStore(bool forceRefresh) {
     m_storeStatus = tr("Loading catalog...");
     emit storeChanged();
     if (m_storeSource == "nexus")
-        m_store.fetchNexusTrending(g->nexusDomain, m_nexusApiKey);
+        m_store.fetchNexusCatalog(g->nexusDomain, m_storeQuery, m_storeSort, m_nexusApiKey);
     else
         m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, forceRefresh);
 }
@@ -1409,11 +1458,6 @@ void Backend::runOneClickSetup() {
     setBusy(true);
 
     const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
-    if (g->loaderType == "BepInEx" && unity.nativeLinux) {
-        failSetup(tr("%1 is running its Linux version, which these mods can't load into. In Steam, open "
-                     "Properties > Compatibility, force Proton, let it update, then run setup again.").arg(g->title));
-        return;
-    }
     if ((g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         && Deployer::findUnrealPaksDir(g->installPath).isEmpty()) {
         failSetup(tr("Couldn't find the Paks folder in %1, so there is nowhere to put mods.").arg(g->installPath));
@@ -1441,6 +1485,7 @@ void Backend::installSetupPackages(const QList<StorePackage> &packages) {
         failSetup(tr("That game is no longer in the list."));
         return;
     }
+    const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
     for (const StorePackage &pkg : packages) {
         const QString family = StoreClient::loaderFamily(pkg.fullName);
         if (!family.isEmpty() && !StoreClient::isSupportedLoader(family)) {
@@ -1452,7 +1497,16 @@ void Backend::installSetupPackages(const QList<StorePackage> &packages) {
     const GameModState state = m_deployer.loadState(g->id);
     const ProfileEntry *profile = state.findProfile(m_setup.profile);
     for (const StorePackage &listed : packages) {
-        const StorePackage pkg = StoreClient::installable(listed);
+        StorePackage pkg = StoreClient::installable(listed);
+        if (unity.isUnity && unity.nativeLinux && StoreClient::loaderFamily(pkg.fullName) == "bepinex"
+            && !pkg.downloadUrl.contains("linux", Qt::CaseInsensitive)) {
+            const StorePackage linuxBep = StoreClient::bepInExFor(unity);
+            if (!linuxBep.fullName.isEmpty()) {
+                StorePackage swapped = linuxBep;
+                swapped.fullName = pkg.fullName;
+                pkg = swapped;
+            }
+        }
         const ModEntry *have = nullptr;
         if (profile) {
             for (const ModEntry &m : profile->mods) {
@@ -1571,6 +1625,125 @@ void Backend::updateAllMods() {
     processDownloadQueue();
 }
 
+void Backend::installNexusMod(const QString &packageUrl, const QString &fullName, const QString &modName) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const GameEntry game = *g;
+    if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
+        m_deployer.setActiveProfile(game.id, QStringLiteral("Default"));
+        reloadCurrentGameState();
+    }
+
+    static const QRegularExpression urlRe(QStringLiteral("nexusmods\\.com/([^/]+)/mods/(\\d+)"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = urlRe.match(packageUrl);
+    if (!m.hasMatch()) {
+        QDesktopServices::openUrl(QUrl(packageUrl + "?tab=files"));
+        return;
+    }
+    const QString domain = m.captured(1).toLower();
+    const QString modId = m.captured(2);
+    const QString label = modName.isEmpty() ? fullName : modName;
+
+    if (m_nexusApiKey.trimmed().isEmpty()) {
+        QDesktopServices::openUrl(QUrl(packageUrl + "?tab=files"));
+        setStatus(tr("Opened %1 on Nexus Mods — paste your Nexus API key in Share & Settings for in-app downloads.").arg(label));
+        return;
+    }
+
+    setBusy(true);
+    setStatus(tr("Fetching %1 files from Nexus Mods...").arg(label));
+    const QUrl filesUrl(QStringLiteral("https://api.nexusmods.com/v1/games/%1/mods/%2/files.json").arg(domain, modId));
+    QNetworkRequest req(filesUrl);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setRawHeader("apikey", m_nexusApiKey.trimmed().toUtf8());
+    req.setTransferTimeout(15000);
+
+    const QString targetGameId = game.id;
+    const QString targetProfile = m_currentState.activeProfile;
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, domain, modId, label, packageUrl, targetGameId, targetProfile, locker]() {
+                reply->deleteLater();
+                if (reply->error() != QNetworkReply::NoError) {
+                    setBusy(false);
+                    QDesktopServices::openUrl(QUrl(packageUrl + "?tab=files"));
+                    setStatus(tr("Could not list files for %1 — opened on Nexus Mods instead.").arg(label), true);
+                    return;
+                }
+                const QJsonArray files = QJsonDocument::fromJson(reply->readAll()).object().value("files").toArray();
+                qint64 bestFileId = 0;
+                int bestRank = -1;
+                qint64 bestTs = -1;
+                for (const QJsonValue &v : files) {
+                    const QJsonObject f = v.toObject();
+                    const qint64 fid = f.value("file_id").toVariant().toLongLong();
+                    if (fid <= 0)
+                        continue;
+                    const QString cat = f.value("category_name").toString().toUpper();
+                    const bool primary = f.value("is_primary").toBool();
+                    const qint64 ts = f.value("uploaded_timestamp").toVariant().toLongLong();
+                    int rank = 0;
+                    if (cat == "MAIN" && primary)
+                        rank = 3;
+                    else if (cat == "MAIN")
+                        rank = 2;
+                    else if (cat != "OLD_VERSION" && cat != "ARCHIVED")
+                        rank = 1;
+                    if (rank > bestRank || (rank == bestRank && ts > bestTs)) {
+                        bestRank = rank;
+                        bestTs = ts;
+                        bestFileId = fid;
+                    }
+                }
+                if (bestFileId <= 0) {
+                    setBusy(false);
+                    QDesktopServices::openUrl(QUrl(packageUrl + "?tab=files"));
+                    setStatus(tr("Opened %1 on Nexus Mods to pick a file.").arg(label));
+                    return;
+                }
+
+                const QString fileIdStr = QString::number(bestFileId);
+                const QUrl dlApiUrl(QStringLiteral("https://api.nexusmods.com/v1/games/%1/mods/%2/files/%3/download_link.json")
+                                        .arg(domain, modId, fileIdStr));
+                QNetworkRequest dlReq(dlApiUrl);
+                dlReq.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+                dlReq.setRawHeader("apikey", m_nexusApiKey.trimmed().toUtf8());
+                dlReq.setTransferTimeout(15000);
+
+                QNetworkReply *dlReply = m_nam.get(dlReq);
+                connect(dlReply, &QNetworkReply::finished, this,
+                        [this, dlReply, domain, modId, fileIdStr, label, targetGameId, targetProfile, locker]() {
+                            dlReply->deleteLater();
+                            const int status = dlReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                            if (status == 403) {
+                                setBusy(false);
+                                QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.nexusmods.com/%1/mods/%2?tab=files&file_id=%3&nmm=1")
+                                                                   .arg(domain, modId, fileIdStr)));
+                                setStatus(tr("Nexus Free accounts need 1 browser click — opened %1; click Slow Download to send it straight into Modbox.").arg(label));
+                                return;
+                            }
+                            if (dlReply->error() != QNetworkReply::NoError) {
+                                setBusy(false);
+                                setStatus(tr("Nexus download link failed: %1").arg(dlReply->errorString()), true);
+                                return;
+                            }
+                            const QJsonArray arr = QJsonDocument::fromJson(dlReply->readAll()).array();
+                            if (arr.isEmpty()) {
+                                setBusy(false);
+                                setStatus(tr("Nexus returned no download mirrors for this file."), true);
+                                return;
+                            }
+                            const QString dlUrl = arr.first().toObject().value("URI").toString();
+                            const QString dest = m_deployer.dataRoot() + "/downloads/nexus-" + domain + "-" + modId + "-" + fileIdStr + ".zip";
+                            setStatus(tr("Downloading %1 from Nexus Mods...").arg(label));
+                            m_store.downloadToFile(dlUrl, dest, {{"kind", "url_mod"}, {"url", dlUrl}, {"gameId", targetGameId}, {"profile", targetProfile}});
+                        });
+            });
+}
+
 void Backend::installStorePackage(const QString &fullName) {
     const GameEntry *g = selectedGame();
     if (!g)
@@ -1593,13 +1766,24 @@ void Backend::installStorePackage(const QString &fullName) {
             alreadyInstalled.insert(m.id.toLower());
     }
 
+    const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath);
     int queued = 0;
     for (const StorePackage &pkg : chain) {
         if (pkg.fullName.compare(fullName, Qt::CaseInsensitive) != 0
             && alreadyInstalled.contains(pkg.fullName.toLower())) {
             continue;
         }
-        m_downloadQueue.append({game, m_currentState.activeProfile, StoreClient::installable(pkg)});
+        StorePackage resolved = StoreClient::installable(pkg);
+        if (unity.isUnity && unity.nativeLinux && StoreClient::loaderFamily(resolved.fullName) == "bepinex"
+            && !resolved.downloadUrl.contains("linux", Qt::CaseInsensitive)) {
+            const StorePackage linuxBep = StoreClient::bepInExFor(unity);
+            if (!linuxBep.fullName.isEmpty()) {
+                StorePackage swapped = linuxBep;
+                swapped.fullName = resolved.fullName;
+                resolved = swapped;
+            }
+        }
+        m_downloadQueue.append({game, m_currentState.activeProfile, resolved});
         ++queued;
     }
     if (queued > 0) {

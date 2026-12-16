@@ -13,7 +13,9 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <algorithm>
+#include <filesystem>
 
+#include "gamediscovery.h"
 #include "protonbridge.h"
 
 namespace {
@@ -295,9 +297,13 @@ bool Deployer::extractArchive(const QString &archivePath, const QString &destDir
             ok = runTool("7z", {"x", "-y", "-o" + destDir, archivePath}, &toolErr);
         if (!ok && !QStandardPaths::findExecutable("bsdtar").isEmpty())
             ok = runTool("bsdtar", {"-xf", archivePath, "-C", destDir}, &toolErr);
+        if (!ok && !QStandardPaths::findExecutable("tar").isEmpty())
+            ok = runTool("tar", {"-xf", archivePath, "-C", destDir}, &toolErr);
     } else {
         if (!QStandardPaths::findExecutable("bsdtar").isEmpty())
             ok = runTool("bsdtar", {"-xf", archivePath, "-C", destDir}, &toolErr);
+        if (!ok && !QStandardPaths::findExecutable("tar").isEmpty())
+            ok = runTool("tar", {"-xf", archivePath, "-C", destDir}, &toolErr);
         if (!ok && !QStandardPaths::findExecutable("unzip").isEmpty())
             ok = runTool("unzip", {"-o", "-q", archivePath, "-d", destDir}, &toolErr);
     }
@@ -572,8 +578,11 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         });
     };
 
-    // BepInEx's own release zip: its DLL has to sit next to the game's exe to load at all.
-    if (stagedHas("winhttp.dll") && stagedHas("doorstop_config.ini")) {
+    // BepInEx's own release zip: Windows uses winhttp.dll + doorstop_config.ini,
+    // native Linux uses libdoorstop.so + run_bepinex.sh (plus dotnet/ for IL2CPP).
+    const bool isWindowsBepInEx = stagedHas("winhttp.dll") && stagedHas("doorstop_config.ini");
+    const bool isLinuxBepInEx = stagedHas("libdoorstop.so") && stagedHas("run_bepinex.sh");
+    if (isWindowsBepInEx || isLinuxBepInEx) {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("bepinex");
         for (const QString &f : stagedFiles) {
@@ -824,6 +833,34 @@ bool Deployer::installFromPath(const GameEntry &game,
                 *error = QStringLiteral("Failed to copy mod file into staging.");
             return false;
         }
+    }
+
+    // For native Linux BepInEx archives, auto-configure executable_name in run_bepinex.sh and mark executable.
+    const QString runBep = stageDir + "/run_bepinex.sh";
+    if (QFileInfo::exists(runBep)) {
+        const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath);
+        if (!unity.executableName.isEmpty()) {
+            QFile scriptFile(runBep);
+            if (scriptFile.open(QIODevice::ReadOnly)) {
+                QByteArray scriptBytes = scriptFile.readAll();
+                scriptFile.close();
+                const QByteArray target = "executable_name=\"\"";
+                const QByteArray replacement = "executable_name=\"" + unity.executableName.toUtf8() + "\"";
+                if (scriptBytes.contains(target)) {
+                    scriptBytes.replace(target, replacement);
+                    QSaveFile out(runBep);
+                    out.setDirectWriteFallback(false);
+                    if (out.open(QIODevice::WriteOnly)) {
+                        out.write(scriptBytes);
+                        out.commit();
+                    }
+                }
+            }
+        }
+        QFile::setPermissions(runBep,
+                              QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                  | QFile::ReadGroup | QFile::ExeGroup
+                                  | QFile::ReadOther | QFile::ExeOther);
     }
 
     // Parse Thunderstore manifest.json inside the archive if present.
@@ -1137,11 +1174,24 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
                 }
             }
 
+#ifdef Q_OS_WIN
+            std::error_code linkEc;
+            std::filesystem::create_hard_link(
+                std::filesystem::path(stagedAbs.toStdWString()),
+                std::filesystem::path(targetAbs.toStdWString()),
+                linkEc);
+            if (linkEc && !QFile::copy(stagedAbs, targetAbs)) {
+                res.ok = false;
+                res.message = QStringLiteral("Failed to deploy mod file: ") + resolvedRel;
+                return res;
+            }
+#else
             if (!QFile::link(stagedAbs, targetAbs)) {
                 res.ok = false;
                 res.message = QStringLiteral("Failed to symlink mod file: ") + resolvedRel;
                 return res;
             }
+#endif
             deployedSet.insert(resolvedRel);
         }
     }

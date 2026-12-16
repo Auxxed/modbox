@@ -11,6 +11,7 @@
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 
@@ -23,17 +24,37 @@ bool createZipFromDir(const QString &srcDir, const QString &destZip, QString *er
     QDir().mkpath(QFileInfo(destZip).absolutePath());
     QFile::remove(destZip);
 
-    QProcess proc;
-    proc.setWorkingDirectory(srcDir);
-    // bsdtar -a -cf <zip> . produces standard cross-platform ZIP archives on Arch Linux.
-    proc.start("bsdtar", {"-a", "-cf", destZip, "."});
-    if (!proc.waitForStarted(5000) || !proc.waitForFinished(120000)
-        || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
-        if (error)
-            *error = QStringLiteral("Failed to build ZIP bundle: ") + QString::fromUtf8(proc.readAllStandardError()).trimmed();
-        return false;
+    auto runZipTool = [&](const QString &tool, const QStringList &args, QString *errOut) {
+        QProcess proc;
+        proc.setWorkingDirectory(srcDir);
+        proc.start(tool, args);
+        if (!proc.waitForStarted(5000) || !proc.waitForFinished(120000))
+            return false;
+        if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+            if (errOut)
+                *errOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+            return false;
+        }
+        return QFileInfo::exists(destZip);
+    };
+
+    QString lastErr;
+    // bsdtar (Linux/macOS), zip (Ubuntu/Debian/macOS), and tar -a (Windows 10/11 & macOS).
+    if (!QStandardPaths::findExecutable("bsdtar").isEmpty()
+        && runZipTool("bsdtar", {"-a", "-cf", destZip, "."}, &lastErr)) {
+        return true;
     }
-    return QFileInfo::exists(destZip);
+    if (!QStandardPaths::findExecutable("zip").isEmpty()
+        && runZipTool("zip", {"-rq", destZip, "."}, &lastErr)) {
+        return true;
+    }
+    if (!QStandardPaths::findExecutable("tar").isEmpty()
+        && runZipTool("tar", {"-a", "-cf", destZip, "."}, &lastErr)) {
+        return true;
+    }
+    if (error)
+        *error = QStringLiteral("Failed to build ZIP bundle: ") + lastErr;
+    return false;
 }
 
 bool copyFilesToDir(const QString &srcDir, const QString &dstDir) {

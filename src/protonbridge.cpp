@@ -376,7 +376,13 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
         }
     }
 
-    r.detectedDlls = (profile.isVanilla || (deployedFiles.isEmpty() && !hasOnDiskLoader))
+    const bool hasLinuxBepInEx =
+        !profile.isVanilla && !r.isProton
+        && (deployedFiles.contains("run_bepinex.sh", Qt::CaseInsensitive)
+            || deployedFiles.contains("libdoorstop.so", Qt::CaseInsensitive)
+            || (!game.installPath.isEmpty() && QFileInfo::exists(game.installPath + "/run_bepinex.sh")));
+
+    r.detectedDlls = (profile.isVanilla || hasLinuxBepInEx || (deployedFiles.isEmpty() && !hasOnDiskLoader))
                          ? QStringList()
                          : detectDllOverridesFromFiles(deployedFiles, game.loaderType);
 
@@ -391,7 +397,9 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
     r.effectiveOverrides = combined;
 
     const QString ovStr = formatWineDllOverrides(combined);
-    if (!ovStr.isEmpty())
+    if (hasLinuxBepInEx)
+        r.steamLaunchOption = QStringLiteral("./run_bepinex.sh %command%");
+    else if (!ovStr.isEmpty())
         r.steamLaunchOption = QStringLiteral("WINEDLLOVERRIDES=\"%1\" %command%").arg(ovStr);
     else
         r.steamLaunchOption = QStringLiteral("%command%");
@@ -400,13 +408,17 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
                                ? (QDir::homePath() + "/.local/share/Steam/userdata")
                                : steamUserDataRoot;
     r.currentSteamOption = readSteamLaunchOptions(udRoot, game.appId);
-    r.steamLaunchWired = !ovStr.isEmpty()
-                         && (r.currentSteamOption.contains(ovStr)
-                             || r.currentSteamOption.contains(r.wrapperScriptPath));
+    r.steamLaunchWired = hasLinuxBepInEx
+                             ? r.currentSteamOption.contains("run_bepinex.sh")
+                             : (!ovStr.isEmpty()
+                                && (r.currentSteamOption.contains(ovStr)
+                                    || r.currentSteamOption.contains(r.wrapperScriptPath)));
     r.prefixPatched = r.prefixExists && isUserRegPatched(r.userRegPath, combined);
 
     if (profile.isVanilla) {
         r.summary = QStringLiteral("Vanilla profile active — no DLL overrides needed.");
+    } else if (hasLinuxBepInEx) {
+        r.summary = QStringLiteral("Native Linux BepInEx ready — click Play with Mods in Modbox, or set Steam Launch Options to: ./run_bepinex.sh %command%");
     } else if (!r.isProton) {
         r.summary = QStringLiteral("Native / non-Proton game — mods load directly without Wine overrides.");
     } else if (combined.isEmpty()) {

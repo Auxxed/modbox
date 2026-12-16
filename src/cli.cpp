@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QSet>
+#include <QStandardPaths>
 #include <QTextStream>
 
 #include "deployer.h"
@@ -493,9 +494,35 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         if (!game.customLaunchCommand.isEmpty()) {
+#ifdef Q_OS_WIN
+            QProcess::startDetached("cmd.exe", {"/C", game.customLaunchCommand}, game.installPath);
+#else
             QProcess::startDetached("/bin/sh", {"-c", game.customLaunchCommand}, game.installPath);
+#endif
+        } else if (!game.isProton && prof.compare("Vanilla", Qt::CaseInsensitive) != 0
+                   && QFileInfo::exists(game.installPath + "/run_bepinex.sh")) {
+            QProcess proc;
+            proc.setProgram("/bin/sh");
+            proc.setArguments({"./run_bepinex.sh"});
+            proc.setWorkingDirectory(game.installPath);
+            if (!game.appId.isEmpty()) {
+                QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                env.insert("SteamAppId", game.appId);
+                env.insert("SteamGameId", game.appId);
+                proc.setProcessEnvironment(env);
+            }
+            proc.startDetached();
         } else if (!game.appId.isEmpty() && game.source == "Steam") {
-            QProcess::startDetached("steam", {"-applaunch", game.appId});
+#ifdef Q_OS_WIN
+            QProcess::startDetached("cmd.exe", {"/C", "start", "", "steam://rungameid/" + game.appId});
+#elif defined(Q_OS_MACOS)
+            QProcess::startDetached("open", {"steam://rungameid/" + game.appId});
+#else
+            if (!QStandardPaths::findExecutable("steam").isEmpty())
+                QProcess::startDetached("steam", {"-applaunch", game.appId});
+            else
+                QProcess::startDetached("xdg-open", {"steam://rungameid/" + game.appId});
+#endif
         } else {
             err << "No launch command configured for " << game.title << ". Set one in Modbox Share & Settings.\n";
             return 1;

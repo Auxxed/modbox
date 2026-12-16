@@ -30,6 +30,9 @@ ApplicationWindow {
         if ((backend.currentGame.thunderstoreSlug || "") !== "") {
             backend.storeSource = "thunderstore"
             backend.refreshStore(false)
+        } else if ((backend.currentGame.nexusDomain || "") !== "") {
+            backend.storeSource = "nexus"
+            backend.refreshStore(false)
         }
     }
 

@@ -31,8 +31,9 @@ public:
     static QList<ThunderstoreCommunity> parseThunderstoreCommunities(const QByteArray &jsonBytes,
                                                                      QString *nextLinkOut = nullptr);
 
-    // Parse Nexus v1 mod array JSON into StorePackage entries.
+    // Parse Nexus v1 mod array JSON and Nexus v2 GraphQL response into StorePackage entries.
     static QList<StorePackage> parseNexusCatalog(const QByteArray &jsonBytes, const QString &domain);
+    static QList<StorePackage> parseNexusGraphQLCatalog(const QByteArray &jsonBytes, const QString &domain);
 
     // Given a catalog and a target package fullName (e.g. "Author-Mod"), resolve the
     // full dependency chain in install order (dependencies first, target last).
@@ -70,6 +71,10 @@ public:
 
     void fetchThunderstoreCommunities(bool forceRefresh = false);
     void fetchThunderstoreCatalog(const QString &communitySlug, bool forceRefresh = false);
+    void fetchNexusCatalog(const QString &nexusDomain,
+                           const QString &searchQuery = {},
+                           const QString &sortBy = QStringLiteral("downloads"),
+                           const QString &apiKey = {});
     void fetchNexusTrending(const QString &nexusDomain, const QString &apiKey);
     void downloadToFile(const QString &url, const QString &destPath, const QVariantMap &context = {});
 

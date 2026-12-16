@@ -8,7 +8,9 @@ Item {
     signal openInstallDialog()
 
     readonly property bool searchFocused: searchField.activeFocus
-    readonly property bool hasDirectStore: (backend.currentGame.thunderstoreSlug || "") !== ""
+    readonly property bool hasThunderstore: (backend.currentGame.thunderstoreSlug || "") !== ""
+    readonly property bool hasNexus: (backend.currentGame.nexusDomain || "") !== ""
+    readonly property bool hasDirectStore: hasThunderstore || hasNexus
 
     ColumnLayout {
         anchors.fill: parent
@@ -84,13 +86,12 @@ Item {
             spacing: 8
 
             Button {
-                visible: backend.storeSource === "nexus"
-                text: qsTr("Back")
+                visible: page.hasThunderstore && page.hasNexus
+                text: backend.storeSource === "nexus" ? qsTr("Thunderstore") : qsTr("Nexus Mods")
                 Material.roundedScale: theme.radius
                 onClicked: {
-                    backend.storeSource = "thunderstore"
-                    if (page.hasDirectStore)
-                        backend.refreshStore(false)
+                    backend.storeSource = backend.storeSource === "nexus" ? "thunderstore" : "nexus"
+                    backend.refreshStore(false)
                 }
             }
 
@@ -208,11 +209,11 @@ Item {
                             readonly property bool hasUpdate: Boolean(modelData.updateAvailable)
                             text: hasUpdate ? qsTr("Update")
                                   : modelData.installed ? qsTr("Added ✓")
-                                  : onNexus ? qsTr("Get on Nexus ↗")
+                                  : onNexus ? (backend.nexusApiKey !== "" ? qsTr("Install") : qsTr("Get on Nexus ↗"))
                                   : qsTr("Add")
                             highlighted: !modelData.installed || hasUpdate
                             enabled: !backend.busy
-                            onClicked: onNexus ? Qt.openUrlExternally(modelData.packageUrl + "?tab=files")
+                            onClicked: onNexus ? backend.installNexusMod(modelData.packageUrl, modelData.fullName, modelData.name)
                                                : backend.installStorePackage(modelData.fullName)
                         }
                     }

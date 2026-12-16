@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(modbox VERSION 0.1.0 LANGUAGES CXX)
+project(modbox VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Sql Test)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Sql Test)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -18,8 +18,12 @@ list(REMOVE_ITEM modbox_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(modbox_core STATIC ${modbox_sources})
 target_include_directories(modbox_core PUBLIC src)
 target_link_libraries(modbox_core PUBLIC
-  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Sql)
-target_compile_options(modbox_core PUBLIC -Wall -Wextra)
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Sql)
+if(MSVC)
+  target_compile_options(modbox_core PUBLIC /W4)
+else()
+  target_compile_options(modbox_core PUBLIC -Wall -Wextra)
+endif()
 target_compile_definitions(modbox_core PUBLIC MODBOX_VERSION="${PROJECT_VERSION}")
 
 add_executable(modbox src/main.cpp src/resources.qrc)

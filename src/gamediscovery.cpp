@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QStandardPaths>
@@ -383,17 +384,78 @@ QString slugify(const QString &input) {
 DiscoveryPaths DiscoveryPaths::defaults() {
     DiscoveryPaths paths;
     const QString home = QDir::homePath();
-    if (QDir(home + "/.local/share/Steam").exists())
-        paths.steamRoot = home + "/.local/share/Steam";
-    else if (QDir(home + "/.steam/steam").exists())
-        paths.steamRoot = QFileInfo(home + "/.steam/steam").canonicalFilePath();
-    else
-        paths.steamRoot = home + "/.local/share/Steam";
+
+#if defined(Q_OS_WIN)
+    const QString regSteam = QSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Valve\\Steam"), QSettings::NativeFormat)
+                                 .value(QStringLiteral("SteamPath"))
+                                 .toString();
+    const QStringList steamCandidates = {
+        regSteam,
+        QStringLiteral("C:/Program Files (x86)/Steam"),
+        QStringLiteral("C:/Program Files/Steam"),
+    };
+    for (const QString &cand : steamCandidates) {
+        if (!cand.isEmpty() && QDir(cand).exists()) {
+            paths.steamRoot = QDir::cleanPath(cand);
+            break;
+        }
+    }
+    const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString roaming = QFileInfo(appData).absolutePath();
+    paths.heroicInstalledJson = roaming + "/heroic/legendaryConfig/legendary/installed.json";
+#elif defined(Q_OS_MACOS)
+    const QString macSteam = home + "/Library/Application Support/Steam";
+    if (QDir(macSteam).exists())
+        paths.steamRoot = macSteam;
+    paths.heroicInstalledJson = home + "/Library/Application Support/heroic/legendaryConfig/legendary/installed.json";
+#else
+    const QStringList steamCandidates = {
+        home + "/.local/share/Steam",
+        home + "/.steam/steam",
+        home + "/.steam/debian-installation",
+        home + "/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+        home + "/snap/steam/common/.local/share/Steam",
+    };
+    paths.steamRoot = steamCandidates.first();
+    for (const QString &cand : steamCandidates) {
+        if (QDir(cand).exists()) {
+            const QString canon = QFileInfo(cand).canonicalFilePath();
+            paths.steamRoot = canon.isEmpty() ? cand : canon;
+            break;
+        }
+    }
 
     paths.omakadeDb = home + "/.local/share/omakade/library.sqlite3";
-    paths.heroicInstalledJson = home + "/.config/heroic/legendaryConfig/legendary/installed.json";
-    paths.lutrisDb = home + "/.local/share/lutris/pga.db";
-    paths.customGamesJson = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/custom-games.json";
+
+    const QStringList heroicCandidates = {
+        home + "/.config/heroic/legendaryConfig/legendary/installed.json",
+        home + "/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json",
+    };
+    paths.heroicInstalledJson = heroicCandidates.first();
+    for (const QString &cand : heroicCandidates) {
+        if (QFileInfo::exists(cand)) {
+            paths.heroicInstalledJson = cand;
+            break;
+        }
+    }
+
+    const QStringList lutrisCandidates = {
+        home + "/.local/share/lutris/pga.db",
+        home + "/.var/app/net.lutris.Lutris/data/lutris/pga.db",
+    };
+    paths.lutrisDb = lutrisCandidates.first();
+    for (const QString &cand : lutrisCandidates) {
+        if (QFileInfo::exists(cand)) {
+            paths.lutrisDb = cand;
+            break;
+        }
+    }
+#endif
+
+    QString dataRoot = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dataRoot.isEmpty())
+        dataRoot = home + "/.local/share/modbox";
+    paths.customGamesJson = dataRoot + "/custom-games.json";
     return paths;
 }
 
@@ -538,6 +600,7 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
             if (!QFileInfo(exe).isFile() || !exe.open(QIODevice::ReadOnly))
                 continue;
             build.isUnity = true;
+            build.executableName = name;
             const QByteArray head = exe.read(4096);
             if (head.startsWith("\x7f" "ELF")) {
                 // Native Linux builds can still be named .exe, so trust the header.

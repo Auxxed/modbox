@@ -3,6 +3,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -151,6 +152,7 @@ public:
     Q_INVOKABLE void updateMod(const QString &modId);
     Q_INVOKABLE void updateAllMods();
     Q_INVOKABLE void installStorePackage(const QString &fullName);
+    Q_INVOKABLE void installNexusMod(const QString &packageUrl, const QString &fullName, const QString &modName);
     Q_INVOKABLE void runOneClickSetup();
     Q_INVOKABLE void loadThunderstoreCommunities();
     Q_INVOKABLE void unlinkThunderstore();
@@ -223,6 +225,7 @@ private:
     ProtonReport m_protonReport;
 
     QList<StorePackage> m_rawCatalog;
+    QTimer m_nexusSearchTimer;
     QHash<QString, StorePackage> m_updateCatalog; // Latest known Thunderstore packages for the selected game
     QString m_updateCatalogSlug;
     QString m_checkingUpdatesSlug;

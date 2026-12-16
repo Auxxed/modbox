@@ -18,6 +18,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -70,6 +71,11 @@ bool write(const QString &path, const QByteArray &contents) {
     QDir().mkpath(QFileInfo(path).absolutePath());
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+int createTestZip(const QString &destZip, const QString &cwd, const QString &target) {
+    const QString tool = !QStandardPaths::findExecutable("bsdtar").isEmpty() ? QStringLiteral("bsdtar") : QStringLiteral("tar");
+    return QProcess::execute(tool, {"-acf", destZip, "-C", cwd, target});
 }
 
 int lines(const QString &path) {
@@ -436,6 +442,18 @@ private slots:
         QCOMPARE(comms.size(), 1);
         QCOMPARE(comms[0].identifier, QString("palworld"));
         QCOMPARE(nextLink, QString("https://thunderstore.io/next"));
+
+        // Verify Nexus v2 GraphQL catalog parsing works without needing an API key.
+        const QByteArray nexusGql =
+            "{\"data\":{\"mods\":{\"nodes\":[{\"modId\":87,\"name\":\"VST_Core\",\"summary\":\"Core mod\","
+            "\"version\":\"4.0.2\",\"author\":\"Tachbek\",\"endorsements\":332,\"downloads\":20393,"
+            "\"updatedAt\":\"2026-10-28T21:29:16Z\"}]}}}";
+        const QList<StorePackage> nexusPkgs = StoreClient::parseNexusGraphQLCatalog(nexusGql, "vampiresurvivors");
+        QCOMPARE(nexusPkgs.size(), 1);
+        QCOMPARE(nexusPkgs[0].fullName, QString("nexus-vampiresurvivors-87"));
+        QCOMPARE(nexusPkgs[0].name, QString("VST_Core"));
+        QCOMPARE(nexusPkgs[0].downloads, 20393);
+        QCOMPARE(nexusPkgs[0].packageUrl, QString("https://www.nexusmods.com/vampiresurvivors/mods/87"));
     }
 
     void registryOverridesSurviveWineRewritingTheFile() {
@@ -495,12 +513,30 @@ private slots:
         QVERIFY(write(il2cpp + "/Game_Data/il2cpp_data/x", "x"));
         QCOMPARE(StoreClient::bepInExFor(GameDiscovery::inspectUnity(il2cpp)).fullName, QString("BepInEx-BepInExPack_IL2CPP"));
 
-        // A Linux build can still be called .exe, and Windows loaders do nothing in it.
-        const QString native = dir.filePath("native");
-        QVERIFY(write(native + "/Game.exe", QByteArray("\x7f" "ELF\x02", 5)));
-        QVERIFY(write(native + "/Game_Data/x", "x"));
-        QVERIFY(GameDiscovery::inspectUnity(native).nativeLinux);
-        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).fullName.isEmpty());
+        // Native Linux Unity builds (even named .exe, like Vampire Survivors) get official native Linux BepInEx.
+        const QString nativeMono = dir.filePath("native-mono");
+        QVERIFY(write(nativeMono + "/Game.x86_64", QByteArray("\x7f" "ELF\x02", 5)));
+        QVERIFY(write(nativeMono + "/Game_Data/x", "x"));
+        const UnityBuild nMono = GameDiscovery::inspectUnity(nativeMono);
+        QVERIFY(nMono.isUnity && nMono.nativeLinux && !nMono.il2cpp && !nMono.is32Bit);
+        QCOMPARE(nMono.executableName, QString("Game.x86_64"));
+        QVERIFY(StoreClient::bepInExFor(nMono).downloadUrl.endsWith("BepInEx_linux_x64_5.4.23.6.zip"));
+
+        const QString nativeIl2cpp = dir.filePath("native-il2cpp");
+        QVERIFY(write(nativeIl2cpp + "/VampireSurvivors.exe", QByteArray("\x7f" "ELF\x02", 5)));
+        QVERIFY(write(nativeIl2cpp + "/GameAssembly.so", "x"));
+        QVERIFY(write(nativeIl2cpp + "/VampireSurvivors_Data/il2cpp_data/x", "x"));
+        const UnityBuild nIl2cpp = GameDiscovery::inspectUnity(nativeIl2cpp);
+        QVERIFY(nIl2cpp.isUnity && nIl2cpp.nativeLinux && nIl2cpp.il2cpp && !nIl2cpp.is32Bit);
+        QCOMPARE(nIl2cpp.executableName, QString("VampireSurvivors.exe"));
+        QCOMPARE(StoreClient::bepInExFor(nIl2cpp).fullName, QString("BepInEx-BepInExPack_IL2CPP_Linux"));
+
+        // 32-bit IL2CPP has no BepInEx build.
+        const QString nativeIl2cpp32 = dir.filePath("native-il2cpp-32");
+        QVERIFY(write(nativeIl2cpp32 + "/Old.x86", QByteArray("\x7f" "ELF\x01", 5)));
+        QVERIFY(write(nativeIl2cpp32 + "/GameAssembly.so", "x"));
+        QVERIFY(write(nativeIl2cpp32 + "/Old_Data/il2cpp_data/x", "x"));
+        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(nativeIl2cpp32)).fullName.isEmpty());
 
         // An Unreal game without an exe on top is already the right folder.
         QVERIFY(QDir().mkpath(dir.filePath("ue/ProjectX/Content/Paks")));
@@ -599,7 +635,7 @@ private slots:
         const QString pack = dir.filePath("pack");
         QVERIFY(write(pack + "/BepInExPack/winhttp.dll", "x"));
         QVERIFY(write(pack + "/BepInExPack/BepInEx/core/BepInEx.dll", "x"));
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("pack.zip"), "-C", pack, "BepInExPack"}), 0);
+        QCOMPARE(createTestZip(dir.filePath("pack.zip"), pack, "BepInExPack"), 0);
         QFile zip(dir.filePath("pack.zip"));
         QVERIFY(zip.open(QIODevice::ReadOnly));
         const QByteArray zipBytes = zip.readAll();
@@ -681,7 +717,7 @@ private slots:
                       "{\"profile\":\"Evil\",\"mods\":[{\"id\":\"../../../../../../../.." + dir.filePath("private").toUtf8()
                           + "\",\"name\":\"x\"}]}"));
         QVERIFY(QDir().mkpath(dir.filePath("pack/staged")));
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("evil.modbox.zip"), "-C", dir.filePath("pack"), "."}), 0);
+        QCOMPARE(createTestZip(dir.filePath("evil.modbox.zip"), dir.filePath("pack"), "."), 0);
 
         GameEntry game;
         game.id = "g";
@@ -821,8 +857,8 @@ private slots:
         // Build two tiny mod zips served from a local HTTP server.
         QVERIFY(write(dir.filePath("srcA/plugins/ModA.dll"), "MOD_A"));
         QVERIFY(write(dir.filePath("srcB/plugins/ModB.dll"), "MOD_B"));
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("modA.zip"), "-C", dir.filePath("srcA"), "."}), 0);
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("modB.zip"), "-C", dir.filePath("srcB"), "."}), 0);
+        QCOMPARE(createTestZip(dir.filePath("modA.zip"), dir.filePath("srcA"), "."), 0);
+        QCOMPARE(createTestZip(dir.filePath("modB.zip"), dir.filePath("srcB"), "."), 0);
         QFile fA(dir.filePath("modA.zip")), fB(dir.filePath("modB.zip"));
         QVERIFY(fA.open(QIODevice::ReadOnly) && fB.open(QIODevice::ReadOnly));
         const QByteArray bytesA = fA.readAll();
@@ -867,7 +903,7 @@ private slots:
                       "      patch: 0\n"
                       "    enabled: false\n"));
         QVERIFY(write(dir.filePath("r2src/config/dev.moda.cfg"), "[General]\nEnabled = true\n"));
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("pack.r2z"), "-C", dir.filePath("r2src"), "."}), 0);
+        QCOMPARE(createTestZip(dir.filePath("pack.r2z"), dir.filePath("r2src"), "."), 0);
         QFile r2File(dir.filePath("pack.r2z"));
         QVERIFY(r2File.open(QIODevice::ReadOnly));
         const QString payload = QStringLiteral("#r2modman\n") + QString::fromLatin1(r2File.readAll().toBase64());
@@ -1074,7 +1110,7 @@ private slots:
         // Windows-style backslashes inside a zip archive are normalized to real subdirectories.
         const QString bsStage = dir.filePath("bs-src");
         QVERIFY(write(bsStage + "/BepInEx\\plugins\\WinMod.dll", "WIN"));
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("win.zip"), "-C", bsStage, "."}), 0);
+        QCOMPARE(createTestZip(dir.filePath("win.zip"), bsStage, "."), 0);
         ModEntry hint2, installed2;
         hint2.id = "win-mod";
         QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("win.zip"), hint2, &installed2, &err), qPrintable(err));
@@ -1087,7 +1123,7 @@ private slots:
         QVERIFY(QDir().mkpath(gameDir));
 
         QVERIFY(write(dir.filePath("v2/plugins/CoreLib.dll"), "V2_CORE"));
-        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("core-v2.zip"), "-C", dir.filePath("v2"), "."}), 0);
+        QCOMPARE(createTestZip(dir.filePath("core-v2.zip"), dir.filePath("v2"), "."), 0);
         QFile zf(dir.filePath("core-v2.zip"));
         QVERIFY(zf.open(QIODevice::ReadOnly));
         const QByteArray zipBytes = zf.readAll();
@@ -1147,6 +1183,61 @@ private slots:
         // Disabling CoreLib warns that AwesomeMod depends on it.
         backend.toggleMod("Dev-CoreLib");
         QVERIFY2(backend.statusMessage().contains("AwesomeMod"), qPrintable(backend.statusMessage()));
+    }
+
+    void deploysAndConfiguresNativeLinuxBepInEx() {
+        QTemporaryDir dir;
+        const QString vsDir = dir.filePath("VampireSurvivors");
+        QVERIFY(write(vsDir + "/VampireSurvivors.exe", QByteArray("\x7f" "ELF\x02", 5)));
+        QVERIFY(write(vsDir + "/GameAssembly.so", "SO"));
+        QVERIFY(write(vsDir + "/VampireSurvivors_Data/il2cpp_data/x", "x"));
+
+        // Fake native Linux BepInEx 6 IL2CPP archive.
+        const QString bepSrc = dir.filePath("bep-linux");
+        QVERIFY(write(bepSrc + "/libdoorstop.so", "DOORSTOP"));
+        QVERIFY(write(bepSrc + "/run_bepinex.sh", "#!/bin/sh\nexecutable_name=\"\"\nexec \"$executable_name\"\n"));
+        QVERIFY(write(bepSrc + "/BepInEx/core/BepInEx.Unity.IL2CPP.dll", "CORE"));
+        QVERIFY(write(bepSrc + "/dotnet/System.Private.CoreLib.dll", "DOTNET"));
+
+        GameEntry game;
+        game.id = "steam-1794680";
+        game.title = "Vampire Survivors";
+        game.installPath = vsDir;
+        game.loaderType = "BepInEx";
+        game.isProton = false;
+
+        Deployer deployer(dir.filePath("data"));
+        ModEntry hint, installed;
+        hint.id = "BepInEx-BepInExPack_IL2CPP_Linux";
+        hint.name = "BepInExPack_IL2CPP_Linux";
+        QString err;
+        QVERIFY2(deployer.installFromPath(game, "Default", bepSrc, hint, &installed, &err), qPrintable(err));
+        QVERIFY(installed.files.contains("libdoorstop.so"));
+        QVERIFY(installed.files.contains("run_bepinex.sh"));
+        QVERIFY(installed.files.contains("BepInEx/core/BepInEx.Unity.IL2CPP.dll"));
+        QVERIFY(installed.files.contains("dotnet/System.Private.CoreLib.dll"));
+
+        const DeployResult res = deployer.deployProfile(game, "Default", true);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QFileInfo runInfo(vsDir + "/run_bepinex.sh");
+        QVERIFY(runInfo.exists());
+#ifndef Q_OS_WIN
+        QVERIFY(runInfo.isExecutable());
+#endif
+        QFile runFile(vsDir + "/run_bepinex.sh");
+        QVERIFY(runFile.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(runFile.readAll()).contains("executable_name=\"VampireSurvivors.exe\""));
+
+        const GameModState st = deployer.loadState(game.id);
+        const ProtonReport report = ProtonBridge::inspect(game, *st.findProfile("Default"), dir.filePath("data"));
+        QVERIFY(report.effectiveOverrides.isEmpty());
+        QCOMPARE(report.steamLaunchOption, QString("./run_bepinex.sh %command%"));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Vampire Survivors", vsDir, "BepInEx", "", "vampiresurvivors", ""));
+        QVERIFY(backend.modSetupReady());
     }
 
     void configEditorParsesAndSavesPreservingComments() {
@@ -1292,6 +1383,9 @@ private slots:
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
+#ifdef Q_OS_WIN
+        QSKIP("Hyprland socket test is Linux/Unix-only");
+#endif
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
         QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
