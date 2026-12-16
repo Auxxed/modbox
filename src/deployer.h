@@ -85,6 +85,10 @@ public:
     static bool extractArchive(const QString &archivePath, const QString &destDir, QString *error = nullptr);
     static QString sanitizeModId(const QString &raw);
 
+    // Settings that came with a pack are one entry in the mod list, staged under the paths they
+    // have in the game folder. No Thunderstore package can have an id that starts like this.
+    static QString packSettingsPrefix() { return QStringLiteral("modbox.settings."); }
+
 private:
     QString m_dataRoot;
 

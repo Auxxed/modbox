@@ -37,6 +37,7 @@
 #include "storeclient.h"
 #include "theme.h"
 #include "translator.h"
+#include "yaml.h"
 
 namespace {
 
@@ -80,6 +81,61 @@ bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
 }
+
+QByteArray contents(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool zip(const QString &folder, const QString &to) {
+    return QProcess::execute("bsdtar", QStringList{"--format", "zip", "-cf", to, "-C", folder, "--"}
+                                           + QDir(folder).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System)) == 0;
+}
+
+// Thunderstore's downloads and profile codes, from this PC.
+class FakeThunderstore : public QTcpServer {
+public:
+    explicit FakeThunderstore(const QString &folder) : m_folder(folder + "/store") {
+        listen(QHostAddress::LocalHost);
+        connect(this, &QTcpServer::newConnection, this, [this] {
+            QTcpSocket *socket = nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [this, socket] {
+                const QString path = QString::fromLatin1(socket->readAll().split(' ').value(1));
+                asked << path;
+                QByteArray body;
+                if (path.contains("/legacyprofile/get/"))
+                    body = code;
+                else if (flaky.removeAll(path) == 0 && m_packages.contains(path))
+                    body = contents(m_packages.value(path));
+                socket->write(QByteArray("HTTP/1.1 ") + (body.isEmpty() ? "404 Not Found" : "200 OK") + "\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+    }
+
+    // add("Owner-Name-1.0.0", files)
+    bool add(const QString &version, const QMap<QString, QByteArray> &files) {
+        QString owner, name, number;
+        if (!PackSync::parseThunderstoreRef(version, &owner, &name, &number))
+            return false;
+        for (auto it = files.begin(); it != files.end(); ++it) {
+            if (!write(m_folder + "/" + version + "/" + it.key(), it.value()))
+                return false;
+        }
+        m_packages.insert("/package/download/" + owner + "/" + name + "/" + number + "/", m_folder + "/" + version + ".zip");
+        return zip(m_folder + "/" + version, m_folder + "/" + version + ".zip");
+    }
+
+    QString url() const { return "http://127.0.0.1:" + QString::number(serverPort()); }
+
+    QByteArray code;
+    QStringList asked, flaky;
+
+private:
+    QString m_folder;
+    QMap<QString, QString> m_packages;
+};
 
 int lines(const QString &path) {
     QFile file(path);
@@ -1259,10 +1315,465 @@ private slots:
         game.installPath = dir.filePath("game");
         QVERIFY(QDir().mkpath(game.installPath));
         Deployer deployer(dir.filePath("data"));
-        QString summary, err;
-        QVERIFY(PackSync::importUniversalBundle(game, "", dir.filePath("evil.modbox.zip"), deployer, &summary, &err));
-        QVERIFY(deployer.loadState("g").findProfile("Evil")->mods.isEmpty());
-        QVERIFY(QDir(deployer.stagingRoot("g")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+        QString err;
+        PackContents pack;
+        QVERIFY2(PackSync::readPack(game, dir.filePath("evil.modbox.zip"), deployer.dataRoot(), &pack, &err), qPrintable(err));
+        QVERIFY(pack.mods.isEmpty());
+        QCOMPARE(pack.unavailable, QStringList{"x"});
+        QVERIFY(!PackSync::refusal(game, pack, deployer.dataRoot()).isEmpty());
+    }
+
+    // Written by r2modman's js-yaml and Gale's serde_yaml, so this is what friends really send.
+    void readsTheYamlOtherModManagersWrite() {
+        bool ok = false;
+        const QVariantMap r2 = parseYaml(
+            "profileName: >-\n"
+            "  Friday night with a very long name that goes past eighty columns: yes, really\n"
+            "  it does\n"
+            "mods:\n"
+            "  - name: BepInEx-BepInExPack\n    version:\n      major: 5\n      minor: 4\n      patch: 2304\n    enabled: true\n"
+            "  - name: x753-More_Suits\n    version:\n      major: 1\n      minor: 5\n      patch: 3\n    enabled: false\n", &ok).toMap();
+        QVERIFY(ok);
+        QCOMPARE(r2.value("profileName").toString(),
+                 QString("Friday night with a very long name that goes past eighty columns: yes, really it does"));
+        QCOMPARE(r2.value("mods").toList().size(), 2);
+        QCOMPARE(r2.value("mods").toList()[1].toMap().value("version").toMap().value("patch").toString(), QString("3"));
+        QCOMPARE(r2.value("mods").toList()[1].toMap().value("enabled").toString(), QString("false"));
+
+        const QVariantMap gale = parseYaml(
+            "profileName: 'No: #1 ''pack'''\n"
+            "mods:\n- name: BepInEx-BepInExPack\n  version:\n    major: 5\n    minor: 4\n    patch: 2304\n"
+            "  enabled: true\n  source: thunderstore\n"
+            "community: lethal-company\nignoredUpdates: []\nignoredPackageUpdates:\n"
+            "- 2f5c1a52-0000-4000-8000-000000000000\nexcludedFiles:\n- BepInEx/config/secret.cfg\n", &ok).toMap();
+        QVERIFY(ok);
+        QCOMPARE(gale.value("profileName").toString(), QString("No: #1 'pack'"));
+        QCOMPARE(gale.value("community").toString(), QString("lethal-company"));
+        QCOMPARE(gale.value("mods").toList()[0].toMap().value("version").toMap().value("patch").toString(), QString("2304"));
+        QCOMPARE(gale.value("ignoredUpdates").toList().size(), 0);
+        QCOMPARE(gale.value("excludedFiles").toList().size(), 1);
+
+        const QVariantMap flow = parseYaml(
+            "{\"mods\": [{name: A-B, versionNumber: {major: 1, minor: 0, patch: 2}}], profileName: \"t\\u00e9st\"}", &ok).toMap();
+        QVERIFY(ok);
+        QCOMPARE(flow.value("profileName").toString(), QString::fromUtf8("t\xc3\xa9st"));
+        QCOMPARE(flow.value("mods").toList()[0].toMap().value("versionNumber").toMap().value("patch").toString(), QString("2"));
+
+        const QVariantMap block = parseYaml("a: |-\n  one\n  two\nb: 3\n", &ok).toMap();
+        QVERIFY(ok);
+        QCOMPARE(block.value("a").toString(), QString("one\ntwo"));
+        QCOMPARE(block.value("b").toString(), QString("3"));
+
+        for (const QString &name : {QString("a \"b\" \\ c: #d"), QString("- x"), QString("tab\tand\nline")})
+            QCOMPARE(parseYaml("n: " + quoteYaml(name)).toMap().value("n").toString(), name);
+        parseYaml("a: \"never closed", &ok);
+        QVERIFY(!ok);
+        parseYaml(QString("[").repeated(100000), &ok);
+        QVERIFY(!ok);
+        parseYaml(QString("- ").repeated(100000), &ok);
+        QVERIFY(!ok);
+    }
+
+    void thunderstoreVersionsAreReadStrictly() {
+        QString owner, name, version;
+        QVERIFY(PackSync::parseThunderstoreRef("F-tank-Some_Mod-1.22.333", &owner, &name, &version));
+        QCOMPARE(owner, QString("F-tank"));
+        QCOMPARE(name, QString("Some_Mod"));
+        QCOMPARE(version, QString("1.22.333"));
+        for (const char *bad : {"Name-1.2.3", "A-B-1.2", "A-B-1.2.3.4", "A-B-1.2.x", "A/..-B-1.2.3", "A-B/../../x-1.2.3", "A-B-1.2.3\n",
+                                "A-B-1.2.3?x=1", "-B-1.2.3", "A-B-01234567890.2.3", "A-B%2f-1.2.3", "http://evil/A-B-1.2.3", ""})
+            QVERIFY2(!PackSync::parseThunderstoreRef(bad, &owner, &name, &version), bad);
+    }
+
+    // A friend's pack made by r2modman, imported while looking at another game.
+    void profileCodesInstallEveryMod() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path());
+        QVERIFY(store.add("BepInEx-BepInExPack-5.4.2304", {{"BepInExPack/winhttp.dll", "x"}, {"BepInExPack/BepInEx/core/BepInEx.dll", "x"}}));
+        QVERIFY(store.add("x753-More_Suits-1.5.3", {{"BepInEx/plugins/suits.dll", "1.5.3"}, {"manifest.json", "{\"description\":\"Suits\"}"}}));
+        QVERIFY(store.add("F-tank-Data_Mod-1.0.0", {{"plugins/data.dll", "x"}, {"plugins/data.json", "{}"}, {"plugins/same.json", "{}"}}));
+        store.flaky << "/package/download/F-tank/Data_Mod/1.0.0/"; // Fails once, then works
+
+        const QString pack = dir.filePath("r2");
+        QVERIFY(write(pack + "/export.r2x",
+                      "profileName: Friday\nmods:\n"
+                      "  - name: BepInEx-BepInExPack\n    version:\n      major: 5\n      minor: 4\n      patch: 2304\n    enabled: true\n"
+                      "  - name: x753-More_Suits\n    enabled: false\n    versionNumber:\n      patch: 3\n      minor: 5\n      major: 1\n"
+                      "  - name: Gone-Missing_Mod\n    version:\n      major: 9\n      minor: 9\n      patch: 9\n    enabled: true\n"
+                      "  - name: ../../evil\n    version:\n      major: 1\n      minor: 0\n      patch: 0\n    enabled: true\n"
+                      "  - name: F-tank-Data_Mod\n    version:\n      major: 1\n      minor: 0\n      patch: 0\n    enabled: true\n"));
+        QVERIFY(write(pack + "/config/some.mod.cfg", "Volume = 7"));
+        QVERIFY(write(pack + "/config/run.bat", "evil"));
+        QVERIFY(write(pack + "/config/fake.dll", "evil"));
+        QVERIFY(write(pack + "/doorstop_config.ini", "target_assembly=evil.dll"));
+        QVERIFY(write(pack + "/Alpha_Data/boot.txt", "evil"));
+        QVERIFY(write(pack + "/BepInEx/plugins/F-tank-Data_Mod/data.json", "{\"edited\":1}"));
+        QVERIFY(write(pack + "/BepInEx/plugins/F-tank-Data_Mod/same.json", "{}"));
+        QVERIFY(zip(pack, dir.filePath("friday.r2z")));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        for (const QString name : {"Alpha", "Beta"})
+            QVERIFY(QDir().mkpath(dir.filePath("games/" + name)));
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setThunderstoreUrl(store.url());
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("games/Alpha"), "BepInEx", "alpha", "", ""));
+        QVERIFY(backend.addCustomGame("Beta", dir.filePath("games/Beta"), "BepInEx", "beta", "", ""));
+        backend.selectGameById("custom-alpha");
+        Deployer deployer(dir.filePath("data"));
+        QVERIFY(deployer.createProfile("custom-alpha", "Friday"));
+        QVERIFY(deployer.setActiveProfile("custom-alpha", "Default"));
+
+        store.code = "#r2modman\n" + contents(dir.filePath("friday.r2z")).toBase64();
+        QStringList progress;
+        connect(&backend, &Backend::statusChanged, this, [&] { progress << backend.statusMessage(); });
+        backend.importR2ModmanCode("0187A2B4-5c6d-7e8f-9a0b-1c2d3e4f5a6b");
+        QVERIFY(backend.busy());
+        backend.selectGameById("custom-beta");
+        QTRY_VERIFY(!backend.busy());
+
+        QVERIFY(store.asked.contains("/api/experimental/legacyprofile/get/0187a2b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b/"));
+        QVERIFY2(progress.contains("Downloading More_Suits (2 of 4)..."), qPrintable(progress.join('\n')));
+        QCOMPARE(backend.selectedGameId(), QString("custom-beta"));
+        QCOMPARE(deployer.loadState("custom-beta").profiles.size(), 2);
+
+        // A second pack called Friday, every mod at the listed version, the broken ones named.
+        const GameModState state = deployer.loadState("custom-alpha");
+        QVERIFY(state.findProfile("Friday")->mods.isEmpty());
+        QCOMPARE(state.activeProfile, QString("Friday 2"));
+        const QList<ModEntry> mods = state.findProfile("Friday 2")->mods;
+        QCOMPARE(mods.size(), 4);
+        QCOMPARE(mods[0].id, QString("BepInEx-BepInExPack"));
+        QCOMPARE(mods[1].id, QString("x753-More_Suits"));
+        QCOMPARE(mods[1].version, QString("1.5.3"));
+        QCOMPARE(mods[1].description, QString("Suits"));
+        QCOMPARE(mods[1].source, QString("thunderstore"));
+        QVERIFY(!mods[1].enabled);
+        QCOMPARE(mods[2].id, QString("F-tank-Data_Mod"));
+        QVERIFY2(backend.statusMessage().contains("3 of 5 mods"), qPrintable(backend.statusMessage()));
+        QVERIFY(backend.statusMessage().contains("Missing_Mod"));
+        QVERIFY(backend.statusMessage().contains("../../evil"));
+        QVERIFY(backend.statusError());
+
+        // Settings are one entry of their own, and only settings: no programs, nothing outside the mod folders.
+        QVERIFY(mods[3].id.startsWith(Deployer::packSettingsPrefix()));
+        QCOMPARE(mods[3].files, (QStringList{"BepInEx/config/some.mod.cfg", "BepInEx/plugins/data.json"}));
+        const QString alpha = dir.filePath("games/Alpha");
+        QCOMPARE(contents(alpha + "/BepInEx/config/some.mod.cfg"), QByteArray("Volume = 7"));
+        QCOMPARE(contents(alpha + "/BepInEx/plugins/data.json"), QByteArray("{\"edited\":1}"));
+        QVERIFY(QFileInfo::exists(alpha + "/winhttp.dll"));
+        QVERIFY(!QFileInfo::exists(alpha + "/BepInEx/plugins/suits.dll"));
+        QVERIFY(QDir(dir.filePath("games/Beta")).isEmpty());
+        // No leftovers of the downloads or the unpacked pack.
+        QVERIFY(QDir(dir.filePath("data/downloads")).isEmpty());
+        QVERIFY(QDir(dir.filePath("data")).entryList({"pack-*", "code-*"}, QDir::AllEntries).isEmpty());
+
+        // Taking the settings out again is like removing any mod.
+        backend.selectGameById("custom-alpha");
+        QCOMPARE(backend.currentGame().value("enabledModCount").toInt(), 2);
+        QCOMPARE(backend.currentGame().value("totalModCount").toInt(), 3);
+        backend.removeMod(mods[3].id);
+        QVERIFY(!QFileInfo::exists(alpha + "/BepInEx/config/some.mod.cfg"));
+        QCOMPARE(contents(alpha + "/BepInEx/plugins/data.json"), QByteArray("{}"));
+    }
+
+    void packsForOtherGamesAreRefused() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path());
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        QVERIFY(QDir().mkpath(dir.filePath("games/Alpha")));
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-communities.json"), "[{\"identifier\":\"valheim\",\"name\":\"Valheim\"}]"));
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"), "[{\"full_name\":\"Me-AlphaMod\"},{\"full_name\":\"BepInEx-BepInExPack\"}]"));
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setThunderstoreUrl(store.url());
+        backend.loadThunderstoreCommunities();
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("games/Alpha"), "BepInEx", "alpha", "", ""));
+        const auto drop = [&](const QByteArray &yaml) {
+            QDir(dir.filePath("p")).removeRecursively();
+            if (!write(dir.filePath("p/export.r2x"), yaml) || !zip(dir.filePath("p"), dir.filePath("p.r2z")))
+                return QString("broken fixture");
+            backend.clearStatus();
+            backend.handleDroppedUrls({QUrl::fromLocalFile(dir.filePath("p.r2z"))});
+            return backend.statusError() && !backend.busy() ? backend.statusMessage() : "accepted: " + backend.statusMessage();
+        };
+        const QByteArray v1 = "\n  version: {major: 1, minor: 0, patch: 0}\n  enabled: true\n";
+        // Gale names the game; r2modman doesn't, but none of the mods being in the catalog gives it away.
+        QCOMPARE(drop("profileName: V\ncommunity: valheim\nmods:\n- name: Me-AlphaMod" + v1), QString("This pack is for Valheim, not Alpha."));
+        QVERIFY(drop("profileName: V\nmods:\n- name: BepInEx-BepInExPack" + v1 + "- name: Odin-Horn" + v1).startsWith("None of these mods are for Alpha."));
+        QVERIFY(drop("profileName: V\nmods:\n- name: Wolfie-GDWeave" + v1).contains("can't install yet"));
+        QCOMPARE(drop("profileName: V\nmods: []\n"), QString("There are no mods in this pack."));
+        QVERIFY(drop("not: [a list").contains("can't be read"));
+        QCOMPARE(Deployer(dir.filePath("data")).loadState("custom-alpha").profiles.size(), 2);
+        QVERIFY(store.asked.isEmpty());
+
+        // Every download failing leaves no empty pack behind.
+        QVERIFY(drop("profileName: V\nmods:\n- name: Me-AlphaMod" + v1).startsWith("accepted"));
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY2(backend.statusMessage().startsWith("None of the mods in this pack could be installed: AlphaMod."), qPrintable(backend.statusMessage()));
+        QCOMPARE(Deployer(dir.filePath("data")).loadState("custom-alpha").profiles.size(), 2);
+        QCOMPARE(backend.activeProfile(), QString("Default"));
+
+        backend.importR2ModmanCode("hello");
+        QVERIFY2(backend.statusMessage().startsWith("That isn't a profile code."), qPrintable(backend.statusMessage()));
+        backend.importR2ModmanCode("0187a2b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b");
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY2(backend.statusMessage().startsWith("Thunderstore doesn't know that code."), qPrintable(backend.statusMessage()));
+        backend.importR2ModmanCode("#r2modman\nthis is !! not base64");
+        QVERIFY2(backend.statusMessage().startsWith("That profile code is damaged."), qPrintable(backend.statusMessage()));
+    }
+
+    void modboxPacksDownloadWhatTheyDontCarry() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "g";
+        game.title = "G";
+        game.installPath = dir.filePath("game");
+        game.loaderType = "BepInEx";
+        game.thunderstoreSlug = "g";
+        QVERIFY(write(game.installPath + "/BepInEx/config/Me.cfg", "Speed = 9"));
+        QVERIFY(write(game.installPath + "/BepInEx/config/evil.exe", "x"));
+        Deployer deployer(dir.filePath("data"));
+        QVERIFY(write(dir.filePath("local/plugins/mine.dll"), "mine"));
+        ModEntry mine;
+        mine.id = "Mine";
+        mine.name = "My own mod";
+        mine.source = "url";
+        mine.sourceRef = "https://user:pw@files.example/mine.zip?user_id=42&md5=secret";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("local"), mine));
+        ModEntry listed;
+        listed.id = "Me-Listed";
+        listed.version = "2.0.1";
+        listed.source = "thunderstore";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("local"), listed));
+        QVERIFY(deployer.setModEnabled("g", "Default", "Me-Listed", false));
+        const ProfileEntry profile = *deployer.loadState("g").findProfile("Default");
+
+        // The bundle restores everything without the network; nothing in it names this PC or account.
+        QString err;
+        const QString bundle = dir.filePath("out.modbox.zip"), list = dir.filePath("out.modbox.json");
+        QVERIFY2(PackSync::exportUniversalBundleZip(game, profile, deployer, bundle, &err), qPrintable(err));
+        QVERIFY(PackSync::exportSnapshotJson(game, profile, list));
+        for (const QByteArray &secret : {QByteArray("secret"), QByteArray("user"), dir.path().toUtf8()})
+            QVERIFY2(!contents(list).contains(secret), secret);
+        PackContents pack;
+        PackInstall install;
+        QVERIFY2(PackSync::readPack(game, bundle, deployer.dataRoot(), &pack, &err), qPrintable(err));
+        QCOMPARE(pack.settings.keys(), QStringList{"BepInEx/config/Me.cfg"});
+        QVERIFY(PackSync::installPack(game, "", pack, deployer, &install));
+        QCOMPARE(install.profileName, QString("Imported")); // "Default" is Modbox's own
+        QCOMPARE(install.installed, 2);
+        QVERIFY(install.downloads.isEmpty());
+        QCOMPARE(PackSync::finishPack(game, install.profileName, pack, deployer), 1);
+        const ProfileEntry restored = *deployer.loadState("g").findProfile("Imported");
+        QCOMPARE(restored.mods.size(), 3);
+        QVERIFY(restored.mods[0].enabled && !restored.mods[1].enabled);
+
+        // Settings that came with a pack travel on as settings, not as a mod.
+        QVERIFY(PackSync::exportUniversalBundleZip(game, restored, deployer, bundle));
+        QVERIFY(PackSync::readPack(game, bundle, deployer.dataRoot(), &pack));
+        QCOMPARE(pack.mods.size(), 2);
+        QCOMPARE(pack.settings.size(), 1);
+
+        // The plain list downloads what Thunderstore has and names what it can't.
+        QVERIFY2(PackSync::readPack(game, list, deployer.dataRoot(), &pack, &err, "http://store"), qPrintable(err));
+        QCOMPARE(pack.mods.size(), 1);
+        QCOMPARE(pack.mods[0].pkg.downloadUrl, QString("http://store/package/download/Me/Listed/2.0.1/"));
+        QCOMPARE(pack.unavailable, QStringList{"My own mod"});
+
+        // Paths, links and overrides in a list from elsewhere are not believed.
+        QVERIFY(write(dir.filePath("bad.modbox.json"),
+                      "{\"profile\":\"<img src=x>Vanilla\",\"dllOverrides\":[\"winhttp=n,b\",\"x=n;rm -rf ~\",\"a\\\"b=n\"],\"mods\":["
+                      "{\"id\":\"Me-Listed\",\"version\":\"2.0.1\",\"source\":\"thunderstore\",\"stagingPath\":\"/etc\",\"files\":[\"../../x\"]},"
+                      "{\"id\":\"Own-Url\",\"name\":\"Own\",\"version\":\"1.0.0\",\"source\":\"url\",\"sourceRef\":\"http://evil/x.zip\"}]}"));
+        QVERIFY(PackSync::readPack(game, dir.filePath("bad.modbox.json"), deployer.dataRoot(), &pack));
+        QCOMPARE(pack.dllOverrides, QStringList{"winhttp=n,b"});
+        QCOMPARE(pack.profileName, QString("img src=xVanilla"));
+        QCOMPARE(pack.mods.size(), 1);
+        QVERIFY(pack.mods[0].mod.stagingPath.isEmpty() && pack.mods[0].mod.files.isEmpty());
+        QCOMPARE(pack.unavailable, QStringList{"Own"});
+    }
+
+    void codesOnlyListWhatThunderstoreHas() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "pal";
+        game.title = "Pal";
+        game.installPath = dir.filePath("game");
+        game.loaderType = "UnrealPak";
+        QVERIFY(QDir().mkpath(game.installPath + "/Pal/Content/Paks"));
+        QVERIFY(QDir().mkpath(game.installPath + "/Pal/Binaries/Win64"));
+        QVERIFY(write(game.installPath + "/BepInEx/config/a.cfg", "A = 1"));
+        ProfileEntry profile;
+        profile.name = "It's \"ours\": #1";
+        const auto add = [&](const QString &id, const QString &version, const QString &source, bool enabled = true) {
+            ModEntry m;
+            m.id = id;
+            m.name = id.section('-', -1);
+            m.version = version;
+            m.source = source;
+            m.enabled = enabled;
+            m.priority = int(profile.mods.size()) * 10;
+            profile.mods << m;
+        };
+        add("Thunderstore-unreal_shimloader", "4.0.0", "url");
+        add("Zurr-PalPod", "1.0.2", "thunderstore", false);
+        add("nexus-palworld-12", "1.0.0", "nexus");
+        add("My-LocalMod", "1.0.0", "local");
+
+        QString err;
+        QStringList leftOut;
+        QVERIFY(PackSync::encodeR2ModmanPayload(game, profile, &leftOut, &err).isEmpty());
+        QVERIFY2(err.contains("no Thunderstore page"), qPrintable(err));
+        game.thunderstoreSlug = "palworld";
+        leftOut.clear();
+        const QByteArray code = PackSync::encodeR2ModmanPayload(game, profile, &leftOut, &err);
+        QVERIFY2(code.startsWith("#r2modman\n"), qPrintable(err));
+        QCOMPARE(leftOut, (QStringList{"12", "LocalMod"}));
+
+        // r2modman looks up "export.r2x" by its exact name in a real zip, and keeps configs in config/.
+        const QString file = dir.filePath("code.r2z");
+        QVERIFY(write(file, QByteArray::fromBase64(code.mid(10))));
+        QProcess list;
+        list.start("bsdtar", {"-tf", file});
+        QVERIFY(list.waitForFinished());
+        QVERIFY(contents(file).startsWith("PK\x03\x04"));
+        const QList<QByteArray> names = list.readAllStandardOutput().split('\n');
+        QVERIFY(names.contains("export.r2x") && names.contains("config/a.cfg"));
+        list.start("bsdtar", {"-xOf", file, "export.r2x"});
+        QVERIFY(list.waitForFinished());
+        const QVariantMap yaml = parseYaml(QString::fromUtf8(list.readAllStandardOutput())).toMap();
+        // Listed under a version r2modman can find...
+        const QVariantMap shim = yaml.value("mods").toList()[0].toMap();
+        QCOMPARE(shim.value("name").toString(), QString("Thunderstore-unreal_shimloader"));
+        QCOMPARE(shim.value("version").toMap().value("major").toString(), QString("1"));
+
+        // ...and swapped for UE4SS itself on the way back in.
+        QVERIFY(write(dir.filePath("code"), code));
+        PackContents pack;
+        QVERIFY2(PackSync::readPack(game, dir.filePath("code"), dir.filePath("data"), &pack, &err), qPrintable(err));
+        QCOMPARE(pack.profileName, profile.name);
+        QCOMPARE(pack.community, QString("palworld"));
+        QCOMPARE(pack.mods.size(), 2);
+        QVERIFY(pack.mods[0].pkg.downloadUrl.contains("RE-UE4SS"));
+        QCOMPARE(pack.mods[0].mod.id, QString("Thunderstore-unreal_shimloader"));
+        QVERIFY(!pack.mods[1].mod.enabled);
+        QCOMPARE(pack.settings.keys(), QStringList{"BepInEx/config/a.cfg"});
+
+        profile.mods = {profile.mods[3]};
+        QVERIFY(PackSync::encodeR2ModmanPayload(game, profile, &leftOut, &err).isEmpty());
+        QVERIFY2(err.contains("this pack has none"), qPrintable(err));
+    }
+
+    void hostilePacksAreStopped() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "g";
+        game.installPath = dir.filePath("game");
+        game.thunderstoreSlug = "g";
+        QVERIFY(QDir().mkpath(game.installPath));
+        PackContents pack;
+        QString err;
+        const auto rejected = [&](const QString &path) {
+            err.clear();
+            return !PackSync::readPack(game, path, dir.filePath("data"), &pack, &err) && !err.isEmpty();
+        };
+        const QByteArray list = "profileName: x\nmods: []\n";
+
+        // 400 MB of zeros in a 400 kB zip.
+        QVERIFY(write(dir.filePath("bomb/export.r2x"), list));
+        QVERIFY(QDir().mkpath(dir.filePath("bomb/config")));
+        QFile big(dir.filePath("bomb/config/big.txt"));
+        QVERIFY(big.open(QIODevice::WriteOnly) && big.resize(400LL * 1024 * 1024));
+        big.close();
+        QVERIFY(zip(dir.filePath("bomb"), dir.filePath("bomb.r2z")));
+        QVERIFY(QFileInfo(dir.filePath("bomb.r2z")).size() < 1024 * 1024);
+        QVERIFY(rejected(dir.filePath("bomb.r2z")));
+        QVERIFY2(err.contains("far more"), qPrintable(err));
+        pack = {};
+        QVERIFY(QDir(dir.filePath("data")).isEmpty());
+
+        // Only zips: a tar can carry hard links and devices.
+        QCOMPARE(QProcess::execute("bsdtar", {"-cf", dir.filePath("tar.r2z"), "-C", dir.filePath("bomb"), "export.r2x"}), 0);
+        QVERIFY(rejected(dir.filePath("tar.r2z")));
+
+        // Links inside the zip are dropped, wherever they point.
+        QVERIFY(write(dir.filePath("secret.txt"), "secret"));
+        QVERIFY(write(dir.filePath("link/export.r2x"), list));
+        QVERIFY(QDir().mkpath(dir.filePath("link/config")));
+        QVERIFY(QFile::link(dir.filePath("secret.txt"), dir.filePath("link/config/a.txt")));
+        QVERIFY(QFile::link("../export.r2x", dir.filePath("link/config/b.txt")));
+        QVERIFY(QFile::link(dir.path(), dir.filePath("link/mods")));
+        QFile::setPermissions(dir.filePath("link/config"), QFile::ReadOwner | QFile::ExeOwner); // Nothing can be deleted from it
+        QVERIFY(zip(dir.filePath("link"), dir.filePath("link.r2z")));
+        QFile::setPermissions(dir.filePath("link/config"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY2(PackSync::readPack(game, dir.filePath("link.r2z"), dir.filePath("data"), &pack, &err), qPrintable(err));
+        QCOMPARE(pack.settings.size(), 0);
+        pack = {};
+        QVERIFY(QDir(dir.filePath("data")).isEmpty());
+
+        QByteArray many = "profileName: x\nmods:\n";
+        for (int i = 0; i < 1001; ++i)
+            many += "- {name: A-M" + QByteArray::number(i) + ", version: {major: 1, minor: 0, patch: 0}, enabled: true}\n";
+        QVERIFY(write(dir.filePath("many/export.r2x"), many));
+        QVERIFY(zip(dir.filePath("many"), dir.filePath("many.r2z")));
+        QVERIFY(rejected(dir.filePath("many.r2z")));
+        QVERIFY2(err.contains("too many"), qPrintable(err));
+
+        QVERIFY(rejected(dir.filePath("nothing-here")));
+        QVERIFY(write(dir.filePath("junk.modbox.zip"), "PK not really a zip"));
+        QVERIFY(rejected(dir.filePath("junk.modbox.zip")));
+    }
+
+    void wifiShareOnlyAnswersItsOwnLink() {
+        QTemporaryDir dir;
+        const QByteArray payload = QByteArray(3 * 1024 * 1024, 'x') + "end";
+        QVERIFY(write(dir.filePath("my pack.modbox.zip"), payload));
+        PackSync sync;
+        QString link, err;
+        QVERIFY2(sync.startLanShare(dir.filePath("my pack.modbox.zip"), &link, &err), qPrintable(err));
+        const QByteArray path = QUrl(link).path(QUrl::FullyEncoded).toLatin1();
+        QVERIFY2(path.count('/') == 2 && path.size() > 27 && path.endsWith("/my%20pack.modbox.zip"), path);
+        int served = 0;
+        connect(&sync, &PackSync::lanPeerDownloaded, this, [&] { ++served; });
+        const auto ask = [&](const QList<QByteArray> &pieces) {
+            QTcpSocket socket;
+            QByteArray answer;
+            connect(&socket, &QTcpSocket::readyRead, this, [&] { answer += socket.readAll(); });
+            socket.connectToHost(QHostAddress::LocalHost, sync.lanSharePort());
+            for (const QByteArray &piece : pieces) {
+                QTest::qWait(30); // Requests may arrive in pieces
+                socket.write(piece);
+            }
+            if (!QTest::qWaitFor([&] { return socket.state() == QAbstractSocket::UnconnectedState; }, 5000))
+                return QByteArray("hangs");
+            return answer + socket.readAll();
+        };
+        QVERIFY(ask({"GET / HTTP/1.1\r\n\r\n"}).startsWith("HTTP/1.1 404"));
+        QVERIFY(ask({"GET /my%20pack.modbox.zip HTTP/1.1\r\n\r\n"}).startsWith("HTTP/1.1 404"));
+        QVERIFY(ask({"GET /../../etc/passwd HTTP/1.1\r\n\r\n"}).startsWith("HTTP/1.1 404"));
+        QVERIFY(ask({"POST " + path + " HTTP/1.1\r\n\r\n"}).startsWith("HTTP/1.1 405"));
+        QVERIFY(ask({QByteArray(9000, 'a')}).startsWith("HTTP/1.1 405"));
+        QCOMPARE(served, 0);
+        const QByteArray answer = ask({"GET " + path.left(5), path.mid(5) + " HTTP/1.1\r\nHost: x\r\n", "\r\n"});
+        QVERIFY(answer.startsWith("HTTP/1.1 200"));
+        QCOMPARE(answer.mid(answer.indexOf("\r\n\r\n") + 4), payload);
+        QCOMPARE(served, 1);
+
+        // A crowd that never asks for anything gets eight places, and stopping sends everyone away.
+        std::vector<std::unique_ptr<QTcpSocket>> idle;
+        for (int i = 0; i < 12; ++i) {
+            idle.push_back(std::make_unique<QTcpSocket>());
+            idle.back()->connectToHost(QHostAddress::LocalHost, sync.lanSharePort());
+        }
+        const auto connected = [&] {
+            return int(std::count_if(idle.begin(), idle.end(), [](const auto &s) { return s->state() == QAbstractSocket::ConnectedState; }));
+        };
+        QTest::qWait(200);
+        QTRY_COMPARE(connected(), 8);
+        sync.stopLanShare();
+        QTRY_COMPARE(connected(), 0);
+        QVERIFY(sync.lanShareUrl().isEmpty());
     }
 
     void getModsOnlyShowsTheSelectedGame() {
@@ -1378,7 +1889,7 @@ private slots:
         QVERIFY(QString::fromUtf8(f.readAll()).contains("## Enables console window"));
     }
 
-    void packSyncRoundTripsUniversalBundleR2ModmanAndLanShare() {
+    void packSyncRoundTripsABundleOverTheNetwork() {
         QTemporaryDir dir;
         const QString gameDir = dir.filePath("recomp-game");
         QVERIFY(QDir().mkpath(gameDir));
@@ -1404,16 +1915,7 @@ private slots:
         const ProfileEntry *def = st.findProfile("Default");
         QVERIFY(def);
 
-        // 1. r2modman / Gale base64 archive round-trip
         QString err;
-        const QByteArray r2Payload = PackSync::encodeR2ModmanPayload(*def, &err);
-        QVERIFY2(r2Payload.startsWith("#r2modman\n"), qPrintable(err));
-        R2ProfileImport decoded;
-        QVERIFY2(PackSync::decodeR2ModmanPayload(r2Payload, dir.filePath("r2-out"), &decoded, &err), qPrintable(err));
-        QCOMPARE(decoded.profileName, QString("Default"));
-        QVERIFY(decoded.modStrings.contains("auxxed-HDHud-1.2.3"));
-
-        // 2. Universal .modbox.zip export + LAN share + import into a brand-new profile
         const QString zipPath = dir.filePath("friend-pack.modbox.zip");
         QVERIFY2(PackSync::exportUniversalBundleZip(game, *def, deployer, zipPath, &err), qPrintable(err));
         QVERIFY(QFileInfo::exists(zipPath));
@@ -1432,13 +1934,16 @@ private slots:
         QCOMPARE(reply->error(), QNetworkReply::NoError);
         const QByteArray fetched = reply->readAll();
         reply->deleteLater();
-        QVERIFY(fetched.size() > 50);
+        QCOMPARE(fetched, contents(zipPath));
         sync.stopLanShare();
 
         const QString pulledPath = dir.filePath("pulled.modbox.zip");
         QVERIFY(write(pulledPath, fetched));
-        QString summary;
-        QVERIFY2(PackSync::importUniversalBundle(game, "FriendPack", pulledPath, deployer, &summary, &err), qPrintable(err));
+        PackContents pack;
+        PackInstall install;
+        QVERIFY2(PackSync::readPack(game, pulledPath, deployer.dataRoot(), &pack, &err), qPrintable(err));
+        QVERIFY2(PackSync::installPack(game, "FriendPack", pack, deployer, &install, &err), qPrintable(err));
+        QCOMPARE(install.installed, 1);
         const GameModState after = deployer.loadState(game.id);
         const ProfileEntry *friendProf = after.findProfile("FriendPack");
         QVERIFY(friendProf);

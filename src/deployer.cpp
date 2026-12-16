@@ -604,6 +604,14 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     }
     stagedFiles.sort();
 
+    if (modId.startsWith(packSettingsPrefix())) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("settings");
+        for (const QString &f : stagedFiles)
+            map.insert(f, f);
+        return map;
+    }
+
     // Detect BepInExPack root wrapper (Thunderstore standard for BepInExPack).
     QString packPrefix;
     for (const QString &f : stagedFiles) {
@@ -1155,7 +1163,7 @@ void Deployer::recomputeConflicts(ProfileEntry *profile) {
     QHash<QString, QStringList> ownersByPath;
     for (ModEntry &m : profile->mods) {
         m.conflicts.clear();
-        if (!m.enabled)
+        if (!m.enabled || m.id.startsWith(packSettingsPrefix())) // Settings replace a mod's defaults on purpose.
             continue;
         for (const QString &f : m.files)
             ownersByPath[f.toLower()].append(m.id);
