@@ -208,6 +208,16 @@ void removeEmptyFolders(const QString &root) {
         QDir().rmdir(folder);
 }
 
+// Whether any of a game's recorded links is in this folder.
+bool hasLinksOf(const QString &gameId, const QJsonObject &record, const QString &folder) {
+    for (const QJsonValue &v : record.value("deployed").toArray()) {
+        const QFileInfo file(folder + "/" + v.toString());
+        if (file.isSymLink() && QDir::cleanPath(file.symLinkTarget()).contains("/staging/" + gameId + "/"))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 ProfileEntry *GameModState::findProfile(const QString &name) {
@@ -1179,6 +1189,25 @@ void Deployer::recomputeConflicts(ProfileEntry *profile) {
     }
 }
 
+QString Deployer::deployedFolder(const QString &gameId) const {
+    return readJsonObject(deploymentRecordPath(gameId)).value("installPath").toString();
+}
+
+QString Deployer::deployedGameAt(const QString &folder) const {
+    const QString wanted = QFileInfo(folder).canonicalFilePath();
+    if (wanted.isEmpty())
+        return {};
+    for (const QFileInfo &file : QDir(m_dataRoot + "/deployments").entryInfoList({"*.json"}, QDir::Files)) {
+        const QJsonObject record = readJsonObject(file.filePath());
+        const QString gameId = record.value("gameId").toString();
+        const QString path = record.value("installPath").toString();
+        // Records from before they had a path can still be told by the links they left.
+        if (path.isEmpty() ? hasLinksOf(gameId, record, wanted) : QFileInfo(path).canonicalFilePath() == wanted)
+            return gameId;
+    }
+    return {};
+}
+
 bool Deployer::isOurLink(const QFileInfo &file) const {
     if (!file.isSymLink())
         return false;
@@ -1399,6 +1428,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     recOut.setDirectWriteFallback(false);
     const QByteArray recJson = QJsonDocument(QJsonObject{
                                                  {"gameId", game.id},
+                                                 {"installPath", QDir::cleanPath(QFileInfo(game.installPath).absoluteFilePath())},
                                                  {"profile", profile->name},
                                                  {"deployed", deployedArr},
                                                  {"backups", backupArr},

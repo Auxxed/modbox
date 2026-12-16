@@ -74,6 +74,13 @@ public:
     DeployResult deployProfile(const GameEntry &game, const QString &profileName, bool autoPatchProton = false) const;
     DeployResult undeploy(const GameEntry &game, bool unpatchProton = false) const;
 
+    // The folder a game's mods are in right now, or "" when none are or the record is from before it
+    // kept the path. Mods can make a folder look like another game's root, so this one goes first.
+    QString deployedFolder(const QString &gameId) const;
+
+    // The game whose mods are in this folder right now, under whatever path it is reached, or "".
+    QString deployedGameAt(const QString &folder) const;
+
     // Helpers exposed for testing & reuse by StoreClient / PackSync.
     static QString sha256File(const QString &path);
     static QString resolveCaseInsensitivePath(const QString &rootDir, const QString &relativePath);
