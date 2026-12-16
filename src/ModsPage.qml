@@ -8,94 +8,73 @@ Item {
     signal openInstallDialog()
     signal openBrowseTab()
 
-    property int selectedModIndex: -1
+    readonly property bool asking: question.opened
+    readonly property bool keysInList: modList.activeFocus
+    readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
+    readonly property bool unsupported: backend.setupStep === "unsupported"
 
-    function selectedMod() {
-        if (selectedModIndex >= 0 && selectedModIndex < backend.mods.length)
-            return backend.mods[selectedModIndex]
-        return null
+    // Turning off or removing a mod that others can't run without is asked about first.
+    function change(mod, remove) {
+        const needed = mod.enabled && (mod.isLoader || mod.neededBy.length > 0)
+        if (!needed) {
+            page.act(mod.id, remove)
+            return
+        }
+        question.title = (remove ? qsTr("Remove %1?") : qsTr("Turn off %1?")).arg(mod.name)
+        question.acceptText = remove ? qsTr("Remove") : qsTr("Turn off")
+        question.body = mod.isLoader
+                        ? qsTr("The other mods can't start without it.")
+                        : qsTr("These mods need it: %1.").arg(mod.neededBy.join(", "))
+        question.action = () => page.act(mod.id, remove)
+        question.open()
     }
 
-    function toggleCurrentMod() {
-        const m = selectedMod()
-        if (m)
-            backend.toggleMod(m.id)
+    function act(modId, remove) {
+        const fromList = keysInList
+        if (remove)
+            backend.removeMod(modId)
+        else
+            backend.toggleMod(modId)
+        if (fromList)
+            modList.forceActiveFocus() // Its row may be gone
     }
 
-    ColumnLayout {
+    AskDialog {
+        id: question
+        objectName: "modQuestion"
+        dangerous: true
+        property bool fromList: false
+        onAboutToShow: fromList = page.keysInList
+        onClosed: if (fromList) modList.forceActiveFocus()
+    }
+
+    FittingPage {
         anchors.fill: parent
-        anchors.margins: 20
         spacing: 14
 
         // Games that can be modded offline but ban for it online
-        Label {
-            objectName: "antiCheatWarning"
+        AntiCheatWarning { Layout.fillWidth: true }
+
+        SetupCard {
             Layout.fillWidth: true
-            visible: Boolean(backend.currentGame.hasAntiCheat) && Boolean(backend.currentGame.modsAvailable)
-            wrapMode: Text.Wrap
-            font.pixelSize: 13
-            color: theme.colors.yellow || theme.accent
-            text: qsTr("%1 uses anti-cheat. Playing online with mods can get your account banned, so only use them offline.").arg(backend.currentGame.title || "")
+            visible: wanted && !(page.unsupported && backend.mods.length === 0) // Then the empty list says it
         }
 
-        // 1-Click Mod Setup card (automatically hides once loader + Proton setup is complete!)
+        // Mods are paused
         Rectangle {
             Layout.fillWidth: true
-            visible: Boolean(backend.currentGame.modsAvailable) && !backend.modSetupReady
-            implicitHeight: setupRow.implicitHeight + 24
-            radius: Math.min(4, theme.radius)
-            color: theme.colors.lighter_background || theme.background
-            border.color: theme.accent
-            border.width: 1
-
-            RowLayout {
-                id: setupRow
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 12
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 3
-                    Label {
-                        text: qsTr("First-time setup for %1").arg(backend.currentGame.title || "")
-                        font.pixelSize: 14
-                        font.bold: true
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
-                        color: theme.colors.muted || theme.foreground
-                        text: backend.modSetupSummary
-                    }
-                }
-
-                AccentButton {
-                    objectName: "oneClickSetupButton"
-                    text: backend.busy ? qsTr("Setting up...") : qsTr("1-Click Mod Setup")
-                    highlighted: true
-                    enabled: !backend.busy
-                    onClicked: backend.runOneClickSetup()
-                }
-            }
-        }
-
-        // Calm banner if user paused mods (Vanilla mode)
-        Rectangle {
-            Layout.fillWidth: true
-            visible: backend.activeProfile === "Vanilla"
+            visible: backend.activeProfile === "Vanilla" && backend.moddedProfile !== ""
             implicitHeight: pausedRow.implicitHeight + 16
             radius: Math.min(4, theme.radius)
-            color: theme.colors.lighter_background || theme.background
-            border.color: theme.colors.selection || "#333333"
+            color: theme.panel
+            border.color: theme.selection
 
             RowLayout {
                 id: pausedRow
                 anchors.fill: parent
                 anchors.margins: 8
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
                 spacing: 10
                 Label {
                     Layout.fillWidth: true
@@ -114,19 +93,19 @@ Item {
         // Top action row (only shown once at least one mod is installed)
         RowLayout {
             Layout.fillWidth: true
-            visible: backend.mods.length > 0
+            visible: backend.mods.length > 0 && !page.blocked
             spacing: 10
 
             Label {
                 text: qsTr("Active mods — flip any switch on or off")
-                color: theme.colors.muted || theme.foreground
+                color: theme.secondaryText
                 font.pixelSize: 13
                 Layout.fillWidth: true
-                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignLeft
+                wrapMode: Text.Wrap
             }
-            Button {
+            AccentButton {
                 text: qsTr("Add mod file")
-                Material.roundedScale: theme.radius
                 onClicked: page.openInstallDialog()
             }
             AccentButton {
@@ -140,11 +119,13 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 200
             clip: true
             radius: theme.radius
-            color: theme.colors.lighter_background || theme.background
-            border.color: theme.colors.selection || "#333333"
+            color: theme.panel
+            border.color: theme.selection
 
+            // Tab or a click moves the keyboard in here: ↑ ↓ pick a mod, Space flips it.
             ListView {
                 id: modList
                 objectName: "modList"
@@ -152,26 +133,32 @@ Item {
                 anchors.margins: 10
                 clip: true
                 spacing: 8
-                model: backend.mods
-                currentIndex: page.selectedModIndex
-                onCurrentIndexChanged: page.selectedModIndex = currentIndex
+                // Counted rather than handed the list, which every switch would rebuild from the top.
+                readonly property var mods: backend.mods
+                model: mods.length
+                activeFocusOnTab: count > 0
+                Keys.onSpacePressed: if (currentIndex >= 0) page.change(mods[currentIndex], false)
+                Keys.onDeletePressed: if (currentIndex >= 0) page.change(mods[currentIndex], true)
 
-                delegate: Rectangle {
+                delegate: ListRow {
+                    id: modRow
                     required property int index
-                    required property var modelData
+                    readonly property var modelData: modList.mods[index] || {
+                        id: "", name: "", author: "", version: "", enabled: false, isLoader: false, neededBy: [], conflicts: []
+                    }
+                    readonly property bool clashes: modelData.conflicts && modelData.conflicts.length > 0
                     width: ListView.view.width
                     height: 64
-                    radius: Math.min(4, theme.radius)
-                    color: ListView.isCurrentItem
-                           ? (theme.colors.selection || "#2c2c2c")
-                           : theme.background
-                    border.color: (modelData.conflicts && modelData.conflicts.length > 0)
-                                  ? (theme.colors.yellow || "#e5c07b")
-                                  : (theme.colors.selection || "#333333")
+                    restingColor: theme.background
+                    selected: modList.activeFocus && ListView.isCurrentItem
+                    border.color: clashes ? theme.colors.yellow : theme.selection
 
                     MouseArea {
                         anchors.fill: parent
-                        onClicked: modList.currentIndex = index
+                        onClicked: {
+                            modList.currentIndex = modRow.index
+                            modList.forceActiveFocus()
+                        }
                     }
 
                     RowLayout {
@@ -181,8 +168,13 @@ Item {
                         spacing: 12
 
                         Switch {
-                            checked: modelData.enabled
-                            onToggled: backend.toggleMod(modelData.id)
+                            checked: modRow.modelData.enabled
+                            onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                            onToggled: {
+                                // The switch follows the mod, which stays as it is when the answer is no.
+                                checked = Qt.binding(() => modRow.modelData.enabled)
+                                page.change(modRow.modelData, false)
+                            }
                         }
 
                         ColumnLayout {
@@ -194,36 +186,42 @@ Item {
                                 spacing: 8
 
                                 Label {
-                                    text: modelData.name
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                                    text: modRow.modelData.name
+                                    textFormat: Text.PlainText
                                     font.pixelSize: 15
                                     font.bold: true
                                     elide: Text.ElideRight
-                                    opacity: modelData.enabled ? 1.0 : 0.5
+                                    color: modRow.modelData.enabled ? theme.foreground
+                                                                    : theme.readable(theme.secondaryText, modRow.surface)
                                 }
                                 BadgePill {
-                                    visible: modelData.conflicts && modelData.conflicts.length > 0
+                                    visible: modRow.clashes
                                     text: qsTr("Overlaps another mod")
-                                    pillColor: theme.colors.yellow || "#d19a66"
-                                    textColor: "#111111"
+                                    pillColor: theme.colors.yellow
                                 }
                                 Item { Layout.fillWidth: true }
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: modelData.author !== ""
-                                      ? qsTr("by %1 · v%2").arg(modelData.author, modelData.version)
-                                      : qsTr("v%1").arg(modelData.version)
-                                color: theme.colors.muted || theme.foreground
+                                horizontalAlignment: Text.AlignLeft
+                                text: modRow.modelData.author !== ""
+                                      ? qsTr("by %1 · v%2").arg(modRow.modelData.author).arg(modRow.modelData.version)
+                                      : qsTr("v%1").arg(modRow.modelData.version)
+                                textFormat: Text.PlainText
+                                color: theme.readable(theme.secondaryText, modRow.surface)
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
                         }
 
-                        Button {
+                        AccentButton {
                             flat: true
                             text: qsTr("Remove")
-                            onClicked: backend.removeMod(modelData.id)
+                            onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                            onClicked: page.change(modRow.modelData, true)
                         }
                     }
                 }
@@ -231,6 +229,7 @@ Item {
 
             // Friendly empty state
             Flickable {
+                id: empty
                 anchors.fill: parent
                 anchors.margins: 20
                 visible: backend.mods.length === 0
@@ -240,22 +239,30 @@ Item {
 
                 ColumnLayout {
                     id: emptyCol
+                    readonly property bool paused: backend.activeProfile === "Vanilla"
+                    readonly property string game: backend.currentGame.title || ""
                     width: Math.min(parent.width, 440)
                     anchors.horizontalCenter: parent.horizontalCenter
-                    y: Math.max(0, Math.round((parent.height - implicitHeight) / 2))
+                    y: Math.max(0, Math.round((empty.height - implicitHeight) / 2))
                     spacing: 12
 
                     Label {
+                        objectName: "emptyTitle"
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
                         font.pixelSize: 19
                         font.bold: true
+                        textFormat: Text.PlainText
                         text: {
-                            if (backend.activeProfile === "Vanilla")
+                            if (page.blocked)
+                                return qsTr("No mods for %1").arg(emptyCol.game)
+                            if (emptyCol.paused)
                                 return qsTr("Playing original game (no mods)")
+                            if (page.unsupported)
+                                return qsTr("Modbox can't set up %1").arg(emptyCol.game)
                             if (!backend.currentGame.modsAvailable)
-                                return qsTr("No mod hub for %1").arg(backend.currentGame.title || "")
+                                return qsTr("No mod site for %1").arg(emptyCol.game)
                             return qsTr("No mods added yet")
                         }
                     }
@@ -265,30 +272,38 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                         font.pixelSize: 13
-                        color: theme.colors.muted || theme.foreground
+                        color: theme.secondaryText
                         text: {
-                            if (backend.activeProfile === "Vanilla")
-                                return qsTr("All mods are safely paused. Switch back to Modded whenever you want them back.")
+                            if (page.blocked)
+                                return qsTr("%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.").arg(emptyCol.game)
+                            if (emptyCol.paused)
+                                return backend.moddedProfile !== ""
+                                       ? qsTr("Your mods are paused, not deleted. Click Turn mods on to use them again.")
+                                       : qsTr("Add a mod, and Modbox turns mods on for you.")
+                            if (page.unsupported)
+                                return backend.unsupportedReason
                             if (!backend.currentGame.modsAvailable)
-                                return qsTr("%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.").arg(backend.currentGame.title || "", backend.currentGame.modHubLabel || "")
+                                return qsTr("Modbox doesn't know where to find mods for this game. If you have a mod file, drop it onto this window.")
                             return qsTr("Click Get Mods to browse popular mods, or simply drag any downloaded mod file (.zip or .pak) onto this window.")
                         }
+                        textFormat: Text.PlainText
                     }
 
-                    RowLayout {
+                    ButtonRow {
                         Layout.alignment: Qt.AlignHCenter
-                        visible: backend.activeProfile !== "Vanilla"
-                        spacing: 10
+                        visible: !page.blocked && !page.unsupported && !(emptyCol.paused && backend.moddedProfile !== "")
+                        room: emptyCol.width
 
                         AccentButton {
+                            Layout.fillWidth: true
                             visible: Boolean(backend.currentGame.modsAvailable)
                             text: qsTr("Get Mods")
                             highlighted: true
                             onClicked: page.openBrowseTab()
                         }
-                        Button {
+                        AccentButton {
+                            Layout.fillWidth: true
                             text: qsTr("Add mod file")
-                            Material.roundedScale: theme.radius
                             onClicked: page.openInstallDialog()
                         }
                     }
