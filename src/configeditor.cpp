@@ -30,7 +30,16 @@ QString inferType(const QString &value, const QString &hintLine) {
 } // namespace
 
 QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const ProfileEntry &profile) {
-    QSet<QString> found;
+    // Deployed files are links to the staged ones, so the same file turns up under both paths.
+    QSet<QString> found, seen;
+    auto add = [&](const QString &path) {
+        const QFileInfo info(path);
+        const QString real = info.canonicalFilePath();
+        if (real.isEmpty() || seen.contains(real))
+            return;
+        seen.insert(real);
+        found.insert(info.absoluteFilePath());
+    };
     auto scanDir = [&](const QString &dirPath) {
         if (dirPath.isEmpty() || !QDir(dirPath).exists())
             return;
@@ -38,7 +47,7 @@ QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const Profi
         while (it.hasNext()) {
             const QString path = it.next();
             if (isSupportedConfigExt(path))
-                found.insert(QFileInfo(path).absoluteFilePath());
+                add(path);
         }
     };
 
@@ -46,7 +55,7 @@ QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const Profi
     scanDir(game.installPath + "/BepInEx/config");
     scanDir(game.installPath + "/mods");
     if (QFileInfo::exists(game.installPath + "/doorstop_config.ini"))
-        found.insert(QFileInfo(game.installPath + "/doorstop_config.ini").absoluteFilePath());
+        add(game.installPath + "/doorstop_config.ini");
 
     // Also include configs bundled inside staged mods of the active profile.
     for (const ModEntry &m : profile.mods) {

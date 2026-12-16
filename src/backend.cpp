@@ -369,6 +369,20 @@ QString Backend::deployedProfile() const {
     return m_currentState.deployedProfile;
 }
 
+QString Backend::moddedProfile() const {
+    const ProfileEntry *active = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!active || !active->isVanilla)
+        return {};
+    const auto hasMods = [](const ProfileEntry &p) {
+        return !p.isVanilla && std::any_of(p.mods.cbegin(), p.mods.cend(), [](const ModEntry &m) { return m.enabled; });
+    };
+    const ProfileEntry *last = m_currentState.findProfile(m_currentState.lastModdedProfile);
+    if (last && hasMods(*last))
+        return last->name;
+    const auto any = std::find_if(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(), hasMods);
+    return any == m_currentState.profiles.cend() ? QString() : any->name;
+}
+
 bool Backend::needsDeploy() const {
     return m_currentState.needsDeploy();
 }
@@ -471,6 +485,16 @@ QVariantList Backend::storePackages() const {
         out.append(pkg.toVariantMap());
     }
     return out;
+}
+
+// Short names to pick from: "BepInEx.cfg", or "SomeMod/settings.ini" inside the config folder.
+QStringList Backend::configFileLabels() const {
+    QStringList labels;
+    for (const QString &path : m_configFiles) {
+        const qsizetype config = path.lastIndexOf("/config/", -1, Qt::CaseInsensitive);
+        labels << (config >= 0 ? path.mid(config + 8) : QFileInfo(path).fileName());
+    }
+    return labels;
 }
 
 QVariantList Backend::configFields() const {
@@ -947,6 +971,18 @@ void Backend::launchCurrentGame() {
     } else {
         setStatus(tr("Mods applied for %1 — start the game from your launcher.").arg(g->title));
     }
+}
+
+void Backend::launchWithMods() {
+    const GameEntry *g = selectedGame();
+    const QString profile = moddedProfile();
+    if (!g)
+        return;
+    if (!profile.isEmpty()) {
+        m_deployer.setActiveProfile(g->id, profile);
+        reloadCurrentGameState();
+    }
+    launchCurrentGame();
 }
 
 void Backend::launchOriginalGame() {

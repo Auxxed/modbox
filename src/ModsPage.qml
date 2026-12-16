@@ -95,7 +95,7 @@ Item {
                 AccentButton {
                     text: qsTr("Turn mods on")
                     highlighted: true
-                    onClicked: backend.selectProfile("Default")
+                    onClicked: backend.selectProfile(backend.moddedProfile || "Default")
                 }
             }
         }

@@ -9,6 +9,7 @@
 struct GameModState {
     QString gameId;
     QString activeProfile = QStringLiteral("Default");
+    QString lastModdedProfile; // What Play with Mods goes back to from Vanilla
     QString deployedProfile;
     QString deployedFingerprint;
     bool setupCompleted = false;

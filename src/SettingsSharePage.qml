@@ -236,7 +236,7 @@ Item {
                         }
                         ComboBox {
                             Layout.fillWidth: true
-                            model: backend.configFiles
+                            model: backend.configFileLabels
                             currentIndex: backend.selectedConfigIndex
                             Material.roundedScale: theme.radius
                             onActivated: backend.selectedConfigIndex = currentIndex

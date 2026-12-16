@@ -146,6 +146,7 @@ QJsonObject GameModState::toJson() const {
     return {
         {"gameId", gameId},
         {"activeProfile", activeProfile},
+        {"lastModdedProfile", lastModdedProfile},
         {"deployedProfile", deployedProfile},
         {"deployedFingerprint", deployedFingerprint},
         {"setupCompleted", setupCompleted},
@@ -161,6 +162,7 @@ GameModState GameModState::fromJson(const QJsonObject &obj) {
     GameModState s;
     s.gameId = obj.value("gameId").toString();
     s.activeProfile = obj.value("activeProfile").toString("Default");
+    s.lastModdedProfile = obj.value("lastModdedProfile").toString();
     s.deployedProfile = obj.value("deployedProfile").toString();
     s.deployedFingerprint = obj.value("deployedFingerprint").toString();
     s.setupCompleted = obj.value("setupCompleted").toBool(false);
@@ -429,6 +431,8 @@ bool Deployer::setActiveProfile(const QString &gameId, const QString &name, QStr
             *error = QStringLiteral("Profile not found: ") + name;
         return false;
     }
+    if (const ProfileEntry *previous = state.findProfile(state.activeProfile); p->isVanilla && previous && !previous->isVanilla)
+        state.lastModdedProfile = previous->name;
     state.activeProfile = p->name;
     return saveState(state, error);
 }

@@ -113,7 +113,7 @@
   "Nexus Mods domain (optional)": "Nexus Mods domain (optional)",
   "Nexus download link failed: %1": "Nexus download link failed: %1",
   "Nexus returned no download mirrors for this file.": "Nexus returned no download mirrors for this file.",
-  "No games found. Click + Add to pick a game folder.": "No games found. Click + Add to pick a game folder.",
+  "No games match your search.": "No games match your search.",
   "No games were found automatically. Add any game folder to start modding.": "No games were found automatically. Add any game folder to start modding.",
   "No mod catalog for %1": "No mod catalog for %1",
   "No mod hub for %1": "No mod hub for %1",

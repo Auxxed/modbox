@@ -22,6 +22,9 @@ ApplicationWindow {
     // 0: My Mods, 1: Get Mods, 2: Share & Settings
     property int mode: 0
     property bool showOtherGames: false
+    // Both play buttons stay while any profile has mods on, so playing without them is never a dead end.
+    readonly property bool hasModsToPlay: backend.moddedProfile !== ""
+                                          || (backend.activeProfile !== "Vanilla" && (backend.currentGame.enabledModCount || 0) > 0)
 
     function maybeAutoLoadStore() {
         if (win.mode !== 1 || backend.games.length === 0 || backend.storeLoading)
@@ -85,7 +88,7 @@ ApplicationWindow {
 
                 // Left Sidebar: Clean split into "Mods available" and "No mods available"
                 Rectangle {
-                    Layout.preferredWidth: Math.min(280, Math.max(200, Math.round(win.width * 0.27)))
+                    Layout.preferredWidth: Math.min(280, Math.max(220, Math.round(win.width * 0.27)))
                     Layout.fillHeight: true
                     color: theme.colors.lighter_background || theme.background
 
@@ -101,10 +104,12 @@ ApplicationWindow {
                                 text: qsTr("Modbox")
                                 font.pixelSize: 20
                                 font.bold: true
+                                elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
                             ToolButton {
                                 objectName: "rescanButton"
+                                Layout.preferredWidth: 34
                                 text: "↻"
                                 ToolTip.visible: hovered
                                 ToolTip.text: qsTr("Refresh game list")
@@ -113,6 +118,8 @@ ApplicationWindow {
                             Button {
                                 objectName: "addGameButton"
                                 text: qsTr("+ Add")
+                                leftPadding: 12
+                                rightPadding: 12
                                 Material.roundedScale: theme.radius
                                 ToolTip.visible: hovered
                                 ToolTip.text: qsTr("Add a game folder manually")
@@ -285,10 +292,10 @@ ApplicationWindow {
 
                         Label {
                             Layout.fillWidth: true
-                            visible: backend.games.length === 0
+                            visible: backend.games.length === 0 && backend.gameFilter.trim() !== ""
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
-                            text: qsTr("No games found. Click + Add to pick a game folder.")
+                            text: qsTr("No games match your search.")
                             color: theme.colors.muted || theme.foreground
                         }
                     }
@@ -357,13 +364,13 @@ ApplicationWindow {
                                                        : theme.foreground
                                         }
                                         BadgePill {
-                                            visible: Boolean(backend.currentGame.modsAvailable) && backend.modSetupReady
+                                            visible: Boolean(backend.currentGame.modsAvailable) && backend.modSetupReady && win.width >= 760
                                             text: qsTr("Setup ready ✓")
                                             pillColor: theme.colors.selection || "#2a2a2a"
                                             textColor: theme.colors.green || theme.accent
                                         }
                                         Label {
-                                            visible: backend.activeProfile !== "Default" && backend.activeProfile !== "Vanilla"
+                                            visible: backend.activeProfile !== "Default" && backend.activeProfile !== "Vanilla" && win.width >= 760
                                             text: qsTr("Pack: %1").arg(backend.activeProfile)
                                             font.pixelSize: 12
                                             color: theme.colors.muted || theme.foreground
@@ -373,7 +380,8 @@ ApplicationWindow {
                                 }
 
                                 Button {
-                                    visible: (backend.currentGame.enabledModCount || 0) > 0 && backend.activeProfile !== "Vanilla"
+                                    objectName: "playOriginalButton"
+                                    visible: win.hasModsToPlay
                                     text: qsTr("Play Original")
                                     Material.roundedScale: theme.radius
                                     ToolTip.visible: hovered
@@ -383,13 +391,11 @@ ApplicationWindow {
 
                                 AccentButton {
                                     objectName: "deployButton"
-                                    text: (backend.currentGame.enabledModCount || 0) > 0 && backend.activeProfile !== "Vanilla"
-                                          ? qsTr("Play with Mods")
-                                          : qsTr("Play")
+                                    text: win.hasModsToPlay ? qsTr("Play with Mods") : qsTr("Play")
                                     highlighted: true
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Apply active mods and launch the game (L)")
-                                    onClicked: backend.launchCurrentGame()
+                                    onClicked: backend.launchWithMods()
                                 }
                             }
 
@@ -462,7 +468,9 @@ ApplicationWindow {
                         visible: backend.games.length === 0
 
                         ColumnLayout {
+                            objectName: "welcome"
                             anchors.centerIn: parent
+                            visible: backend.gameFilter.trim() === ""
                             spacing: 12
                             width: Math.min(parent.width - 48, 400)
                             Label {

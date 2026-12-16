@@ -666,8 +666,14 @@ private slots:
         QVERIFY(!QFileInfo::exists(games + "/Zulu/winhttp.dll"));
         QVERIFY(backend.modSetupReady());
 
+        // And there is a way back: Play with Mods returns to the profile that was left.
+        QCOMPARE(backend.moddedProfile(), QString("Default"));
+        backend.launchWithMods();
+        QCOMPARE(backend.activeProfile(), QString("Default"));
+        QCOMPARE(backend.moddedProfile(), QString());
+        QVERIFY(QFileInfo::exists(games + "/Zulu/winhttp.dll"));
+
         // Removing the loader brings the button back.
-        backend.selectProfile("Default");
         QVERIFY(backend.modSetupReady());
         backend.removeMod("BepInEx-BepInExPack");
         QVERIFY(!backend.modSetupReady());

@@ -24,6 +24,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profileStateChanged)
     Q_PROPERTY(QString activeProfile READ activeProfile NOTIFY profileStateChanged)
     Q_PROPERTY(QString deployedProfile READ deployedProfile NOTIFY profileStateChanged)
+    Q_PROPERTY(QString moddedProfile READ moddedProfile NOTIFY profileStateChanged)
     Q_PROPERTY(bool needsDeploy READ needsDeploy NOTIFY profileStateChanged)
     Q_PROPERTY(bool modSetupReady READ modSetupReady NOTIFY profileStateChanged)
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
@@ -41,6 +42,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString storeStatus READ storeStatus NOTIFY storeChanged)
 
     Q_PROPERTY(QStringList configFiles READ configFiles NOTIFY configChanged)
+    Q_PROPERTY(QStringList configFileLabels READ configFileLabels NOTIFY configChanged)
     Q_PROPERTY(int selectedConfigIndex READ selectedConfigIndex WRITE setSelectedConfigIndex NOTIFY configChanged)
     Q_PROPERTY(QVariantList configFields READ configFields NOTIFY configChanged)
 
@@ -73,6 +75,8 @@ public:
     QVariantList profiles() const;
     QString activeProfile() const;
     QString deployedProfile() const;
+    // While playing without mods: the profile Play with Mods returns to, or "" when none has mods on.
+    QString moddedProfile() const;
     bool needsDeploy() const;
     bool modSetupReady() const;
     QString modSetupSummary() const;
@@ -94,6 +98,7 @@ public:
     QString storeStatus() const { return m_storeStatus; }
 
     QStringList configFiles() const { return m_configFiles; }
+    QStringList configFileLabels() const;
     int selectedConfigIndex() const { return m_selectedConfigIndex; }
     void setSelectedConfigIndex(int index);
     QVariantList configFields() const;
@@ -119,6 +124,7 @@ public:
     Q_INVOKABLE void selectGameById(const QString &gameId);
     Q_INVOKABLE void selectAdjacentGame(int delta);
     Q_INVOKABLE void launchOriginalGame();
+    Q_INVOKABLE void launchWithMods();
     Q_INVOKABLE bool addCustomGame(const QString &title,
                                    const QString &installPath,
                                    const QString &loaderType,
