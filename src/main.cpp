@@ -1,13 +1,18 @@
 // modbox — catch-all Omarchy-native mod manager for Steam/Proton, Omakade, Thunderstore, Nexus, and Recomp games.
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 
@@ -36,6 +41,35 @@ int main(int argc, char *argv[]) {
     app.setDesktopFileName("modbox");
     app.setWindowIcon(QIcon::fromTheme("modbox", QIcon(":/modbox.svg")));
 
+    // nxm:// links arrive from the browser, which starts Modbox once per link.
+    QString link;
+    for (int i = 1; i < arguments.size() && link.isEmpty(); ++i) {
+        if (arguments[i].startsWith("nxm://", Qt::CaseInsensitive))
+            link = arguments[i];
+    }
+
+    // One window: a second start hands its link to the one that is open. The name belongs to the
+    // data folder, so a test with its own home never reaches the real window.
+    QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QByteArray data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation).toUtf8();
+    const QString channel = (runtime.isEmpty() ? QDir::tempPath() : runtime) + "/modbox-"
+                            + QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex().left(12));
+    QLocalServer server;
+    if (!qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT")) {
+        QLocalSocket open;
+        open.connectToServer(channel);
+        if (open.waitForConnected(300)) {
+            open.write(link.toUtf8() + '\n' + qgetenv("XDG_ACTIVATION_TOKEN") + '\n');
+            // Without an answer that window hangs, so open a new one after all.
+            if (open.waitForReadyRead(2000))
+                return 0;
+        } else {
+            QLocalServer::removeServer(channel);
+            server.setSocketOptions(QLocalServer::UserAccessOption);
+            server.listen(channel);
+        }
+    }
+
     QQuickStyle::setStyle("Material");
 
     Translator translator;
@@ -54,15 +88,34 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
-    // Handle nxm:// mod download links passed by the browser via xdg-mime.
-    for (int i = 1; i < arguments.size(); ++i) {
-        if (arguments[i].startsWith("nxm://", Qt::CaseInsensitive)) {
-            QTimer::singleShot(150, &backend, [&backend, link = arguments[i]]() {
-                backend.handleNxmLink(link);
-            });
-            break;
+    if (!link.isEmpty())
+        QTimer::singleShot(150, &backend, [&backend, link] { backend.handleNxmLink(link); });
+    QObject::connect(&server, &QLocalServer::newConnection, &backend, [&] {
+        while (QLocalSocket *socket = server.nextPendingConnection()) {
+            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            const auto answer = [&engine, &backend, socket] {
+                if (socket->bytesAvailable() > 16 * 1024)
+                    return socket->abort();
+                if (socket->peek(16 * 1024).count('\n') < 2)
+                    return;
+                const QString sent = QString::fromUtf8(socket->readLine()).trimmed();
+                const QByteArray token = socket->readLine().trimmed();
+                socket->write("ok\n");
+                socket->flush();
+                if (!token.isEmpty())
+                    qputenv("XDG_ACTIVATION_TOKEN", token); // Lets this window come to the front
+                if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+                    window->show();
+                    window->raise();
+                    window->requestActivate();
+                }
+                if (!sent.isEmpty())
+                    backend.handleNxmLink(sent);
+            };
+            QObject::connect(socket, &QLocalSocket::readyRead, &backend, answer);
+            answer();
         }
-    }
+    });
 
     // `omarchy agent look app` runs the app offscreen with these set.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {

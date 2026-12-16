@@ -14,6 +14,7 @@ struct GameModState {
     QString deployedProfile;
     QString deployedFingerprint;
     bool setupCompleted = false;
+    bool launchOptionSet = false; // The user put the overrides into their launcher, because Modbox can't find the prefix
     QString thunderstoreSlugOverride;
     QString nexusDomainOverride;
     QString loaderTypeOverride;

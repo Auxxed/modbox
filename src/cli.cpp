@@ -1,5 +1,7 @@
 #include "cli.h"
 
+#include "backend.h"
+
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -22,6 +24,28 @@ void printJson(const QJsonValue &val) {
     QTextStream out(stdout);
     const QJsonDocument doc = val.isArray() ? QJsonDocument(val.toArray()) : QJsonDocument(val.toObject());
     out << doc.toJson(QJsonDocument::Indented);
+}
+
+// Names come from mods; a terminal would obey the control characters in them.
+QString shown(QString name) {
+    name.removeIf([](QChar c) { return c.category() == QChar::Other_Control; });
+    return name;
+}
+
+// The window calls these two packs Original and Modded.
+QString packNamed(const GameModState &state, const QString &typed) {
+    if (state.findProfile(typed))
+        return typed;
+    if (typed.compare("Original", Qt::CaseInsensitive) == 0)
+        return QStringLiteral("Vanilla");
+    if (typed.compare("Modded", Qt::CaseInsensitive) == 0)
+        return QStringLiteral("Default");
+    return typed;
+}
+
+bool isPackFile(const QString &path) {
+    return path.endsWith(".modbox.zip", Qt::CaseInsensitive) || path.endsWith(".modbox.json", Qt::CaseInsensitive)
+           || path.endsWith(".r2z", Qt::CaseInsensitive);
 }
 
 void printHelp() {
@@ -107,8 +131,7 @@ QList<GameEntry> loadEnrichedGames(const DiscoveryPaths &paths, const Deployer &
         }
         if (!st.nexusDomainOverride.isEmpty())
             g.nexusDomain = st.nexusDomainOverride;
-        if (!st.loaderTypeOverride.isEmpty())
-            g.loaderType = st.loaderTypeOverride;
+        g.loaderType = st.loaderTypeOverride.isEmpty() ? Backend::loaderTypeIn(st, g.loaderType) : st.loaderTypeOverride;
         if (!st.customLaunchCommand.isEmpty())
             g.customLaunchCommand = st.customLaunchCommand;
         if (const ProfileEntry *p = st.findProfile(st.activeProfile)) {
@@ -210,8 +233,14 @@ int importSnapshot(const GameEntry &game, const QString &path, const QString &pr
     int settings = 0;
     if (install.installed == 0 && !pack.mods.isEmpty()) {
         // Nothing arrived, so don't leave an empty pack behind.
-        deployer.deleteProfile(game.id, install.profileName);
-        deployer.setActiveProfile(game.id, previousProfile);
+        // ...unless the user put something into it meanwhile.
+        const GameModState state = deployer.loadState(game.id);
+        const ProfileEntry *made = state.findProfile(install.profileName);
+        if (made && made->mods.isEmpty()) {
+            if (state.activeProfile == install.profileName)
+                deployer.setActiveProfile(game.id, previousProfile);
+            deployer.deleteProfile(game.id, install.profileName);
+        }
         install.profileName.clear();
     } else {
         settings = PackSync::finishPack(game, install.profileName, pack, deployer);
@@ -233,7 +262,8 @@ int importSnapshot(const GameEntry &game, const QString &path, const QString &pr
             out << "Nothing in this pack could be installed\n";
         else
             out << "Imported " << install.profileName << ": " << install.installed << " of " << listed << " mods, "
-                << settings << " settings files\n";
+                << settings << " settings files\nRun modbox deploy \"" << game.title << "\" \"" << install.profileName
+                << "\" to put it into the game.\n";
         if (!install.failed.isEmpty())
             out << "Couldn't be installed: " << install.failed.join(", ") << "\n";
         if (!pack.unavailable.isEmpty())
@@ -255,7 +285,8 @@ bool Cli::handles(const QStringList &arguments) {
         "proton", "install", "add-game", "snapshot", "launch",
         "--help", "-h", "help", "--version", "-v",
     };
-    return commands.contains(cmd);
+    // Qt's own options and nxm:// links belong to the window. Anything else is a mistyped command.
+    return commands.contains(cmd) || (!cmd.startsWith('-') && !cmd.contains("://"));
 }
 
 int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QString &dataRootArg) {
@@ -409,14 +440,15 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         QString error;
-        if (!deployer.setActiveProfile(game.id, pos[2], &error)) {
+        const QString pack = packNamed(deployer.loadState(game.id), pos[2]);
+        if (!deployer.setActiveProfile(game.id, pack, &error)) {
             err << error << "\n";
             return 1;
         }
         DeployResult deployRes;
         const bool shouldDeploy = arguments.contains("--deploy");
         if (shouldDeploy) {
-            deployRes = deployer.deployProfile(game, pos[2], arguments.contains("--auto-proton"));
+            deployRes = deployer.deployProfile(game, pack, arguments.contains("--auto-proton"));
             if (!deployRes.ok) {
                 err << deployRes.message << "\n";
                 return 1;
@@ -425,10 +457,10 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         const QJsonObject res = {
             {"ok", true},
             {"gameId", game.id},
-            {"profile", pos[2]},
+            {"profile", pack},
             {"deployed", shouldDeploy},
             {"filesDeployed", deployRes.filesDeployed},
-            {"message", shouldDeploy ? deployRes.message : QStringLiteral("Switched active profile to ") + pos[2]},
+            {"message", shouldDeploy ? deployRes.message : QStringLiteral("Switched to %1. Run modbox deploy to put it into the game.").arg(pack)},
         };
         if (json)
             printJson(res);
@@ -446,7 +478,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
-        const QString prof = pos.size() >= 3 ? pos[2] : game.activeProfile;
+        const QString prof = pos.size() >= 3 ? packNamed(deployer.loadState(game.id), pos[2]) : game.activeProfile;
         const DeployResult res = deployer.deployProfile(game, prof, arguments.contains("--auto-proton"));
         if (!res.ok) {
             err << res.message << "\n";
@@ -536,7 +568,9 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
-        const QString prof = optionValue(arguments, "--profile", game.activeProfile);
+        const QString prof = packNamed(deployer.loadState(game.id), optionValue(arguments, "--profile", game.activeProfile));
+        if (isPackFile(pos[2]))
+            return importSnapshot(game, pos[2], optionValue(arguments, "--profile"), deployer, json);
         ModEntry installed;
         QString error;
         if (!deployer.installFromPath(game, prof, pos[2], ModEntry{}, &installed, &error)) {
@@ -546,7 +580,8 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         if (json)
             printJson(installed.toJson());
         else
-            out << "Installed " << installed.name << " (" << installed.files.size() << " files) into " << prof << "\n";
+            out << "Added " << shown(installed.name) << " (" << installed.files.size() << " files) to the pack " << prof
+                << ".\nRun modbox deploy \"" << game.title << "\" to put it into the game.\n";
         return 0;
     }
 
@@ -577,7 +612,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
-        const QString prof = optionValue(arguments, "--profile", game.activeProfile);
+        const QString prof = packNamed(deployer.loadState(game.id), optionValue(arguments, "--profile", game.activeProfile));
         const DeployResult dep = deployer.deployProfile(game, prof, true);
         if (!dep.ok) {
             err << dep.message << "\n";
@@ -595,6 +630,6 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         return 0;
     }
 
-    err << "Unknown command: " << cmd << "\n";
+    err << "Unknown command: " << cmd << "\nRun modbox --help to see them all.\n";
     return 1;
 }

@@ -121,6 +121,20 @@ QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &json
     return out;
 }
 
+// The catalog in Thunderstore's own layout, but only what Modbox reads: the full answer lists every
+// old version and takes hundreds of megabytes for the big games.
+QByteArray StoreClient::thunderstoreJson(const QList<StorePackage> &catalog) {
+    QJsonArray out;
+    for (const StorePackage &p : catalog) {
+        const QJsonObject latest{{"version_number", p.latestVersion}, {"description", p.description}, {"download_url", p.downloadUrl},
+                                 {"downloads", p.downloads}, {"dependencies", QJsonArray::fromStringList(p.dependencies)}};
+        out.append(QJsonObject{{"full_name", p.fullName}, {"name", p.name}, {"owner", p.owner}, {"package_url", p.packageUrl},
+                               {"date_updated", p.dateUpdated}, {"rating_score", p.ratingScore}, {"is_deprecated", p.deprecated},
+                               {"categories", QJsonArray::fromStringList(p.categories)}, {"versions", QJsonArray{latest}}});
+    }
+    return QJsonDocument(out).toJson(QJsonDocument::Compact);
+}
+
 QList<StorePackage> StoreClient::parseNexusCatalog(const QByteArray &jsonBytes, const QString &domain) {
     QList<StorePackage> out;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
@@ -160,16 +174,19 @@ QList<StorePackage> StoreClient::resolveDependencies(const QList<StorePackage> &
     QSet<QString> visited;
     QSet<QString> visiting;
 
+    int depth = 0;
     std::function<void(const QString &)> dfs = [&](const QString &key) {
         const QString norm = stripVersionFromDepString(key).toLower();
         if (visited.contains(norm) || visiting.contains(norm))
             return;
-        if (!byKey.contains(norm))
+        if (!byKey.contains(norm) || depth > 200) // Real chains are a handful deep
             return;
+        ++depth;
         visiting.insert(norm);
         const StorePackage &pkg = byKey.value(norm);
         for (const QString &dep : pkg.dependencies)
             dfs(dep);
+        --depth;
         visiting.remove(norm);
         visited.insert(norm);
         ordered.append(pkg);
@@ -194,6 +211,22 @@ QString StoreClient::loaderFamily(const QString &fullName) {
         return QStringLiteral("ue4ss");
     static const QSet<QString> exact = {"lovely", "steamodded", "melonloader", "gdweave", "northstar", "hell2modding"};
     return exact.contains(name) ? name : QString();
+}
+
+QString StoreClient::loaderFamily(const ModEntry &mod) {
+    const QString named = loaderFamily(mod.id);
+    if (!named.isEmpty())
+        return named;
+    const auto has = [&](QLatin1StringView path) {
+        return std::any_of(mod.files.cbegin(), mod.files.cend(), [&](const QString &file) {
+            return path.endsWith('/') ? file.startsWith(path, Qt::CaseInsensitive) : file.compare(path, Qt::CaseInsensitive) == 0;
+        });
+    };
+    if (has(QLatin1StringView("version.dll")) && has(QLatin1StringView("MelonLoader/")))
+        return QStringLiteral("melonloader");
+    if (has(QLatin1StringView("winhttp.dll")) && has(QLatin1StringView("BepInEx/core/")))
+        return QStringLiteral("bepinex");
+    return {};
 }
 
 bool StoreClient::isSupportedLoader(const QString &family) {
@@ -460,7 +493,7 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
         QSaveFile out(cachePath);
         out.setDirectWriteFallback(false);
         if (out.open(QIODevice::WriteOnly)) {
-            out.write(payload);
+            out.write(thunderstoreJson(parsed));
             out.commit();
         }
         emit catalogReady(QStringLiteral("thunderstore"), slug, parsed);
@@ -524,24 +557,38 @@ void StoreClient::downloadToFile(const QString &urlStr, const QString &destPath,
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setTransferTimeout(60000);
 
+    QDir().mkpath(QFileInfo(destPath).absolutePath());
+    auto out = std::make_shared<QSaveFile>(destPath);
+    out->setDirectWriteFallback(false);
+    if (!out->open(QIODevice::WriteOnly)) {
+        emit downloadError(urlStr, QStringLiteral("Cannot open download destination: ") + out->errorString(), context);
+        return;
+    }
+
     auto locker = std::make_shared<QEventLoopLocker>();
     QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, urlStr, destPath, context, locker]() {
+    // Straight to disk: some mods are bigger than the memory.
+    reply->setReadBufferSize(4 * 1024 * 1024);
+    const auto save = [reply, out] {
+        const QByteArray data = reply->readAll();
+        if (out->error() == QFileDevice::NoError && out->write(data) != data.size())
+            reply->abort();
+    };
+    connect(reply, &QNetworkReply::readyRead, this, save);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, urlStr, destPath, context, locker, out, save]() {
         reply->deleteLater();
+        if (reply->error() == QNetworkReply::NoError)
+            save();
+        if (out->error() != QFileDevice::NoError) {
+            emit downloadError(urlStr, QStringLiteral("Cannot save the download: ") + out->errorString(), context);
+            return;
+        }
         if (reply->error() != QNetworkReply::NoError) {
             emit downloadError(urlStr, reply->errorString(), context);
             return;
         }
-        QDir().mkpath(QFileInfo(destPath).absolutePath());
-        QSaveFile out(destPath);
-        out.setDirectWriteFallback(false);
-        if (!out.open(QIODevice::WriteOnly)) {
-            emit downloadError(urlStr, QStringLiteral("Cannot open download destination: ") + out.errorString(), context);
-            return;
-        }
-        out.write(reply->readAll());
-        if (!out.commit()) {
-            emit downloadError(urlStr, QStringLiteral("Cannot commit downloaded file: ") + out.errorString(), context);
+        if (!out->commit()) {
+            emit downloadError(urlStr, QStringLiteral("Cannot save the download: ") + out->errorString(), context);
             return;
         }
         emit downloadFinished(destPath, context);
