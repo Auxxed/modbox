@@ -1,0 +1,95 @@
+name: Release
+
+# A v* tag builds the package, runs the tests and leaves a DRAFT release.
+# Nobody sees it until it is published by hand on GitHub.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and test the package
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools and the package's dependencies
+        run: >
+          pacman -Syu --noconfirm --needed
+          git base-devel cmake desktop-file-utils appstream
+          bash hicolor-icon-theme libarchive libglvnd
+          qt6-base qt6-declarative qt6-svg xdg-utils ttf-dejavu
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up a non-root user and UTF-8 locale
+        run: |
+          useradd -m builder
+          chown -R builder .
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+
+      - name: Check the tag against the versions in the files
+        env:
+          TAG: ${{ github.ref_name }}
+        run: packaging/check-version "$TAG"
+
+      - name: Check the launcher files
+        run: |
+          desktop-file-validate share/*.desktop
+          appstreamcli validate --no-net share/*.metainfo.xml
+
+      - name: Build the package and run the tests
+        env:
+          LANG: en_US.UTF-8
+          PACKAGER: Auxxed <258121273+Auxxed@users.noreply.github.com>
+        run: su builder -w LANG,PACKAGER -c 'packaging/build-release dist'
+
+      - name: Install the package and start it
+        run: |
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+          su builder -c 'modbox --version && modbox list --json'
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    name: Draft the GitHub release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist
+
+      - name: Check the files and create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum --check SHA256SUMS
+          package="$(ls -- *.pkg.tar.zst)"
+          {
+            echo "Download \`$package\`, then install it from the folder it is in:"
+            echo
+            echo '```bash'
+            echo "sudo pacman -U ./$package"
+            echo '```'
+            echo
+            echo "\`SHA256SUMS\` lists the checksum of every file. On ARM, put \`PKGBUILD\` in an empty folder and run \`makepkg -si\`."
+          } > ../notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Modbox ${TAG#v}" --notes-file ../notes.md --generate-notes \
+            -- *.tar.gz PKGBUILD *.pkg.tar.zst SHA256SUMS

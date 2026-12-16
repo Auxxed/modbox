@@ -12,11 +12,12 @@ url='https://github.com/Auxxed/modbox'
 license=('MIT')
 depends=(
   'bash'               # runs a game's own launch command
-  'gcc-libs'
   'glibc'
   'hicolor-icon-theme'
   'libarchive'         # bsdtar unpacks mods and builds shared packs
+  'libgcc'
   'libglvnd'
+  'libstdc++'
   'qt6-base'           # includes the Wayland and SQLite plugins
   'qt6-declarative'
   'qt6-svg'            # the window icon
