@@ -3556,6 +3556,8 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("data/evil.dll")));
         QCOMPARE(files("same", {{"Cool/Cool/a.dll", "x"}, {"Cool/plugins/b.dll", "x"}}, true).size(), 2);
 
+        QCOMPARE(files("menu", {{"ModMenu-1.2/BepInEx/plugins/Menu.dll", "x"}}, true), QStringList{"BepInEx/plugins/Menu.dll"});
+
         // A folder the game has itself says where the files go.
         game.loaderType = "Generic";
         QVERIFY(QDir().mkpath(game.installPath + "/Engine2"));

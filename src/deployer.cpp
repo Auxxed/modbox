@@ -128,7 +128,7 @@ bool splitWindowsPaths(const QString &folder) {
 
 // Many downloads put the mod in one more folder, such as "CoolMod-123-1-0/BepInEx/plugins/Cool.dll".
 // Takes that folder away when what is in it only makes sense one level up.
-void unwrap(const QString &folder, const QString &gameFolder) {
+void unwrap(const QString &folder, const GameEntry &game) {
     const QDir outer(folder);
     QStringList around;
     QString wrapper;
@@ -144,8 +144,10 @@ void unwrap(const QString &folder, const QString &gameFolder) {
                                         "bin", "engine", "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts", "melonloader", "userlibs", "userdata"};
     const QString lower = wrapper.toLower();
     // The Witcher 3 tells mods by modName and dlcName folders, and a game's own folder says where to go.
-    if (wrapper.isEmpty() || known.contains(lower) || lower.startsWith("bepinexpack") || lower.startsWith("mod") || lower.startsWith("dlc")
-        || (!gameFolder.isEmpty() && QFileInfo(gameFolder + "/" + Deployer::resolveCaseInsensitivePath(gameFolder, wrapper)).isDir()))
+    const bool isNamedMod = game.loaderType == "REDengine" && (lower.startsWith("mod") || lower.startsWith("dlc"));
+    if (wrapper.isEmpty() || known.contains(lower) || lower.startsWith("bepinexpack") || isNamedMod
+        || (!game.installPath.isEmpty()
+            && QFileInfo(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, wrapper)).isDir()))
         return;
     const QDir inner(outer.filePath(wrapper));
     const QFileInfoList inside = inner.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
@@ -1374,14 +1376,14 @@ bool Deployer::installFromPath(const GameEntry &game,
     if (srcInfo.isDir()) {
         if (!copyDirRecursive(localPath, unpacked, error))
             return false;
-        unwrap(unpacked, game.installPath);
+        unwrap(unpacked, game);
     } else if (isArchivePath(localPath)) {
         hash = sha256File(localPath);
         if (!extractArchive(localPath, unpacked, error))
             return false;
         if (const QString problem = notAMod(unpacked); !problem.isEmpty())
             return fail(problem);
-        unwrap(unpacked, game.installPath);
+        unwrap(unpacked, game);
     } else {
         hash = sha256File(localPath);
         if (!QFile::copy(localPath, unpacked + "/" + srcInfo.fileName()))
