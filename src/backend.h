@@ -463,5 +463,6 @@ private:
     QString m_updateCommunity;
     bool m_checkingUpdates = false;
     int m_pendingUpdateChecks = 0;
+    QString m_updateCheckGame;
     QStringList m_updateCheckErrors;
 };

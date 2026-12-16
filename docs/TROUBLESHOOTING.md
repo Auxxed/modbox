@@ -21,7 +21,7 @@ Work down this list and try the game after each step.
 1. **Finish the setup.** If there is a card at the top of **My Mods**, do what it says. When nothing is left to do, the top of a wide window says **Setup ready ✓**.
 2. **Click Play with Mods.** If the header says **Original (no mods)**, your mods are paused.
 3. **Close the game and click Re-apply mods** under **Advanced**. A game update can replace the files a mod needs.
-4. **Find out whether the mod loader starts.** Click **Open game folder** and look for its log:
+4. **Find out whether the mod loader starts.** In **Share & Settings**, click **Show what the mod loader said**. It shows the end of the log, where the mistakes usually are. You can also find the file yourself with **Open game folder**:
 
    | Loader | Log |
    |---|---|
@@ -196,4 +196,4 @@ modbox --version
 modbox proton "Valheim"
 ```
 
-Add the mod loader's log if there is one. Read it first: it can contain your user name and folder names.
+Add the mod loader's log if there is one. **Copy log** leaves out the name of your home folder, but read the rest before you share it.

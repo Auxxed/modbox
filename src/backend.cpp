@@ -2582,6 +2582,10 @@ void Backend::finishOneUpdateCheck(const QString &error) {
     m_checkingUpdates = false;
     m_pendingUpdateChecks = 0;
     emit profileStateChanged();
+    if (m_updateCheckGame != selectedGameId()) { // The answer is about a game that isn't on the screen any more
+        clearStatus();
+        return;
+    }
     const int count = outdatedModCount();
     if (count == 0 && !m_updateCheckErrors.isEmpty()) {
         setStatus(m_updateCheckErrors.first(), true);
@@ -2618,6 +2622,11 @@ void Backend::checkNextNexusUpdateGroup(quint64 generation) {
             return;
         }
         const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+        if (!answer.value("files").isArray()) { // Not an answer, so it doesn't say that everything is up to date
+            m_nexusUpdateQueue.clear();
+            finishOneUpdateCheck(tr("Can't reach Nexus Mods right now. Try again in a moment."));
+            return;
+        }
         for (const NexusUpdateTarget &t : group.mods) {
             const NexusFileUpdate found = findNexusReplacement(answer, t.installedFileId, t.installedVersion);
             if (!found.fileId.isEmpty())
@@ -2666,6 +2675,7 @@ void Backend::checkModUpdates() {
     const quint64 gen = ++m_nexusUpdateGen;
     m_nexusUpdateQueue = checkNexus ? nexusGroups : QList<NexusUpdateGroup>{};
     m_checkingUpdates = true;
+    m_updateCheckGame = g->id;
     m_pendingUpdateChecks = (checkTs ? 1 : 0) + (checkNexus ? 1 : 0);
     m_updateCheckErrors.clear();
     setStatus(tr("Looking for updates..."));

@@ -5247,6 +5247,57 @@ private slots:
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 
+    void anUpdateCheckOnlySaysWhatItKnows() {
+        QTemporaryDir dir;
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        for (const char *name : {"one", "two"})
+            QVERIFY(write(dir.filePath(QString(name) + "/SkyrimSE.exe"), "EXE"));
+        QVERIFY(write(dir.filePath("src/Data/Nice.esp"), "ESP"));
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n<html>Sorry!");
+                socket->disconnectFromHost();
+            });
+        });
+
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Two", dir.filePath("two"), "CreationEngine", "", "skyrimspecialedition", ""));
+        const QString other = backend.selectedGameId();
+        QVERIFY(backend.addCustomGame("One", dir.filePath("one"), "CreationEngine", "", "skyrimspecialedition", ""));
+        GameEntry game;
+        game.id = backend.selectedGameId();
+        game.installPath = dir.filePath("one");
+        game.loaderType = "CreationEngine";
+        ModEntry hint;
+        hint.id = "nexus-skyrimspecialedition-1-101";
+        hint.name = "Nice Mod";
+        hint.version = "1.0";
+        QVERIFY(Deployer(dir.filePath("data")).installFromPath(game, "Default", dir.filePath("src"), hint));
+        backend.rescanGames();
+        backend.selectGameById(game.id);
+        backend.setNexusUrl("http://127.0.0.1:" + QString::number(server.serverPort()));
+        backend.setNexusApiKey("key");
+
+        // A page that isn't the list of files says nothing about updates.
+        backend.checkModUpdates();
+        QTRY_VERIFY(backend.statusError());
+        QVERIFY2(backend.statusMessage().contains("Nexus"), qPrintable(backend.statusMessage()));
+
+        // Nor does an answer about one game say anything about the next one.
+        backend.checkModUpdates();
+        QCOMPARE(backend.statusMessage(), QString("Looking for updates..."));
+        backend.selectGameById(other);
+        QTest::qWait(300);
+        QVERIFY2(!backend.statusError() && !backend.statusMessage().contains("up to date"), qPrintable(backend.statusMessage()));
+        QVERIFY2(!backend.statusMessage().contains("Looking"), qPrintable(backend.statusMessage()));
+    }
+
     void nexusUpdateCheckFollowsFileUpdatesStrictly() {
         QTemporaryDir dir;
         const QString gameDir = dir.filePath("skyrim");
