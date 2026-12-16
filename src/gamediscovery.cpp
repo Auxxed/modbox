@@ -439,18 +439,23 @@ QString slugify(const QString &input) {
 DiscoveryPaths DiscoveryPaths::defaults() {
     DiscoveryPaths paths;
     const QString home = QDir::homePath();
-    if (QDir(home + "/.local/share/Steam").exists())
-        paths.steamRoot = home + "/.local/share/Steam";
-    else if (QDir(home + "/.steam/steam").exists())
-        paths.steamRoot = QFileInfo(home + "/.steam/steam").canonicalFilePath();
-    else
-        paths.steamRoot = home + "/.local/share/Steam";
+    // Where the distribution's own package, Flatpak and Snap keep things.
+    const auto firstThere = [&](const QStringList &places) {
+        for (const QString &place : places) {
+            if (QFileInfo::exists(home + place))
+                return home + place;
+        }
+        return home + places.first();
+    };
+    paths.steamRoot = firstThere({"/.local/share/Steam", "/.steam/steam", "/.steam/debian-installation",
+                                  "/.var/app/com.valvesoftware.Steam/.local/share/Steam", "/snap/steam/common/.local/share/Steam"});
+    if (const QString real = QFileInfo(paths.steamRoot).canonicalFilePath(); !real.isEmpty() && !paths.steamRoot.endsWith("/.local/share/Steam"))
+        paths.steamRoot = real;
 
     paths.omakadeDb = home + "/.local/share/omakade/library.sqlite3";
-    paths.heroicInstalledJson = home + "/.config/heroic/legendaryConfig/legendary/installed.json";
-    if (!QFileInfo::exists(paths.heroicInstalledJson))
-        paths.heroicInstalledJson = home + "/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json";
-    paths.lutrisDb = home + "/.local/share/lutris/pga.db";
+    paths.heroicInstalledJson = firstThere({"/.config/heroic/legendaryConfig/legendary/installed.json",
+                                            "/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json"});
+    paths.lutrisDb = firstThere({"/.local/share/lutris/pga.db", "/.var/app/net.lutris.Lutris/data/lutris/pga.db"});
     paths.customGamesJson = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/custom-games.json";
     return paths;
 }
@@ -609,6 +614,7 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
             if (!QFileInfo(exe).isFile() || !exe.open(QIODevice::ReadOnly))
                 continue;
             build.isUnity = true;
+            build.executable = name;
             const QByteArray head = exe.read(4096);
             if (head.startsWith("\x7f" "ELF")) {
                 // Native Linux builds can still be named .exe, so trust the header.
@@ -750,6 +756,53 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
         game->activeProfile = QStringLiteral("Default");
 }
 
+static QString findSteamCoverImage(const QString &steamRoot, const QString &appId, bool wantHero) {
+    if (steamRoot.isEmpty() || appId.isEmpty())
+        return {};
+    const QString cache = steamRoot + "/appcache/librarycache";
+    const QString subDir = cache + "/" + appId;
+    const QStringList directCandidates = wantHero
+        ? QStringList{
+              subDir + "/library_hero.jpg",
+              subDir + "/library_header.jpg",
+              subDir + "/header.jpg",
+              cache + "/" + appId + "_library_hero.jpg",
+              cache + "/" + appId + "_header.jpg",
+          }
+        : QStringList{
+              subDir + "/library_600x900.jpg",
+              subDir + "/library_capsule.jpg",
+              subDir + "/library_header.jpg",
+              subDir + "/header.jpg",
+              cache + "/" + appId + "_library_600x900.jpg",
+              cache + "/" + appId + "_header.jpg",
+          };
+    for (const QString &p : directCandidates) {
+        if (QFileInfo::exists(p))
+            return p;
+    }
+    // Modern Steam also nests localized art under <appid>/<sha1>/library_header.jpg or library_capsule.jpg.
+    QDir d(subDir);
+    if (d.exists()) {
+        const QStringList nestedNames = wantHero
+            ? QStringList{"library_hero.jpg", "library_header.jpg", "header.jpg"}
+            : QStringList{"library_capsule.jpg", "library_600x900.jpg", "library_header.jpg", "header.jpg"};
+        for (const QString &child : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            for (const QString &fileName : nestedNames) {
+                const QString cand = d.filePath(child + "/" + fileName);
+                if (QFileInfo::exists(cand))
+                    return cand;
+            }
+        }
+        // Fallback: any jpg inside <appid>/ (skipping *_blur.jpg).
+        for (const QString &jpg : d.entryList({"*.jpg", "*.png"}, QDir::Files)) {
+            if (!jpg.contains("blur", Qt::CaseInsensitive) && !jpg.contains("logo", Qt::CaseInsensitive))
+                return d.filePath(jpg);
+        }
+    }
+    return {};
+}
+
 QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
     QList<GameEntry> results;
     if (steamRoot.isEmpty() || !QDir(steamRoot).exists())
@@ -786,6 +839,8 @@ QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
             game.installPath = fullInstallPath;
             game.protonPrefix = findProtonPrefix(libraries, appId);
             game.isProton = !game.protonPrefix.isEmpty();
+            game.coverPath = findSteamCoverImage(steamRoot, appId, false);
+            game.heroCoverPath = findSteamCoverImage(steamRoot, appId, true);
             enrichMetadata(&game);
             results.append(game);
         }
@@ -1196,6 +1251,8 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
                 GameEntry &existing = combined[byId.value(g.id)];
                 if (existing.coverPath.isEmpty() && !g.coverPath.isEmpty())
                     existing.coverPath = g.coverPath;
+                if (existing.heroCoverPath.isEmpty())
+                    existing.heroCoverPath = g.heroCoverPath;
                 if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
                     existing.protonPrefix = g.protonPrefix;
                     existing.isProton = true;
@@ -1206,6 +1263,8 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
                 GameEntry &existing = combined[byCanonicalPath.value(keyPath)];
                 if (existing.coverPath.isEmpty() && !g.coverPath.isEmpty())
                     existing.coverPath = g.coverPath;
+                if (existing.heroCoverPath.isEmpty())
+                    existing.heroCoverPath = g.heroCoverPath;
                 if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
                     existing.protonPrefix = g.protonPrefix;
                     existing.isProton = true;

@@ -2,7 +2,9 @@
 
 #include <QList>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QVariantList>
 
@@ -32,8 +34,8 @@ public:
     static QList<ThunderstoreCommunity> parseThunderstoreCommunities(const QByteArray &jsonBytes,
                                                                      QString *nextLinkOut = nullptr);
 
-    // Parse Nexus v1 mod array JSON into StorePackage entries.
-    static QList<StorePackage> parseNexusCatalog(const QByteArray &jsonBytes, const QString &domain);
+    // Parse a Nexus search answer. Mods marked as adult are left out.
+    static QList<StorePackage> parseNexusGraphQLCatalog(const QByteArray &jsonBytes, const QString &domain);
 
     // Given a catalog and a target package fullName (e.g. "Author-Mod"), resolve the
     // full dependency chain in install order (dependencies first, target last).
@@ -56,8 +58,8 @@ public:
     static StorePackage bepInExFor(const UnityBuild &build);
     static StorePackage melonLoaderFor(const UnityBuild &build);
 
-    // Swaps packages that only work inside other mod managers, or only in 64-bit games, for
-    // the real thing.
+    // Swaps packages that only work inside other mod managers, only in 64-bit games or only in
+    // Windows games for the real thing.
     static StorePackage installable(const StorePackage &pkg, const UnityBuild &build = {});
 
     // Parse "Namespace-Name-1.2.3" dependency string into "Namespace-Name".
@@ -75,7 +77,9 @@ public:
 
     void fetchThunderstoreCommunities(bool forceRefresh = false);
     void fetchThunderstoreCatalog(const QString &communitySlug, bool forceRefresh = false);
-    void fetchNexusTrending(const QString &nexusDomain, const QString &apiKey);
+    // Mods of a game on Nexus, also without a key. A new search replaces one that is still running.
+    void fetchNexusCatalog(const QString &nexusDomain, const QString &query, const QString &sortBy);
+    void setNexusUrl(const QString &url) { m_nexusUrl = url; }
     void downloadToFile(const QString &url, const QString &destPath, const QVariantMap &context = {});
 
 signals:
@@ -91,4 +95,6 @@ private:
 
     QString m_cacheRoot;
     QNetworkAccessManager m_nam;
+    QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
+    QPointer<QNetworkReply> m_nexusReply;
 };

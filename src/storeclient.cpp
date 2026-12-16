@@ -106,6 +106,7 @@ QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &json
         pkg.latestVersion = latest.value("version_number").toString();
         pkg.description = latest.value("description").toString();
         pkg.downloadUrl = latest.value("download_url").toString();
+        pkg.iconUrl = latest.value("icon").toString();
 
         int totalDownloads = 0;
         for (const QJsonValue &v : versions)
@@ -126,7 +127,7 @@ QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &json
 QByteArray StoreClient::thunderstoreJson(const QList<StorePackage> &catalog) {
     QJsonArray out;
     for (const StorePackage &p : catalog) {
-        const QJsonObject latest{{"version_number", p.latestVersion}, {"description", p.description}, {"download_url", p.downloadUrl},
+        const QJsonObject latest{{"version_number", p.latestVersion}, {"description", p.description}, {"download_url", p.downloadUrl}, {"icon", p.iconUrl},
                                  {"downloads", p.downloads}, {"dependencies", QJsonArray::fromStringList(p.dependencies)}};
         out.append(QJsonObject{{"full_name", p.fullName}, {"name", p.name}, {"owner", p.owner}, {"package_url", p.packageUrl},
                                {"date_updated", p.dateUpdated}, {"rating_score", p.ratingScore}, {"is_deprecated", p.deprecated},
@@ -135,19 +136,16 @@ QByteArray StoreClient::thunderstoreJson(const QList<StorePackage> &catalog) {
     return QJsonDocument(out).toJson(QJsonDocument::Compact);
 }
 
-QList<StorePackage> StoreClient::parseNexusCatalog(const QByteArray &jsonBytes, const QString &domain) {
+QList<StorePackage> StoreClient::parseNexusGraphQLCatalog(const QByteArray &jsonBytes, const QString &domain) {
     QList<StorePackage> out;
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
-    if (!doc.isArray())
-        return out;
-
-    for (const QJsonValue &val : doc.array()) {
+    const QJsonObject root = QJsonDocument::fromJson(jsonBytes).object();
+    const QJsonArray nodes = root.value("data").toObject().value("mods").toObject().value("nodes").toArray();
+    for (const QJsonValue &val : nodes) {
         const QJsonObject obj = val.toObject();
-        const int modId = obj.value("mod_id").toInt();
+        const qint64 modId = obj.value("modId").toVariant().toLongLong();
         const QString name = obj.value("name").toString();
-        if (modId <= 0 || name.isEmpty())
+        if (modId <= 0 || name.isEmpty() || obj.value("adultContent").toBool())
             continue;
-
         StorePackage pkg;
         pkg.source = QStringLiteral("nexus");
         pkg.owner = obj.value("author").toString();
@@ -155,9 +153,10 @@ QList<StorePackage> StoreClient::parseNexusCatalog(const QByteArray &jsonBytes, 
         pkg.fullName = QStringLiteral("nexus-%1-%2").arg(domain).arg(modId);
         pkg.latestVersion = obj.value("version").toString("1.0.0");
         pkg.description = obj.value("summary").toString();
-        pkg.downloads = obj.value("mod_downloads").toInt();
-        pkg.ratingScore = obj.value("endorsement_count").toInt();
-        pkg.dateUpdated = obj.value("updated_time").toString();
+        pkg.downloads = obj.value("downloads").toInt();
+        pkg.ratingScore = obj.value("endorsements").toInt();
+        pkg.dateUpdated = obj.value("updatedAt").toString();
+        pkg.iconUrl = obj.value("thumbnailUrl").toString();
         pkg.packageUrl = QStringLiteral("https://www.nexusmods.com/%1/mods/%2").arg(domain).arg(modId);
         out.append(pkg);
     }
@@ -224,7 +223,7 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
     };
     if (has(QLatin1StringView("version.dll")) && has(QLatin1StringView("MelonLoader/")))
         return QStringLiteral("melonloader");
-    if (has(QLatin1StringView("winhttp.dll")) && has(QLatin1StringView("BepInEx/core/")))
+    if ((has(QLatin1StringView("winhttp.dll")) || has(QLatin1StringView("libdoorstop.so"))) && has(QLatin1StringView("BepInEx/core/")))
         return QStringLiteral("bepinex");
     return {};
 }
@@ -279,12 +278,21 @@ QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePacka
 
 StorePackage StoreClient::bepInExFor(const UnityBuild &build) {
     StorePackage pkg;
-    if (!build.isUnity || build.nativeLinux || (build.il2cpp && build.is32Bit))
+    if (!build.isUnity || (build.il2cpp && build.is32Bit))
         return pkg;
     pkg.owner = QStringLiteral("BepInEx");
     pkg.source = QStringLiteral("url");
     pkg.description = QStringLiteral("Unity mod loader installed by Modbox");
-    if (build.il2cpp) {
+    if (build.nativeLinux && build.il2cpp) {
+        pkg.name = QStringLiteral("BepInExPack_IL2CPP_Linux");
+        pkg.latestVersion = QStringLiteral("6.0.0-be.793");
+        pkg.downloadUrl = QStringLiteral("https://builds.bepinex.dev/projects/bepinex_be/793/BepInEx-Unity.IL2CPP-linux-x64-6.0.0-be.793%2Bdbc82f0.zip");
+    } else if (build.nativeLinux) {
+        pkg.name = QStringLiteral("BepInExPack_Linux");
+        pkg.latestVersion = QStringLiteral("5.4.23.6");
+        pkg.downloadUrl = QStringLiteral("https://github.com/BepInEx/BepInEx/releases/download/v%1/BepInEx_linux_%2_%1.zip")
+                              .arg(pkg.latestVersion, build.is32Bit ? QStringLiteral("x86") : QStringLiteral("x64"));
+    } else if (build.il2cpp) {
         pkg.name = QStringLiteral("BepInExPack_IL2CPP");
         pkg.latestVersion = QStringLiteral("6.0.788");
         pkg.downloadUrl = QStringLiteral("https://thunderstore.io/package/download/BepInEx/BepInExPack_IL2CPP/%1/").arg(pkg.latestVersion);
@@ -313,6 +321,15 @@ StorePackage StoreClient::melonLoaderFor(const UnityBuild &build) {
 }
 
 StorePackage StoreClient::installable(const StorePackage &pkg, const UnityBuild &build) {
+    // Thunderstore's BepInEx is for Windows. The Linux one keeps the name, so mods that depend on
+    // it still find it installed.
+    if (build.nativeLinux && loaderFamily(pkg.fullName) == "bepinex") {
+        StorePackage native = bepInExFor(build);
+        if (native.fullName.isEmpty())
+            return pkg;
+        native.fullName = pkg.fullName;
+        return native;
+    }
     // Thunderstore only carries the 64-bit build; the project's releases have both.
     if (build.is32Bit && pkg.fullName.compare("LavaGang-MelonLoader", Qt::CaseInsensitive) == 0) {
         StorePackage x86 = pkg;
@@ -500,48 +517,47 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
     });
 }
 
-void StoreClient::fetchNexusTrending(const QString &nexusDomain, const QString &apiKey) {
+void StoreClient::fetchNexusCatalog(const QString &nexusDomain, const QString &query, const QString &sortBy) {
     const QString domain = nexusDomain.trimmed().toLower();
+    if (m_nexusReply)
+        m_nexusReply->abort();
     if (domain.isEmpty()) {
-        emit catalogUnavailable(QStringLiteral("nexus"), QString(),
-                                QStringLiteral("Set a Nexus Mods game domain in Share & Settings to browse Nexus Mods here."));
-        return;
-    }
-    if (apiKey.trimmed().isEmpty()) {
-        emit catalogUnavailable(QStringLiteral("nexus"), domain,
-                                QStringLiteral("Add your free Nexus Mods personal API key in Share & Settings — or click Open on Nexus Mods to download and drop mods directly into Modbox."));
+        emit catalogUnavailable(QStringLiteral("nexus"), QString(), tr("Modbox doesn't know this game's page on Nexus Mods. You can fill it in under Share & Settings."));
         return;
     }
 
-    const QUrl url(QStringLiteral("https://api.nexusmods.com/v1/games/%1/mods/trending.json").arg(domain));
-    QNetworkRequest req(url);
+    const QString name = query.trimmed();
+    const bool search = name.size() >= 2; // Nexus finds nothing for a single letter
+    const QString sort = sortBy == "rating" ? QStringLiteral("endorsements") : sortBy == "updated" ? QStringLiteral("updatedAt") : QStringLiteral("downloads");
+    QJsonObject variables{{"domain", domain}};
+    if (search)
+        variables.insert("name", name);
+    const QString question = QStringLiteral("query($domain: String!%1) { mods(filter: { gameDomainName: { value: $domain }, adultContent: { value: false }%2 }, "
+                                            "count: 50, sort: { %3: { direction: DESC } }) { nodes { modId name summary version author "
+                                            "endorsements downloads thumbnailUrl adultContent updatedAt } } }")
+                                 .arg(search ? ", $name: String!" : "", search ? ", name: { value: $name, op: WILDCARD }" : "", sort);
+
+    QNetworkRequest req(QUrl(m_nexusUrl + "/v2/graphql"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
-    req.setRawHeader("apikey", apiKey.trimmed().toUtf8());
     req.setTransferTimeout(15000);
-
     auto locker = std::make_shared<QEventLoopLocker>();
-    QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, domain, locker]() {
+    QNetworkReply *reply = m_nam.post(req, QJsonDocument(QJsonObject{{"query", question}, {"variables", variables}}).toJson(QJsonDocument::Compact));
+    m_nexusReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, domain, search, locker] {
         reply->deleteLater();
-        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply != m_nexusReply || reply->error() == QNetworkReply::OperationCanceledError)
+            return; // A newer search took its place
         const QByteArray body = reply->readAll();
-        if (reply->error() != QNetworkReply::NoError) {
-            if (httpStatus == 401 || httpStatus == 403) {
-                emit catalogUnavailable(QStringLiteral("nexus"), domain,
-                                        QStringLiteral("Nexus Mods rejected the API key. Double-check it in Share & Settings, or open Nexus in your browser."));
-                return;
-            }
-            if (isUnavailableCommunityError(httpStatus, body)) {
-                emit catalogUnavailable(QStringLiteral("nexus"), domain,
-                                        QStringLiteral("No Nexus Mods page found for '%1'.").arg(domain));
-                return;
-            }
-            emit catalogError(QStringLiteral("nexus"),
-                              domain,
-                              QStringLiteral("Could not reach Nexus Mods right now (%1).").arg(reply->errorString()));
+        if (reply->error() != QNetworkReply::NoError || !QJsonDocument::fromJson(body).object().value("data").isObject()) {
+            emit catalogError(QStringLiteral("nexus"), domain, tr("Can't reach Nexus Mods right now. Try again in a moment."));
             return;
         }
-        emit catalogReady(QStringLiteral("nexus"), domain, parseNexusCatalog(body, domain));
+        const QList<StorePackage> found = parseNexusGraphQLCatalog(body, domain);
+        if (found.isEmpty() && !search)
+            emit catalogUnavailable(QStringLiteral("nexus"), domain, tr("Nexus Mods has no mods for this game."));
+        else
+            emit catalogReady(QStringLiteral("nexus"), domain, found);
     });
 }
 

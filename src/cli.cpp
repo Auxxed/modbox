@@ -570,11 +570,12 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             err << dep.message << "\n";
             return 1;
         }
-        if (!game.customLaunchCommand.isEmpty()) {
-            QProcess::startDetached("/bin/sh", {"-c", game.customLaunchCommand}, game.installPath);
-        } else if (!game.appId.isEmpty() && game.source == "Steam") {
-            QProcess::startDetached("steam", {"-applaunch", game.appId});
-        } else {
+        const Backend::Started started = Backend::startGame(game, prof);
+        if (started == Backend::Started::NeedsSteam) {
+            err << "Open Steam first.\n";
+            return 1;
+        }
+        if (started == Backend::Started::No) {
             err << "No launch command configured for " << game.title << ". Set one in Modbox Share & Settings.\n";
             return 1;
         }

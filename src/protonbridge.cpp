@@ -1,5 +1,7 @@
 #include "protonbridge.h"
 
+#include "gamediscovery.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -451,7 +453,10 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
         }
     }
 
-    r.detectedDlls = (profile.isVanilla || (deployedFiles.isEmpty() && !hasOnDiskLoader))
+    // BepInEx in a Linux game starts through its own script and has nothing to do with Wine.
+    const bool nativeLoader = !profile.isVanilla && deployedFiles.contains("run_bepinex.sh") && GameDiscovery::inspectUnity(game.installPath).nativeLinux;
+
+    r.detectedDlls = (profile.isVanilla || nativeLoader || (deployedFiles.isEmpty() && !hasOnDiskLoader))
                          ? QStringList()
                          : detectDllOverridesFromFiles(deployedFiles, game.loaderType);
 
@@ -466,7 +471,9 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
     r.effectiveOverrides = combined;
 
     const QString ovStr = formatWineDllOverrides(combined);
-    if (!ovStr.isEmpty())
+    if (nativeLoader)
+        r.steamLaunchOption = QStringLiteral("./run_bepinex.sh %command%");
+    else if (!ovStr.isEmpty())
         r.steamLaunchOption = QStringLiteral("WINEDLLOVERRIDES=\"%1\" %command%").arg(ovStr);
     else
         r.steamLaunchOption = QStringLiteral("%command%");
@@ -485,6 +492,8 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
                                || (!game.installPath.isEmpty() && !QDir(game.installPath).entryList({"*.exe"}, QDir::Files).isEmpty());
     if (profile.isVanilla)
         r.summary = tr("The original game needs no setup.");
+    else if (nativeLoader)
+        r.summary = tr("This is the Linux version, which needs no Proton. Play with Mods starts it with mods; to do that from Steam too, copy the launch option.");
     else if (!isWindowsGame)
         r.summary = tr("This game runs without Proton, so there is nothing to set up.");
     else if (r.steamLaunchWired)

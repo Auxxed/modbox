@@ -104,6 +104,71 @@ bool isMetadataBoilerplateFile(const QString &rel) {
         || lower == "changelog.md" || lower == "license" || lower == "license.txt";
 }
 
+// Some archives made on Windows have "folder\\file" as the name of a single file.
+bool splitWindowsPaths(const QString &folder) {
+    QStringList joined;
+    QDirIterator it(folder, {"*\\\\*"}, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        joined << it.next();
+    for (const QString &path : std::as_const(joined)) {
+        const QString parent = QFileInfo(path).absolutePath();
+        QString name = QFileInfo(path).fileName().replace('\\', '/');
+        while (name.startsWith('/'))
+            name.remove(0, 1);
+        const QString target = parent + "/" + name;
+        if (!isSafeRelativePath(name)) {
+            if (!QFile::remove(path))
+                return false;
+        } else if (QFileInfo::exists(target) || !QDir().mkpath(QFileInfo(target).absolutePath()) || !QFile::rename(path, target)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Many downloads put the mod in one more folder, such as "CoolMod-123-1-0/BepInEx/plugins/Cool.dll".
+// Takes that folder away when what is in it only makes sense one level up.
+void unwrap(const QString &folder, const QString &gameFolder) {
+    const QDir outer(folder);
+    QStringList around;
+    QString wrapper;
+    for (const QFileInfo &entry : outer.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+        if (entry.isDir() && wrapper.isEmpty())
+            wrapper = entry.fileName();
+        else if (entry.isDir() || !isMetadataBoilerplateFile(entry.fileName()))
+            return;
+        else
+            around << entry.fileName().toLower();
+    }
+    static const QSet<QString> known = {"bepinex", "plugins", "patchers", "config", "monomod", "core", "mods", "dlc", "r6", "red4ext", "archive",
+                                        "bin", "engine", "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts", "melonloader", "userlibs", "userdata"};
+    const QString lower = wrapper.toLower();
+    // The Witcher 3 tells mods by modName and dlcName folders, and a game's own folder says where to go.
+    if (wrapper.isEmpty() || known.contains(lower) || lower.startsWith("bepinexpack") || lower.startsWith("mod") || lower.startsWith("dlc")
+        || (!gameFolder.isEmpty() && QFileInfo(gameFolder + "/" + Deployer::resolveCaseInsensitivePath(gameFolder, wrapper)).isDir()))
+        return;
+    const QDir inner(outer.filePath(wrapper));
+    const QFileInfoList inside = inner.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+    const bool isRoot = std::any_of(inside.cbegin(), inside.cend(), [](const QFileInfo &entry) {
+        static const QSet<QString> folders = {"bepinex", "plugins", "patchers", "config", "r6", "red4ext", "archive", "bin", "mods", "ue4ss", "mod", "pak", "melonloader"};
+        static const QSet<QString> files = {"winhttp.dll", "version.dll", "dwmapi.dll", "doorstop_config.ini", "run_bepinex.sh"};
+        const QString name = entry.fileName().toLower();
+        return entry.isDir() ? folders.contains(name) : files.contains(name) || name.endsWith(".pak") || name.endsWith(".asi");
+    });
+    if (!isRoot)
+        return;
+    // Under a name nothing inside can have, so a folder with the wrapper's own name fits too.
+    const QString aside = folder + "/.modbox-unwrap";
+    if (!QDir().rename(inner.absolutePath(), aside))
+        return;
+    for (const QFileInfo &entry : inside) {
+        const QString target = folder + "/" + entry.fileName();
+        if (!QFileInfo::exists(target))
+            QDir().rename(aside + "/" + entry.fileName(), target);
+    }
+    QDir(aside).removeRecursively();
+}
+
 // Waits until a file or folder is really on the disk.
 bool flushToDisk(const QString &path) {
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
@@ -699,6 +764,8 @@ Deployer::Unpacked Deployer::unpack(const QString &archivePath, const QString &d
         if (!QFile::remove(entry))
             return Unpacked::Damaged;
     }
+    if (!splitWindowsPaths(destDir))
+        return Unpacked::Damaged;
     return hasFiles ? Unpacked::Yes : Unpacked::Damaged;
 }
 
@@ -987,8 +1054,9 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     const QString unrealWin64 = findUnrealWin64Dir(game.installPath);
     auto stagedHas = [&](const QString &path) { return stagedFiles.contains(path, Qt::CaseInsensitive); };
 
-    // BepInEx's own release zip: its DLL has to sit next to the game's exe to load at all.
-    if (stagedHas("winhttp.dll") && stagedHas("doorstop_config.ini")) {
+    // BepInEx's own release zip, for Windows and for Linux games: it has to sit next to the game's
+    // program to load at all.
+    if ((stagedHas("winhttp.dll") && stagedHas("doorstop_config.ini")) || (stagedHas("libdoorstop.so") && stagedHas("run_bepinex.sh"))) {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("bepinex");
         for (const QString &f : stagedFiles) {
@@ -1303,17 +1371,22 @@ bool Deployer::installFromPath(const GameEntry &game,
     if (srcInfo.isDir()) {
         if (!copyDirRecursive(localPath, unpacked, error))
             return false;
+        unwrap(unpacked, game.installPath);
     } else if (isArchivePath(localPath)) {
         hash = sha256File(localPath);
         if (!extractArchive(localPath, unpacked, error))
             return false;
         if (const QString problem = notAMod(unpacked); !problem.isEmpty())
             return fail(problem);
+        unwrap(unpacked, game.installPath);
     } else {
         hash = sha256File(localPath);
         if (!QFile::copy(localPath, unpacked + "/" + srcInfo.fileName()))
             return fail(tr("Couldn't copy %1.").arg(srcInfo.fileName()));
     }
+    // BepInEx's start script for Linux games, for people who start the game from Steam.
+    if (const QString script = unpacked + "/run_bepinex.sh"; QFileInfo(script).isFile())
+        QFile::setPermissions(script, QFile::permissions(script) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
 
     // Parse Thunderstore manifest.json inside the archive if present.
     ModEntry mod = metadataHint;

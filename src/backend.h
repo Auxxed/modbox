@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <memory>
@@ -37,6 +38,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap pendingLink READ pendingLink NOTIFY pendingLinkChanged)
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
+    Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
     Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
 
@@ -99,6 +101,7 @@ public:
     QVariantMap pendingLink() const;
     QString modSetupSummary() const;
     QVariantList mods() const;
+    int outdatedModCount() const;
     QVariantMap protonReport() const;
     QStringList manualOverrides() const; // Added by hand to this pack
 
@@ -116,7 +119,7 @@ public:
     QString storeUnavailableReason() const { return m_storeUnavailableReason; }
     QString storeStatus() const { return m_storeStatus; }
 
-    QStringList configFiles() const { return m_configFiles; }
+    QStringList configFiles() const;
     QStringList configFileLabels() const;
     int selectedConfigIndex() const { return m_selectedConfigIndex; }
     void setSelectedConfigIndex(int index);
@@ -130,7 +133,10 @@ public:
     QString lastBundlePath() const { return m_lastBundlePath; }
     // Where profile codes and the mods in shared packs come from. Tests point it at their own server.
     void setThunderstoreUrl(const QString &url) { m_thunderstoreUrl = url; }
-    void setNexusUrl(const QString &url) { m_nexusUrl = url; }
+    void setNexusUrl(const QString &url) {
+        m_nexusUrl = url;
+        m_store.setNexusUrl(url);
+    }
 
     bool autoPatchProton() const { return m_autoPatchProton; }
     void setAutoPatchProton(bool enabled);
@@ -148,6 +154,10 @@ public:
     static QList<GameEntry> gamesWithState(const DiscoveryPaths &paths, const Deployer &deployer);
     // Adds a game by hand, or changes one, unless its folder or name already belongs to another.
     static bool saveCustomGame(const DiscoveryPaths &paths, const Deployer &deployer, GameEntry *game, QString *error);
+    // Starts a game with or without its mods. NeedsSteam: Steam isn't running, and has to be.
+    enum class Started { No, Yes, NeedsSteam };
+    static Started startGame(const GameEntry &game, const QString &profile);
+    static bool isNewerVersion(const QString &have, const QString &latest);
     static QString loaderTypeIn(const GameModState &state, const QString &current);
     Q_INVOKABLE void rescanGames();
     Q_INVOKABLE void selectGameById(const QString &gameId);
@@ -183,6 +193,11 @@ public:
     // Storefront actions
     Q_INVOKABLE void refreshStore(bool forceRefresh = false);
     Q_INVOKABLE void installStorePackage(const QString &fullName);
+    // Downloads a mod from the Nexus list, or opens its page where Nexus wants a click there.
+    Q_INVOKABLE void installNexusMod(const QString &packageUrl, const QString &fullName, const QString &name);
+    Q_INVOKABLE void checkModUpdates();
+    Q_INVOKABLE void updateMod(const QString &modId);
+    Q_INVOKABLE void updateAllMods();
     Q_INVOKABLE void runOneClickSetup();
     Q_INVOKABLE void loadThunderstoreCommunities();
     Q_INVOKABLE void unlinkThunderstore();
@@ -349,5 +364,18 @@ private:
     // Names of the mods in this pack that are on and say they need this one.
     static QStringList neededBy(const ProfileEntry &pack, const QString &modId);
     QNetworkReply *askNexus(const QString &path, const QString &query = {});
+    void downloadFromNexus(NexusLink link, const QString &profile);
+    QTimer m_nexusSearchTimer;
     QFileSystemWatcher m_stateWatcher;
+
+    // Puts packages into the download queue, except those that are only needed and already there.
+    int queueChain(const GameEntry &game, const QList<StorePackage> &chain, const QStringList &wanted);
+    void setUpdateCatalog(const QString &community, const QList<StorePackage> &packages);
+    void loadUpdateCatalog();
+    void updateMods(const QStringList &ids);
+    StorePackage update(const ModEntry &mod, const UnityBuild &build) const; // The newer version, or an empty package
+    QList<StorePackage> m_updateCatalog; // Thunderstore's newest for the selected game
+    QHash<QString, qsizetype> m_updateIndex;
+    QString m_updateCommunity;
+    bool m_checkingUpdates = false;
 };
