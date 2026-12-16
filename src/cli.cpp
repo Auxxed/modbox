@@ -771,8 +771,10 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
                         }
                     }
                 }
-                if (hasPlugin && (g.protonPrefix.isEmpty() || !QDir(g.protonPrefix).exists())) {
-                    issues << QStringLiteral("The mods aren't turned on in %1 yet. Start the game once, quit it, then run modbox deploy.").arg(shown(g.title));
+                if (hasPlugin && (g.protonPrefix.isEmpty() || !QFileInfo::exists(g.protonPrefix + "/user.reg"))) {
+                    issues << (g.isCustom && g.protonPrefix.isEmpty()
+                                   ? QStringLiteral("The mods aren't turned on in %1 yet.").arg(shown(g.title))
+                                   : QStringLiteral("The mods aren't turned on in %1 yet. Start the game once, quit it, then run modbox deploy.").arg(shown(g.title)));
                 }
                 // Check for missing master plugins in deployed Data/ files.
                 const QDir dataDir(g.installPath + "/" + Deployer::resolveCaseInsensitivePath(g.installPath, "Data"));
