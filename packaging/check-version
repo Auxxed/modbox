@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+# Every place that names the version has to agree before a release:
+#   packaging/check-version          the files agree with each other
+#   packaging/check-version v0.1.0   and with this tag
+root="$(cd "$(dirname "$0")/.." && pwd)"
+version="$(sed -nE 's/^project\(modbox VERSION ([0-9.]+) .*/\1/p' "$root/CMakeLists.txt")"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "No x.y.z version in CMakeLists.txt" >&2; exit 1; }
+
+status=0
+expect() { # <where> <found>
+  if [[ "$2" != "$version" ]]; then
+    echo "$1 says '$2', but CMakeLists.txt says '$version'" >&2
+    status=1
+  fi
+}
+expect packaging/PKGBUILD "$(sed -nE 's/^pkgver=(.*)/\1/p' "$root/packaging/PKGBUILD")"
+expect plugin/manifest.json "$(sed -nE 's/^  "version": "(.*)",/\1/p' "$root/plugin/manifest.json")"
+expect "share/io.github.auxxed.modbox.metainfo.xml (newest release)" \
+  "$(sed -nE 's/.*<release version="([^"]+)".*/\1/p' "$root/share/io.github.auxxed.modbox.metainfo.xml" | head -n 1)"
+(( $# == 0 )) || expect "The tag" "${1#v}"
+(( status == 0 )) && echo "$version"
+exit "$status"

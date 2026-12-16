@@ -1,0 +1,51 @@
+# Maintainer: Auxxed <258121273+Auxxed@users.noreply.github.com>
+#
+# Not called "modbox": the AUR has an unrelated game by that name, and AUR
+# helpers would offer it as an update to this package.
+
+pkgname=modbox-mod-manager
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Game mod manager for Omarchy: sets up mod loaders, adds mods and switches between packs'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Auxxed/modbox'
+license=('MIT')
+depends=(
+  'bash'               # runs a game's own launch command
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libarchive'         # bsdtar unpacks mods and builds shared packs
+  'libglvnd'
+  'qt6-base'           # includes the Wayland and SQLite plugins
+  'qt6-declarative'
+  'qt6-svg'            # the window icon
+  'xdg-utils'          # opens web pages and game folders
+)
+makedepends=('cmake')
+checkdepends=('ttf-dejavu')
+optdepends=(
+  '7zip: unpack .7z and .rar mods that bsdtar cannot read'
+  'steam: start Steam games from Modbox'
+  'lutris: start Lutris games from Modbox'
+)
+conflicts=('modbox')
+options=('!debug')
+source=("modbox-$pkgver.tar.gz::$url/releases/download/v$pkgver/modbox-$pkgver.tar.gz")
+sha256sums=('SKIP') # packaging/build-release fills this in for each release
+
+build() {
+  cmake -S "modbox-$pkgver" -B build -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr -Wno-dev
+  cmake --build build
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  mv "$pkgdir/usr/share/licenses/modbox/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/"
+  rmdir "$pkgdir/usr/share/licenses/modbox"
+}

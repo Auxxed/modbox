@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.auxxed.modbox</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Modbox</name>
+  <summary>Set up, add and switch game mods</summary>
+  <summary xml:lang="da">Gør spil klar til mods, tilføj dem og skift mellem dem</summary>
+  <summary xml:lang="ar">إعداد تعديلات الألعاب وإضافتها والتبديل بينها</summary>
+  <developer id="io.github.auxxed">
+    <name>Auxxed</name>
+  </developer>
+  <description>
+    <p>Modbox finds the games on your computer, sets up the mod loader a game needs, and keeps your mods in packs you can switch between.</p>
+    <ul>
+      <li>Finds games from Steam, Heroic, Lutris and Omakade, or any folder you add</li>
+      <li>Browses Thunderstore and installs a mod together with everything it needs</li>
+      <li>Adds mod files you downloaded yourself when you drop them on the window</li>
+      <li>Links mods into the game and moves the original files aside, so you can go back to the unmodded game</li>
+    </ul>
+    <p>Modbox is an independent project and is not affiliated with Thunderstore, Nexus Mods or Valve.</p>
+  </description>
+  <launchable type="desktop-id">modbox.desktop</launchable>
+  <icon type="stock">modbox</icon>
+  <url type="homepage">https://github.com/Auxxed/modbox</url>
+  <url type="bugtracker">https://github.com/Auxxed/modbox/issues</url>
+  <url type="help">https://github.com/Auxxed/modbox/blob/master/docs/TROUBLESHOOTING.md</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/Auxxed/modbox/master/docs/screenshot.png</image>
+      <caption>A game's mods, each with its own switch</caption>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <provides>
+    <binary>modbox</binary>
+    <mediatype>x-scheme-handler/nxm</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-15">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

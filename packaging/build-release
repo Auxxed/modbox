@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+
+# Builds everything a release needs from the committed tree into <folder>: the
+# source tarball, a PKGBUILD with its checksum, the package and SHA256SUMS.
+# makepkg runs the tests and refuses to run as root. Publishes nothing.
+#   packaging/build-release <folder> [makepkg options]
+root="$(cd "$(dirname "$0")/.." && pwd)"
+(( $# > 0 )) || { echo "Usage: packaging/build-release <folder> [makepkg options]" >&2; exit 2; }
+mkdir -p "$1"
+out="$(cd "$1" && pwd)"
+shift
+[[ -z "$(ls -A "$out")" ]] || { echo "$out is not empty" >&2; exit 1; }
+
+version="$("$root/packaging/check-version")"
+tarball="modbox-$version.tar.gz"
+git -C "$root" archive --format=tar.gz --prefix="modbox-$version/" -o "$out/$tarball" HEAD
+sum="$(sha256sum "$out/$tarball" | cut -d ' ' -f 1)"
+sed -E "s/^sha256sums=.*/sha256sums=('$sum')/" "$root/packaging/PKGBUILD" > "$out/PKGBUILD"
+grep -qF "$sum" "$out/PKGBUILD" || { echo "Could not set the checksum in PKGBUILD" >&2; exit 1; }
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+# The tarball sits next to PKGBUILD, so makepkg uses it instead of downloading.
+(cd "$out" && PKGDEST="$out" SRCDEST="$out" BUILDDIR="$work" makepkg --cleanbuild "$@")
+(cd "$out" && sha256sum -- "$tarball" PKGBUILD *.pkg.tar.zst > SHA256SUMS && cat SHA256SUMS)
