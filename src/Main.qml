@@ -49,6 +49,7 @@ ApplicationWindow {
                                    || addGameDialog.opened
                                    || newProfileDialog.opened
                                    || installModDialog.opened
+                                   || (mode === 0 && modsPage.filterFocused)
                                    || (mode === 1 && browsePage.searchFocused)
                                    || (mode === 2 && settingsSharePage.typingInFields)
 
@@ -139,6 +140,7 @@ ApplicationWindow {
                             clip: true
                             contentWidth: width
                             contentHeight: sidebarListCol.implicitHeight
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                             ColumnLayout {
                                 id: sidebarListCol
@@ -160,58 +162,106 @@ ApplicationWindow {
                                 Repeater {
                                     model: backend.moddableGames
                                     delegate: Rectangle {
+                                        id: modGameRow
                                         required property var modelData
                                         readonly property bool selected: modelData.id === backend.selectedGameId
                                         Layout.fillWidth: true
-                                        implicitHeight: 54
-                                        radius: Math.min(4, theme.radius)
+                                        implicitHeight: 56
+                                        radius: Math.min(6, theme.radius)
                                         color: selected
-                                               ? (theme.colors.selection || "#2c2c2c")
-                                               : "transparent"
+                                               ? Qt.alpha(theme.accent, theme.light ? 0.16 : 0.22)
+                                               : (modGameHover.containsMouse ? Qt.alpha(theme.foreground, theme.light ? 0.06 : 0.07) : "transparent")
 
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.selectGameById(modelData.id)
+                                        Behavior on color { ColorAnimation { duration: 110 } }
+
+                                        // Crisp accent indicator bar on selected game
+                                        Rectangle {
+                                            visible: modGameRow.selected
+                                            width: 3
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.topMargin: 8
+                                            anchors.bottomMargin: 8
+                                            radius: 2
+                                            color: theme.accent
                                         }
 
-                                        ColumnLayout {
+                                        MouseArea {
+                                            id: modGameHover
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.selectGameById(modGameRow.modelData.id)
+                                        }
+
+                                        RowLayout {
                                             anchors.fill: parent
                                             anchors.leftMargin: 10
                                             anchors.rightMargin: 10
-                                            anchors.topMargin: 7
-                                            anchors.bottomMargin: 7
-                                            spacing: 2
+                                            anchors.topMargin: 8
+                                            anchors.bottomMargin: 8
+                                            spacing: 10
 
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 6
+                                            // Game cover thumbnail or clean initial monogram
+                                            Rectangle {
+                                                Layout.preferredWidth: 36
+                                                Layout.preferredHeight: 36
+                                                radius: Math.min(5, theme.radius)
+                                                clip: true
+                                                color: Qt.alpha(theme.accent, theme.light ? 0.14 : 0.18)
+
                                                 Label {
-                                                    Layout.fillWidth: true
-                                                    text: modelData.title
-                                                    font.pixelSize: 14
-                                                    font.bold: selected
-                                                    elide: Text.ElideRight
+                                                    anchors.centerIn: parent
+                                                    visible: sideCover.status !== Image.Ready
+                                                    text: (modGameRow.modelData.title || "?").charAt(0).toUpperCase()
+                                                    font.pixelSize: 15
+                                                    font.bold: true
+                                                    color: theme.accent
                                                 }
-                                                Rectangle {
-                                                    visible: modelData.enabledModCount > 0 && modelData.activeProfile !== "Vanilla"
-                                                    Layout.preferredWidth: 8
-                                                    Layout.preferredHeight: 8
-                                                    radius: 4
-                                                    color: theme.colors.green || theme.accent
+                                                Image {
+                                                    id: sideCover
+                                                    anchors.fill: parent
+                                                    asynchronous: true
+                                                    fillMode: Image.PreserveAspectCrop
+                                                    source: modGameRow.modelData.coverPath ? ("file://" + modGameRow.modelData.coverPath) : ""
                                                 }
                                             }
 
-                                            Label {
+                                            ColumnLayout {
                                                 Layout.fillWidth: true
-                                                font.pixelSize: 11
-                                                elide: Text.ElideRight
-                                                color: modelData.enabledModCount > 0 && modelData.activeProfile !== "Vanilla"
-                                                       ? (theme.colors.green || theme.accent)
-                                                       : (theme.colors.muted || theme.foreground)
-                                                text: modelData.enabledModCount > 0 && modelData.activeProfile !== "Vanilla"
-                                                      ? qsTr("%Ln mods on", "", modelData.enabledModCount)
-                                                      : (modelData.modHubLabel || "")
+                                                spacing: 2
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modGameRow.modelData.title
+                                                        font.pixelSize: 13
+                                                        font.bold: modGameRow.selected
+                                                        elide: Text.ElideRight
+                                                    }
+                                                    Rectangle {
+                                                        visible: modGameRow.modelData.enabledModCount > 0 && modGameRow.modelData.activeProfile !== "Vanilla"
+                                                        Layout.preferredWidth: 8
+                                                        Layout.preferredHeight: 8
+                                                        radius: 4
+                                                        color: theme.colors.green || theme.accent
+                                                    }
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    font.pixelSize: 11
+                                                    elide: Text.ElideRight
+                                                    color: modGameRow.modelData.enabledModCount > 0 && modGameRow.modelData.activeProfile !== "Vanilla"
+                                                           ? (theme.colors.green || theme.accent)
+                                                           : (theme.colors.muted || theme.foreground)
+                                                    text: modGameRow.modelData.enabledModCount > 0 && modGameRow.modelData.activeProfile !== "Vanilla"
+                                                          ? qsTr("%Ln mods on", "", modGameRow.modelData.enabledModCount)
+                                                          : (modGameRow.modelData.modHubLabel || "")
+                                                }
                                             }
                                         }
                                     }
@@ -243,20 +293,25 @@ ApplicationWindow {
                                 Repeater {
                                     model: (win.showOtherGames || backend.gameFilter !== "") ? backend.otherGames : []
                                     delegate: Rectangle {
+                                        id: otherGameRow
                                         required property var modelData
                                         readonly property bool selected: modelData.id === backend.selectedGameId
                                         Layout.fillWidth: true
                                         implicitHeight: 50
-                                        radius: Math.min(4, theme.radius)
+                                        radius: Math.min(6, theme.radius)
                                         color: selected
-                                               ? (theme.colors.selection || "#2c2c2c")
-                                               : "transparent"
-                                        opacity: selected ? 1.0 : 0.72
+                                               ? Qt.alpha(theme.accent, theme.light ? 0.14 : 0.18)
+                                               : (otherGameHover.containsMouse ? Qt.alpha(theme.foreground, theme.light ? 0.05 : 0.06) : "transparent")
+                                        opacity: selected ? 1.0 : 0.78
+
+                                        Behavior on color { ColorAnimation { duration: 110 } }
 
                                         MouseArea {
+                                            id: otherGameHover
                                             anchors.fill: parent
+                                            hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: backend.selectGameById(modelData.id)
+                                            onClicked: backend.selectGameById(otherGameRow.modelData.id)
                                         }
 
                                         ColumnLayout {
@@ -269,14 +324,14 @@ ApplicationWindow {
 
                                             Label {
                                                 Layout.fillWidth: true
-                                                text: modelData.title
+                                                text: otherGameRow.modelData.title
                                                 font.pixelSize: 13
-                                                font.bold: selected
+                                                font.bold: otherGameRow.selected
                                                 elide: Text.ElideRight
                                             }
                                             Label {
                                                 Layout.fillWidth: true
-                                                text: modelData.modHubLabel || ""
+                                                text: otherGameRow.modelData.modHubLabel || ""
                                                 font.pixelSize: 11
                                                 color: theme.colors.muted || theme.foreground
                                                 elide: Text.ElideRight
@@ -302,7 +357,7 @@ ApplicationWindow {
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
-                    color: theme.colors.selection || "#333333"
+                    color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
                 }
 
                 // Right Main Area
@@ -311,26 +366,82 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     spacing: 0
 
-                    // Clean, Calm Game Header
+                    // Hero Game Header with subtle cover backdrop & clean underline tab bar
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: heroCol.implicitHeight + 28
+                        implicitHeight: heroCol.implicitHeight + 24
                         visible: backend.games.length > 0
+                        clip: true
                         color: theme.background
+
+                        // Soft atmospheric hero cover artwork behind header
+                        Image {
+                            id: heroBg
+                            anchors.fill: parent
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectCrop
+                            opacity: theme.light ? 0.12 : 0.22
+                            source: {
+                                const h = backend.currentGame.heroCoverPath || backend.currentGame.coverPath || ""
+                                return h !== "" ? ("file://" + h) : ""
+                            }
+                        }
+
+                        // Gradient scrim guarantees 100% readable typography on both dark and light themes
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: heroBg.status === Image.Ready
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Qt.alpha(theme.background, 0.45) }
+                                GradientStop { position: 0.7; color: Qt.alpha(theme.background, 0.88) }
+                                GradientStop { position: 1.0; color: theme.background }
+                            }
+                        }
 
                         ColumnLayout {
                             id: heroCol
-                            anchors.fill: parent
-                            anchors.margins: 18
-                            spacing: 12
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.leftMargin: 20
+                            anchors.rightMargin: 20
+                            anchors.topMargin: 18
+                            spacing: 14
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 12
+                                spacing: 14
+
+                                // Crisp game art badge beside title
+                                Rectangle {
+                                    Layout.preferredWidth: 52
+                                    Layout.preferredHeight: 52
+                                    radius: Math.min(8, theme.radius)
+                                    clip: true
+                                    color: Qt.alpha(theme.accent, theme.light ? 0.15 : 0.20)
+                                    border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.14)
+                                    border.width: 1
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        visible: headerCover.status !== Image.Ready
+                                        text: (backend.currentGame.title || "?").charAt(0).toUpperCase()
+                                        font.pixelSize: 22
+                                        font.bold: true
+                                        color: theme.accent
+                                    }
+                                    Image {
+                                        id: headerCover
+                                        anchors.fill: parent
+                                        asynchronous: true
+                                        fillMode: Image.PreserveAspectCrop
+                                        source: backend.currentGame.coverPath ? ("file://" + backend.currentGame.coverPath) : ""
+                                    }
+                                }
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 4
+                                    spacing: 5
 
                                     Label {
                                         objectName: "gameTitle"
@@ -355,7 +466,7 @@ ApplicationWindow {
                                             }
                                             pillColor: (backend.activeProfile !== "Vanilla" && (backend.currentGame.enabledModCount || 0) > 0)
                                                        ? (theme.colors.green || theme.accent)
-                                                       : (theme.colors.selection || "#2a2a2a")
+                                                       : Qt.alpha(theme.foreground, theme.light ? 0.08 : 0.12)
                                             textColor: (backend.activeProfile !== "Vanilla" && (backend.currentGame.enabledModCount || 0) > 0)
                                                        ? "#111111"
                                                        : theme.foreground
@@ -363,7 +474,7 @@ ApplicationWindow {
                                         BadgePill {
                                             visible: Boolean(backend.currentGame.modsAvailable) && backend.modSetupReady
                                             text: qsTr("Setup ready ✓")
-                                            pillColor: theme.colors.selection || "#2a2a2a"
+                                            pillColor: Qt.alpha(theme.colors.green || theme.accent, theme.light ? 0.16 : 0.18)
                                             textColor: theme.colors.green || theme.accent
                                         }
                                         Label {
@@ -397,10 +508,10 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Simple 3-Tab Navigation
+                            // Refined 3-Tab Underline Navigation (keeps Play CTA visually dominant)
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 Repeater {
                                     model: [
@@ -408,13 +519,70 @@ ApplicationWindow {
                                         qsTr("Get Mods"),
                                         qsTr("Share & Settings")
                                     ]
-                                    delegate: AccentButton {
+                                    delegate: Item {
+                                        id: tabItem
                                         required property int index
                                         required property string modelData
-                                        flat: win.mode !== index
-                                        highlighted: win.mode === index
-                                        text: modelData
-                                        onClicked: win.mode = index
+                                        readonly property bool active: win.mode === index
+                                        implicitWidth: tabLabelRow.implicitWidth + 24
+                                        implicitHeight: 36
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            anchors.bottomMargin: 3
+                                            radius: Math.min(6, theme.radius)
+                                            color: tabMouse.containsMouse && !tabItem.active
+                                                   ? Qt.alpha(theme.foreground, theme.light ? 0.06 : 0.07)
+                                                   : "transparent"
+                                            Behavior on color { ColorAnimation { duration: 100 } }
+                                        }
+
+                                        RowLayout {
+                                            id: tabLabelRow
+                                            anchors.centerIn: parent
+                                            anchors.verticalCenterOffset: -1
+                                            spacing: 6
+
+                                            Label {
+                                                text: tabItem.modelData
+                                                font.pixelSize: 13
+                                                font.bold: tabItem.active
+                                                color: tabItem.active ? theme.foreground : (theme.colors.muted || theme.foreground)
+                                            }
+                                            Rectangle {
+                                                visible: tabItem.index === 0 && backend.mods.length > 0
+                                                implicitWidth: Math.max(tabCountLbl.implicitWidth + 10, 18)
+                                                implicitHeight: 18
+                                                radius: 9
+                                                color: tabItem.active ? theme.accent : Qt.alpha(theme.foreground, theme.light ? 0.10 : 0.14)
+                                                Label {
+                                                    id: tabCountLbl
+                                                    anchors.centerIn: parent
+                                                    text: String(backend.mods.length)
+                                                    font.pixelSize: 10
+                                                    font.bold: true
+                                                    color: tabItem.active ? theme.accentForeground : theme.foreground
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            visible: tabItem.active
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            height: 2
+                                            radius: 1
+                                            color: theme.accent
+                                        }
+
+                                        MouseArea {
+                                            id: tabMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: win.mode = tabItem.index
+                                        }
                                     }
                                 }
 
@@ -430,11 +598,26 @@ ApplicationWindow {
                         }
                     }
 
-                    Rectangle {
+                    // Hairline divider with sleek indeterminate activity indicator
+                    Item {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 1
+                        Layout.preferredHeight: 2
                         visible: backend.games.length > 0
-                        color: theme.colors.selection || "#333333"
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 1
+                            color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
+                        }
+
+                        ProgressBar {
+                            anchors.fill: parent
+                            visible: backend.busy || backend.storeLoading
+                            indeterminate: true
+                            Material.accent: theme.accent
+                        }
                     }
 
                     // 3 Clean Content Pages

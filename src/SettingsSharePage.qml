@@ -17,21 +17,22 @@ Item {
         anchors.fill: parent
         anchors.margins: 20
         contentWidth: width
-        contentHeight: mainCol.implicitHeight
+        contentHeight: mainCol.implicitHeight + 16
         clip: true
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: mainCol
             width: parent.width
-            spacing: 16
+            spacing: 14
 
             // Card 1: Mod Packs (Profiles)
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: packProfCol.implicitHeight + 28
-                radius: theme.radius
+                radius: Math.min(8, theme.radius)
                 color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+                border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
                 ColumnLayout {
                     id: packProfCol
@@ -91,9 +92,9 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: shareCol.implicitHeight + 28
-                radius: theme.radius
+                radius: Math.min(8, theme.radius)
                 color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+                border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
                 ColumnLayout {
                     id: shareCol
@@ -222,9 +223,9 @@ Item {
                 Layout.fillWidth: true
                 visible: backend.configFiles.length > 0
                 implicitHeight: cfgCol.implicitHeight + 28
-                radius: theme.radius
+                radius: Math.min(8, theme.radius)
                 color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+                border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
                 ColumnLayout {
                     id: cfgCol
@@ -310,9 +311,9 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: nexusCol.implicitHeight + 28
-                radius: theme.radius
+                radius: Math.min(8, theme.radius)
                 color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+                border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
                 ColumnLayout {
                     id: nexusCol
@@ -360,9 +361,9 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: advCol.implicitHeight + 24
-                radius: theme.radius
+                radius: Math.min(8, theme.radius)
                 color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+                border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
                 ColumnLayout {
                     id: advCol

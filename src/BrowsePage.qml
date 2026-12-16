@@ -12,6 +12,15 @@ Item {
     readonly property bool hasNexus: (backend.currentGame.nexusDomain || "") !== ""
     readonly property bool hasDirectStore: hasThunderstore || hasNexus
 
+    function formatCompactCount(n) {
+        const val = Number(n || 0)
+        if (val >= 1000000)
+            return (val / 1000000).toFixed(1) + "M"
+        if (val >= 1000)
+            return (val / 1000).toFixed(val >= 100000 ? 0 : 1) + "k"
+        return String(val)
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 20
@@ -85,13 +94,54 @@ Item {
             visible: page.hasDirectStore || backend.storePackages.length > 0
             spacing: 8
 
-            Button {
+            // Clean segmented store toggle when a game has BOTH Thunderstore and Nexus Mods
+            Rectangle {
                 visible: page.hasThunderstore && page.hasNexus
-                text: backend.storeSource === "nexus" ? qsTr("Thunderstore") : qsTr("Nexus Mods")
-                Material.roundedScale: theme.radius
-                onClicked: {
-                    backend.storeSource = backend.storeSource === "nexus" ? "thunderstore" : "nexus"
-                    backend.refreshStore(false)
+                implicitWidth: segRow.implicitWidth + 6
+                implicitHeight: 36
+                radius: Math.min(6, theme.radius)
+                color: theme.colors.lighter_background || theme.background
+                border.color: Qt.alpha(theme.foreground, theme.light ? 0.14 : 0.12)
+
+                RowLayout {
+                    id: segRow
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    Repeater {
+                        model: [
+                            { key: "thunderstore", label: qsTr("Thunderstore") },
+                            { key: "nexus", label: qsTr("Nexus Mods") }
+                        ]
+                        delegate: Rectangle {
+                            id: segPill
+                            required property var modelData
+                            readonly property bool active: backend.storeSource === modelData.key
+                            implicitWidth: segLbl.implicitWidth + 16
+                            implicitHeight: 28
+                            radius: Math.min(4, theme.radius)
+                            color: active ? theme.accent : "transparent"
+
+                            Label {
+                                id: segLbl
+                                anchors.centerIn: parent
+                                text: segPill.modelData.label
+                                font.pixelSize: 12
+                                font.bold: segPill.active
+                                color: segPill.active ? theme.accentForeground : (theme.colors.muted || theme.foreground)
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (!segPill.active) {
+                                        backend.storeSource = segPill.modelData.key
+                                        backend.refreshStore(false)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -105,7 +155,7 @@ Item {
 
             ComboBox {
                 id: sortBox
-                Layout.preferredWidth: 150
+                Layout.preferredWidth: 168
                 model: [qsTr("Most popular"), qsTr("Top rated"), qsTr("Newest")]
                 currentIndex: backend.storeSort === "rating" ? 1 : (backend.storeSort === "updated" ? 2 : 0)
                 Material.roundedScale: theme.radius
@@ -119,17 +169,19 @@ Item {
                 }
             }
 
-            Button {
-                text: backend.storeLoading ? qsTr("Loading...") : qsTr("Refresh")
+            ToolButton {
+                text: "↻"
                 enabled: !backend.storeLoading
-                Material.roundedScale: theme.radius
+                ToolTip.visible: hovered
+                ToolTip.text: backend.storeLoading ? qsTr("Loading...") : qsTr("Refresh")
                 onClicked: backend.refreshStore(true)
             }
 
-            Button {
-                visible: (backend.currentGame.nexusDomain || "") !== ""
-                text: qsTr("Also on Nexus ↗")
-                Material.roundedScale: theme.radius
+            ToolButton {
+                visible: page.hasNexus
+                text: "↗"
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Browse on Nexus Mods ↗")
                 onClicked: backend.openNexusPage()
             }
         }
@@ -139,9 +191,9 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            radius: theme.radius
+            radius: Math.min(8, theme.radius)
             color: theme.colors.lighter_background || theme.background
-            border.color: theme.colors.selection || "#333333"
+            border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
             // Case 1: Live 1-click mod catalog (Thunderstore / Nexus API)
             ListView {
@@ -152,19 +204,62 @@ Item {
                 spacing: 8
                 visible: backend.storePackages.length > 0
                 model: backend.storePackages
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Rectangle {
+                    id: pkgCard
                     required property var modelData
                     width: ListView.view.width
-                    height: 82
-                    radius: Math.min(4, theme.radius)
-                    color: theme.background
-                    border.color: theme.colors.selection || "#333333"
+                    height: 88
+                    radius: Math.min(6, theme.radius)
+                    color: pkgHover.containsMouse
+                           ? Qt.alpha(theme.foreground, theme.light ? 0.04 : 0.05)
+                           : theme.background
+                    border.color: pkgHover.containsMouse
+                                  ? Qt.alpha(theme.accent, 0.35)
+                                  : Qt.alpha(theme.foreground, theme.light ? 0.10 : 0.08)
+
+                    Behavior on color { ColorAnimation { duration: 110 } }
+                    Behavior on border.color { ColorAnimation { duration: 110 } }
+
+                    MouseArea {
+                        id: pkgHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                    }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 12
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
                         spacing: 12
+
+                        // Mod thumbnail with clean monogram fallback
+                        Rectangle {
+                            Layout.preferredWidth: 56
+                            Layout.preferredHeight: 56
+                            radius: Math.min(6, theme.radius)
+                            clip: true
+                            color: Qt.alpha(theme.accent, theme.light ? 0.12 : 0.16)
+                            border.color: Qt.alpha(theme.foreground, theme.light ? 0.08 : 0.10)
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: pkgIcon.status !== Image.Ready
+                                text: (pkgCard.modelData.name || "?").charAt(0).toUpperCase()
+                                font.pixelSize: 20
+                                font.bold: true
+                                color: theme.accent
+                            }
+                            Image {
+                                id: pkgIcon
+                                anchors.fill: parent
+                                asynchronous: true
+                                fillMode: Image.PreserveAspectCrop
+                                source: pkgCard.modelData.iconUrl || ""
+                            }
+                        }
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -174,47 +269,54 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label {
-                                    text: modelData.name
+                                    text: pkgCard.modelData.name
                                     font.pixelSize: 15
                                     font.bold: true
                                     elide: Text.ElideRight
+                                    Layout.maximumWidth: 360
                                 }
-                                Label {
-                                    text: qsTr("%1 downloads").arg(Number(modelData.downloads).toLocaleString(Qt.locale(), 'f', 0))
-                                    color: theme.colors.muted || theme.foreground
-                                    font.pixelSize: 11
+                                BadgePill {
+                                    text: "↓ " + page.formatCompactCount(pkgCard.modelData.downloads)
+                                    pillColor: Qt.alpha(theme.foreground, theme.light ? 0.07 : 0.09)
+                                    textColor: theme.colors.muted || theme.foreground
+                                }
+                                BadgePill {
+                                    visible: (pkgCard.modelData.ratingScore || 0) > 0
+                                    text: "★ " + page.formatCompactCount(pkgCard.modelData.ratingScore)
+                                    pillColor: Qt.alpha(theme.foreground, theme.light ? 0.07 : 0.09)
+                                    textColor: theme.colors.muted || theme.foreground
                                 }
                                 Item { Layout.fillWidth: true }
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: modelData.description
-                                color: theme.colors.dark_foreground || theme.foreground
+                                text: pkgCard.modelData.description || ""
+                                color: theme.colors.muted || theme.foreground
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("by %1 · v%2").arg(modelData.owner, modelData.latestVersion)
+                                text: qsTr("by %1 · v%2").arg(pkgCard.modelData.owner, pkgCard.modelData.latestVersion)
                                 color: theme.colors.muted || theme.foreground
                                 font.pixelSize: 11
                             }
                         }
 
-                        // Nexus only starts downloads from its own site; they come back as nxm:// links.
+                        // Nexus tries direct API install (Premium) and falls back cleanly to 1-click nxm:// for Free accounts.
                         AccentButton {
-                            readonly property bool onNexus: modelData.source === "nexus"
-                            readonly property bool hasUpdate: Boolean(modelData.updateAvailable)
+                            readonly property bool onNexus: pkgCard.modelData.source === "nexus"
+                            readonly property bool hasUpdate: Boolean(pkgCard.modelData.updateAvailable)
                             text: hasUpdate ? qsTr("Update")
-                                  : modelData.installed ? qsTr("Added ✓")
+                                  : pkgCard.modelData.installed ? qsTr("Added ✓")
                                   : onNexus ? (backend.nexusApiKey !== "" ? qsTr("Install") : qsTr("Get on Nexus ↗"))
                                   : qsTr("Add")
-                            highlighted: !modelData.installed || hasUpdate
+                            highlighted: !pkgCard.modelData.installed || hasUpdate
                             enabled: !backend.busy
-                            onClicked: onNexus ? backend.installNexusMod(modelData.packageUrl, modelData.fullName, modelData.name)
-                                               : backend.installStorePackage(modelData.fullName)
+                            onClicked: onNexus ? backend.installNexusMod(pkgCard.modelData.packageUrl, pkgCard.modelData.fullName, pkgCard.modelData.name)
+                                               : backend.installStorePackage(pkgCard.modelData.fullName)
                         }
                     }
                 }

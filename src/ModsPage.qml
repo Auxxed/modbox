@@ -9,10 +9,21 @@ Item {
     signal openBrowseTab()
 
     property int selectedModIndex: -1
+    property string installedFilter: ""
+
+    readonly property bool filterFocused: modFilterField.activeFocus
+    readonly property var displayedMods: {
+        const q = installedFilter.trim().toLowerCase()
+        if (q === "")
+            return backend.mods
+        return backend.mods.filter(m =>
+            String(m.name || "").toLowerCase().indexOf(q) >= 0
+            || String(m.author || "").toLowerCase().indexOf(q) >= 0)
+    }
 
     function selectedMod() {
-        if (selectedModIndex >= 0 && selectedModIndex < backend.mods.length)
-            return backend.mods[selectedModIndex]
+        if (selectedModIndex >= 0 && selectedModIndex < displayedMods.length)
+            return displayedMods[selectedModIndex]
         return null
     }
 
@@ -106,12 +117,25 @@ Item {
             visible: backend.mods.length > 0
             spacing: 10
 
+            TextField {
+                id: modFilterField
+                visible: backend.mods.length >= 6
+                Layout.preferredWidth: 220
+                placeholderText: qsTr("Filter installed mods...")
+                text: page.installedFilter
+                onTextEdited: page.installedFilter = text
+            }
             Label {
+                visible: backend.mods.length < 6
                 text: qsTr("Active mods — flip any switch on or off")
                 color: theme.colors.muted || theme.foreground
                 font.pixelSize: 13
                 Layout.fillWidth: true
                 elide: Text.ElideRight
+            }
+            Item {
+                visible: backend.mods.length >= 6
+                Layout.fillWidth: true
             }
             Button {
                 visible: (backend.currentGame.thunderstoreSlug || "") !== "" && backend.outdatedModCount === 0
@@ -144,9 +168,9 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            radius: theme.radius
+            radius: Math.min(8, theme.radius)
             color: theme.colors.lighter_background || theme.background
-            border.color: theme.colors.selection || "#333333"
+            border.color: Qt.alpha(theme.foreground, theme.light ? 0.12 : 0.09)
 
             ListView {
                 id: modList
@@ -155,26 +179,32 @@ Item {
                 anchors.margins: 10
                 clip: true
                 spacing: 8
-                model: backend.mods
+                model: page.displayedMods
                 currentIndex: page.selectedModIndex
                 onCurrentIndexChanged: page.selectedModIndex = currentIndex
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Rectangle {
+                    id: modCard
                     required property int index
                     required property var modelData
                     width: ListView.view.width
-                    height: 64
-                    radius: Math.min(4, theme.radius)
+                    height: 68
+                    radius: Math.min(6, theme.radius)
                     color: ListView.isCurrentItem
-                           ? (theme.colors.selection || "#2c2c2c")
-                           : theme.background
+                           ? Qt.alpha(theme.accent, theme.light ? 0.12 : 0.16)
+                           : (modHover.containsMouse ? Qt.alpha(theme.foreground, theme.light ? 0.04 : 0.05) : theme.background)
                     border.color: (modelData.conflicts && modelData.conflicts.length > 0)
                                   ? (theme.colors.yellow || "#e5c07b")
-                                  : (theme.colors.selection || "#333333")
+                                  : (ListView.isCurrentItem ? Qt.alpha(theme.accent, 0.45) : Qt.alpha(theme.foreground, theme.light ? 0.10 : 0.08))
+
+                    Behavior on color { ColorAnimation { duration: 110 } }
 
                     MouseArea {
+                        id: modHover
                         anchors.fill: parent
-                        onClicked: modList.currentIndex = index
+                        hoverEnabled: true
+                        onClicked: modList.currentIndex = modCard.index
                     }
 
                     RowLayout {
@@ -184,29 +214,35 @@ Item {
                         spacing: 12
 
                         Switch {
-                            checked: modelData.enabled
-                            onToggled: backend.toggleMod(modelData.id)
+                            checked: modCard.modelData.enabled
+                            onToggled: backend.toggleMod(modCard.modelData.id)
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 2
+                            spacing: 3
 
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
 
                                 Label {
-                                    text: modelData.name
+                                    text: modCard.modelData.name
                                     font.pixelSize: 15
                                     font.bold: true
                                     elide: Text.ElideRight
-                                    opacity: modelData.enabled ? 1.0 : 0.5
+                                    opacity: modCard.modelData.enabled ? 1.0 : 0.5
                                 }
                                 BadgePill {
-                                    visible: modelData.conflicts && modelData.conflicts.length > 0
-                                    text: modelData.conflictSummary
-                                          ? qsTr("Overlaps: %1").arg(modelData.conflictSummary)
+                                    visible: Boolean(modCard.modelData.kindLabel) && modCard.modelData.kindLabel !== "Game Root"
+                                    text: modCard.modelData.kindLabel || ""
+                                    pillColor: Qt.alpha(theme.foreground, theme.light ? 0.07 : 0.09)
+                                    textColor: theme.colors.muted || theme.foreground
+                                }
+                                BadgePill {
+                                    visible: modCard.modelData.conflicts && modCard.modelData.conflicts.length > 0
+                                    text: modCard.modelData.conflictSummary
+                                          ? qsTr("Overlaps: %1").arg(modCard.modelData.conflictSummary)
                                           : qsTr("Overlaps another mod")
                                     pillColor: theme.colors.yellow || "#d19a66"
                                     textColor: "#111111"
@@ -216,9 +252,9 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: modelData.author !== ""
-                                      ? qsTr("by %1 · v%2").arg(modelData.author, modelData.version)
-                                      : qsTr("v%1").arg(modelData.version)
+                                text: modCard.modelData.author !== ""
+                                      ? qsTr("by %1 · v%2").arg(modCard.modelData.author, modCard.modelData.version)
+                                      : qsTr("v%1").arg(modCard.modelData.version)
                                 color: theme.colors.muted || theme.foreground
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
@@ -226,35 +262,37 @@ Item {
                         }
 
                         AccentButton {
-                            visible: Boolean(modelData.updateAvailable)
+                            visible: Boolean(modCard.modelData.updateAvailable)
                             enabled: !backend.busy
-                            text: qsTr("Update → v%1").arg(modelData.latestVersion || "")
+                            text: qsTr("Update → v%1").arg(modCard.modelData.latestVersion || "")
                             highlighted: true
-                            onClicked: backend.updateMod(modelData.id)
+                            onClicked: backend.updateMod(modCard.modelData.id)
                         }
 
                         ToolButton {
-                            visible: backend.mods.length > 1
-                            enabled: index > 0
+                            visible: page.installedFilter.trim() === "" && backend.mods.length > 1
+                            enabled: modCard.index > 0
                             text: "↑"
+                            opacity: modHover.containsMouse || (modCard.modelData.conflicts && modCard.modelData.conflicts.length > 0) ? 1.0 : 0.45
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Move earlier in load order")
-                            onClicked: backend.moveMod(modelData.id, -1)
+                            onClicked: backend.moveMod(modCard.modelData.id, -1)
                         }
 
                         ToolButton {
-                            visible: backend.mods.length > 1
-                            enabled: index < backend.mods.length - 1
+                            visible: page.installedFilter.trim() === "" && backend.mods.length > 1
+                            enabled: modCard.index < backend.mods.length - 1
                             text: "↓"
+                            opacity: modHover.containsMouse || (modCard.modelData.conflicts && modCard.modelData.conflicts.length > 0) ? 1.0 : 0.45
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Move later in load order (wins file overlaps)")
-                            onClicked: backend.moveMod(modelData.id, 1)
+                            onClicked: backend.moveMod(modCard.modelData.id, 1)
                         }
 
                         Button {
                             flat: true
                             text: qsTr("Remove")
-                            onClicked: backend.removeMod(modelData.id)
+                            onClicked: backend.removeMod(modCard.modelData.id)
                         }
                     }
                 }

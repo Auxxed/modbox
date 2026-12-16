@@ -106,6 +106,7 @@ QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &json
         pkg.latestVersion = latest.value("version_number").toString();
         pkg.description = latest.value("description").toString();
         pkg.downloadUrl = latest.value("download_url").toString();
+        pkg.iconUrl = latest.value("icon").toString();
 
         int totalDownloads = 0;
         for (const QJsonValue &v : versions)
@@ -144,6 +145,7 @@ QList<StorePackage> StoreClient::parseNexusCatalog(const QByteArray &jsonBytes, 
         pkg.downloads = obj.value("mod_downloads").toInt();
         pkg.ratingScore = obj.value("endorsement_count").toInt();
         pkg.dateUpdated = obj.value("updated_time").toString();
+        pkg.iconUrl = obj.value("picture_url").toString();
         pkg.packageUrl = QStringLiteral("https://www.nexusmods.com/%1/mods/%2").arg(domain).arg(modId);
         out.append(pkg);
     }
@@ -170,6 +172,7 @@ QList<StorePackage> StoreClient::parseNexusGraphQLCatalog(const QByteArray &json
         pkg.downloads = obj.value("downloads").toInt();
         pkg.ratingScore = obj.value("endorsements").toInt();
         pkg.dateUpdated = obj.value("updatedAt").toString();
+        pkg.iconUrl = obj.value("pictureUrl").toString();
         pkg.packageUrl = QStringLiteral("https://www.nexusmods.com/%1/mods/%2").arg(domain).arg(modId);
         out.append(pkg);
     }

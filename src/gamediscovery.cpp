@@ -714,6 +714,53 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
         game->activeProfile = QStringLiteral("Default");
 }
 
+QString findSteamCoverImage(const QString &steamRoot, const QString &appId, bool wantHero) {
+    if (steamRoot.isEmpty() || appId.isEmpty())
+        return {};
+    const QString cache = steamRoot + "/appcache/librarycache";
+    const QString subDir = cache + "/" + appId;
+    const QStringList directCandidates = wantHero
+        ? QStringList{
+              subDir + "/library_hero.jpg",
+              subDir + "/library_header.jpg",
+              subDir + "/header.jpg",
+              cache + "/" + appId + "_library_hero.jpg",
+              cache + "/" + appId + "_header.jpg",
+          }
+        : QStringList{
+              subDir + "/library_600x900.jpg",
+              subDir + "/library_capsule.jpg",
+              subDir + "/library_header.jpg",
+              subDir + "/header.jpg",
+              cache + "/" + appId + "_library_600x900.jpg",
+              cache + "/" + appId + "_header.jpg",
+          };
+    for (const QString &p : directCandidates) {
+        if (QFileInfo::exists(p))
+            return p;
+    }
+    // Modern Steam also nests localized art under <appid>/<sha1>/library_header.jpg or library_capsule.jpg.
+    QDir d(subDir);
+    if (d.exists()) {
+        const QStringList nestedNames = wantHero
+            ? QStringList{"library_hero.jpg", "library_header.jpg", "header.jpg"}
+            : QStringList{"library_capsule.jpg", "library_600x900.jpg", "library_header.jpg", "header.jpg"};
+        for (const QString &child : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            for (const QString &fileName : nestedNames) {
+                const QString cand = d.filePath(child + "/" + fileName);
+                if (QFileInfo::exists(cand))
+                    return cand;
+            }
+        }
+        // Fallback: any jpg inside <appid>/ (skipping *_blur.jpg).
+        for (const QString &jpg : d.entryList({"*.jpg", "*.png"}, QDir::Files)) {
+            if (!jpg.contains("blur", Qt::CaseInsensitive) && !jpg.contains("logo", Qt::CaseInsensitive))
+                return d.filePath(jpg);
+        }
+    }
+    return {};
+}
+
 QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
     QList<GameEntry> results;
     if (steamRoot.isEmpty() || !QDir(steamRoot).exists())
@@ -750,6 +797,8 @@ QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
             game.installPath = fullInstallPath;
             game.protonPrefix = findProtonPrefix(libraries, appId);
             game.isProton = !game.protonPrefix.isEmpty();
+            game.coverPath = findSteamCoverImage(steamRoot, appId, false);
+            game.heroCoverPath = findSteamCoverImage(steamRoot, appId, true);
             enrichMetadata(&game);
             results.append(game);
         }
@@ -1070,6 +1119,8 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
                 GameEntry &existing = combined[byId.value(g.id)];
                 if (existing.coverPath.isEmpty() && !g.coverPath.isEmpty())
                     existing.coverPath = g.coverPath;
+                if (existing.heroCoverPath.isEmpty() && !g.heroCoverPath.isEmpty())
+                    existing.heroCoverPath = g.heroCoverPath;
                 if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
                     existing.protonPrefix = g.protonPrefix;
                     existing.isProton = true;
@@ -1080,6 +1131,8 @@ QList<GameEntry> GameDiscovery::discoverAll(const DiscoveryPaths &paths) {
                 GameEntry &existing = combined[byCanonicalPath.value(keyPath)];
                 if (existing.coverPath.isEmpty() && !g.coverPath.isEmpty())
                     existing.coverPath = g.coverPath;
+                if (existing.heroCoverPath.isEmpty() && !g.heroCoverPath.isEmpty())
+                    existing.heroCoverPath = g.heroCoverPath;
                 if (existing.protonPrefix.isEmpty() && !g.protonPrefix.isEmpty()) {
                     existing.protonPrefix = g.protonPrefix;
                     existing.isProton = true;

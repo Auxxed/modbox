@@ -101,9 +101,15 @@ QString fakeHyprctl(const QString &directory) {
     return command;
 }
 
-QJsonObject readCatalog(const QString &path) {
+QMap<QString, QJsonValue> readCatalog(const QString &path) {
+    QMap<QString, QJsonValue> map;
     QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+    if (!file.open(QIODevice::ReadOnly))
+        return map;
+    const QJsonObject obj = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = obj.begin(); it != obj.end(); ++it)
+        map.insert(it.key(), it.value());
+    return map;
 }
 
 QStringList placeholders(const QString &text) {
@@ -1434,7 +1440,7 @@ private slots:
         const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
         QStringList problems;
         const QMap<QString, bool> used = translatables(sources, &problems);
-        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        const QMap<QString, QJsonValue> english = readCatalog(sources + "/i18n/en.json");
         for (auto it = used.begin(); it != used.end(); ++it) {
             const QJsonValue value = english.value(it.key());
             if (value.isUndefined())
@@ -1453,11 +1459,11 @@ private slots:
 
     void catalogsMatchTheEnglishOne() {
         const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
-        const QJsonObject english = readCatalog(folder + "/en.json");
+        const QMap<QString, QJsonValue> english = readCatalog(folder + "/en.json");
         QStringList problems;
         for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
             const QString code = file.completeBaseName();
-            const QJsonObject catalog = readCatalog(file.filePath());
+            const QMap<QString, QJsonValue> catalog = readCatalog(file.filePath());
             if (catalog.isEmpty())
                 problems << code + ": not a JSON object, or empty";
             QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};

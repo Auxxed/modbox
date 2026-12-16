@@ -1,6 +1,5 @@
 {
   "%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.": "%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.",
-  "%1 downloads": "%1 downloads",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.",
   "%1 has no mod support Modbox can set up.": "%1 has no mod support Modbox can set up.",
   "%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup again, or copy the launch option from Share & Settings into your launcher.": "%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup again, or copy the launch option from Share & Settings into your launcher.",
@@ -43,7 +42,6 @@
   "All files (*)": "All files (*)",
   "All mods are safely paused. Switch back to Modded whenever you want them back.": "All mods are safely paused. Switch back to Modded whenever you want them back.",
   "All mods are up to date.": "All mods are up to date.",
-  "Also on Nexus ↗": "Also on Nexus ↗",
   "Apply active mods and launch the game (L)": "Apply active mods and launch the game (L)",
   "Archive is missing export.r2x.": "Archive is missing export.r2x.",
   "Auto-configure Proton DLL overrides": "Auto-configure Proton DLL overrides",
@@ -83,6 +81,7 @@
   "Failed to save custom game.": "Failed to save custom game.",
   "Fetching %1 files from Nexus Mods...": "Fetching %1 files from Nexus Mods...",
   "Fetching profile code %1...": "Fetching profile code %1...",
+  "Filter installed mods...": "Filter installed mods...",
   "Finding mods...": "Finding mods...",
   "First-time setup for %1": "First-time setup for %1",
   "Folder does not exist: %1": "Folder does not exist: %1",
