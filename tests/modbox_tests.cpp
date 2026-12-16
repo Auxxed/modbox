@@ -311,6 +311,7 @@ private slots:
         QFile deployedHero(gameDir + "/Data/Textures/hero.txt");
         QVERIFY(deployedHero.open(QIODevice::ReadOnly));
         QCOMPARE(deployedHero.readAll(), QByteArray("MOD_B_HERO"));
+        deployedHero.close();
         QVERIFY(QFileInfo::exists(gameDir + "/extraA.txt"));
 
         // Switching to Vanilla cleanly restores the original vanilla file and removes mod files.
