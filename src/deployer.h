@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QList>
 #include <QString>
@@ -38,6 +39,8 @@ struct DeployResult {
 };
 
 class Deployer {
+    Q_DECLARE_TR_FUNCTIONS(Deployer)
+
 public:
     explicit Deployer(const QString &dataRoot = {});
 
@@ -51,10 +54,15 @@ public:
     GameModState loadState(const QString &gameId) const;
     bool saveState(const GameModState &state, QString *error = nullptr) const;
 
-    // Profile operations.
+    // Profile operations. A name has at most 40 characters, is taken in any letter case, and can't
+    // be one that Vanilla and Default have or are shown under.
     bool createProfile(const QString &gameId, const QString &name, const QString &cloneFrom = {}, QString *error = nullptr) const;
     bool deleteProfile(const QString &gameId, const QString &name, QString *error = nullptr) const;
+    bool renameProfile(const QString &gameId, const QString &from, const QString &to, QString *error = nullptr) const;
     bool setActiveProfile(const QString &gameId, const QString &name, QString *error = nullptr) const;
+
+    // Whether a new or renamed pack can have this name.
+    static bool isFreeName(const GameModState &state, const QString &name, QString *error = nullptr);
 
     // Mod installation from local archive, single file (.pak/.dll/.asi), or directory.
     bool installFromPath(const GameEntry &game,
@@ -99,6 +107,8 @@ public:
 
 private:
     QString m_dataRoot;
+
+    static bool isBuiltIn(const QString &profileName);
 
     // True for a link Modbox put into a game folder, false for files and the user's own links.
     bool isOurLink(const QFileInfo &file) const;

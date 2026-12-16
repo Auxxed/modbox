@@ -370,7 +370,7 @@ QString newProfileName(const GameModState &state, const QString &wanted) {
     if (base.isEmpty() || base.compare("Vanilla", Qt::CaseInsensitive) == 0 || base.compare("Default", Qt::CaseInsensitive) == 0)
         base = QStringLiteral("Imported");
     QString name = base;
-    for (int n = 2; state.findProfile(name); ++n)
+    for (int n = 2; !Deployer::isFreeName(state, name); ++n)
         name = base + " " + QString::number(n);
     return name;
 }

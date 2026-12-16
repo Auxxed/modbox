@@ -514,6 +514,63 @@ private slots:
         QVERIFY(deployer.deployProfile(game, "Default").ok);
     }
 
+    void renamesAPackWhileItsModsAreInTheGame() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "g";
+        game.installPath = dir.filePath("game");
+        QVERIFY(QDir().mkpath(game.installPath));
+        QVERIFY(write(dir.filePath("a/x.txt"), "x"));
+        const Deployer deployer(dir.filePath("data"));
+        QString err;
+        QVERIFY(deployer.createProfile("g", "Friday"));
+        QVERIFY(deployer.createProfile("g", "Other"));
+        ModEntry a;
+        a.id = "a";
+        QVERIFY(deployer.installFromPath(game, "Friday", dir.filePath("a"), a));
+        QVERIFY(deployer.deployProfile(game, "Friday").ok);
+        QVERIFY(deployer.setActiveProfile("g", "Vanilla")); // remembers Friday as the last one with mods
+        QVERIFY(deployer.setActiveProfile("g", "Friday"));
+
+        QVERIFY2(deployer.renameProfile("g", "friday", " Co-op night ", &err), qPrintable(err));
+        GameModState state = deployer.loadState("g");
+        QVERIFY(!state.findProfile("Friday"));
+        QCOMPARE(state.findProfile("Co-op night")->mods.size(), 1);
+        QCOMPARE(state.activeProfile, QString("Co-op night"));
+        QCOMPARE(state.deployedProfile, QString("Co-op night"));
+        QCOMPARE(state.lastModdedProfile, QString("Co-op night"));
+        QVERIFY(!state.needsDeploy());
+        const QJsonObject record = QJsonDocument::fromJson(read(deployer.deploymentRecordPath("g"))).object();
+        QCOMPARE(record.value("profile").toString(), QString("Co-op night"));
+        QCOMPARE(read(game.installPath + "/x.txt"), QByteArray("x"));
+
+        // Only the letter case of its own name.
+        QVERIFY2(deployer.renameProfile("g", "Co-op night", "CO-OP Night", &err), qPrintable(err));
+        QCOMPARE(deployer.loadState("g").activeProfile, QString("CO-OP Night"));
+        QVERIFY(deployer.undeploy(game).ok);
+        QVERIFY(!QFileInfo::exists(game.installPath + "/x.txt"));
+
+        // A change that isn't in the game yet still isn't after a rename.
+        QVERIFY(deployer.deployProfile(game, "CO-OP Night").ok);
+        QVERIFY(deployer.setModEnabled("g", "CO-OP Night", "a", false));
+        QVERIFY(deployer.renameProfile("g", "CO-OP Night", "Co-op"));
+        QVERIFY(deployer.loadState("g").needsDeploy());
+
+        // The same names are refused for a new pack and for an old one.
+        const QStringList taken{"", "  ", "OTHER", "default", "Vanilla", "modded", "Original", QString(41, 'x')};
+        for (const QString &name : taken) {
+            err.clear();
+            QVERIFY2(!deployer.renameProfile("g", "Co-op", name, &err) && !err.isEmpty(), qPrintable(name));
+            err.clear();
+            QVERIFY2(!deployer.createProfile("g", name, {}, &err) && !err.isEmpty(), qPrintable(name));
+        }
+        QVERIFY(!deployer.renameProfile("g", "Default", "Mine", &err));
+        QVERIFY(!deployer.renameProfile("g", "Vanilla", "Mine", &err));
+        QVERIFY(!deployer.renameProfile("g", "Nowhere", "Mine", &err));
+        QVERIFY(deployer.renameProfile("g", "Co-op", QString(40, 'x')));
+        QCOMPARE(deployer.loadState("g").profiles.size(), 4);
+    }
+
     void knowsWhichGamesModsAreInAFolder() {
         QTemporaryDir dir;
         GameEntry game;
@@ -2434,6 +2491,31 @@ private slots:
         QCOMPARE(backend.currentGame().value("installPath").toString(), game);
         backend.selectProfile("Vanilla");
         QVERIFY(!QFileInfo::exists(game + "/Tool"));
+    }
+
+    void renamedAndDeletedPacksKeepTheGameRight() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(QDir().mkpath(game + "/BepInEx"));
+        QVERIFY(write(dir.filePath("mod/plugins/a.dll"), "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "BepInEx", "", "", ""));
+        QVERIFY(backend.createProfile("Friday", false));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+        QVERIFY(!backend.renameProfile("Friday", "Original"));
+        QVERIFY(backend.statusError());
+        QVERIFY(backend.renameProfile("Friday", " Saturday "));
+        QCOMPARE(backend.activeProfile(), QString("Saturday"));
+        QCOMPARE(backend.currentGame().value("deployedProfile").toString(), QString("Saturday"));
+        QCOMPARE(backend.mods().size(), 1);
+        QVERIFY(QFileInfo::exists(game + "/BepInEx/plugins/a.dll"));
+
+        backend.deleteProfile("Saturday");
+        QCOMPARE(backend.activeProfile(), QString("Default"));
+        QVERIFY(!QFileInfo(game + "/BepInEx/plugins/a.dll").isSymLink());
+        QVERIFY(!QFileInfo::exists(game + "/BepInEx/plugins/a.dll"));
     }
 
     void heroicGamesKnowTheirPrefix() {

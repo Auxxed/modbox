@@ -168,6 +168,7 @@ public:
                                         const QString &launchCommand);
     Q_INVOKABLE void selectProfile(const QString &name);
     Q_INVOKABLE bool createProfile(const QString &name, bool cloneCurrent);
+    Q_INVOKABLE bool renameProfile(const QString &from, const QString &to);
     Q_INVOKABLE void deleteProfile(const QString &name);
 
     // Mod actions

@@ -1171,17 +1171,51 @@ bool Backend::createProfile(const QString &name, bool cloneCurrent) {
     return true;
 }
 
+bool Backend::renameProfile(const QString &from, const QString &to) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return false;
+    if (m_busy) { // A download finds its pack by name
+        setStatus(tr("Wait until the download is finished."), true);
+        return false;
+    }
+    const QString gameId = g->id;
+    if (QString err; !m_deployer.renameProfile(gameId, from, to, &err)) {
+        setStatus(err, true);
+        return false;
+    }
+    refreshGame(gameId);
+    reloadCurrentGameState();
+    setStatus(tr("Renamed %1 to %2").arg(from, to.trimmed()));
+    return true;
+}
+
 void Backend::deleteProfile(const QString &name) {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
+    if (m_busy) {
+        setStatus(tr("Wait until the download is finished."), true);
+        return;
+    }
+    const GameEntry game = *g;
+    const bool wasInUse = inUse(game.id, name);
     QString err;
-    if (!m_deployer.deleteProfile(g->id, name, &err)) {
+    if (!m_deployer.deleteProfile(game.id, name, &err)) {
         setStatus(err, true);
         return;
     }
+    // Its mods must not stay behind in the game.
+    DeployResult res;
+    res.ok = true;
+    if (wasInUse)
+        res = m_deployer.deployProfile(game, m_deployer.loadState(game.id).activeProfile, m_autoPatchProton);
+    refreshGame(game.id);
     reloadCurrentGameState();
-    setStatus(tr("Deleted the pack %1").arg(name));
+    if (res.ok)
+        setStatus(tr("Deleted the pack %1").arg(name));
+    else
+        setStatus(res.message, true);
 }
 
 void Backend::toggleMod(const QString &modId) {
