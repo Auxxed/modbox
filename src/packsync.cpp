@@ -373,11 +373,17 @@ QString besideItsMod(const ProfileEntry &profile, QHash<QString, ShippedFiles> *
     return shipped.program.isEmpty() ? target : QFileInfo(shipped.program).path() + "/" + m.captured(2);
 }
 
+// The address ranges of home networks (QHostAddress can tell only since Qt 6.6).
+bool isPrivate(const QHostAddress &v4) {
+    return v4.isInSubnet(QHostAddress("10.0.0.0"), 8) || v4.isInSubnet(QHostAddress("172.16.0.0"), 12)
+           || v4.isInSubnet(QHostAddress("192.168.0.0"), 16);
+}
+
 // Only this home's own devices: a PC that sits directly on the internet must not serve the world.
 bool isNearby(const QHostAddress &peer) {
     bool isV4 = false;
     const QHostAddress address(peer.toIPv4Address(&isV4));
-    return isV4 && (address.isLoopback() || address.isPrivateUse() || address.isLinkLocal()
+    return isV4 && (address.isLoopback() || isPrivate(address) || address.isLinkLocal()
                     || address.isInSubnet(QHostAddress("100.64.0.0"), 10)); // Tailscale
 }
 
@@ -815,7 +821,7 @@ QString PackSync::detectLanIpAddress() {
             const QHostAddress addr = entry.ip();
             if (addr.protocol() != QAbstractSocket::IPv4Protocol || addr.isLoopback())
                 continue;
-            if (addr.isPrivateUse() && QFileInfo::exists("/sys/class/net/" + iface.name() + "/device"))
+            if (isPrivate(addr) && QFileInfo::exists("/sys/class/net/" + iface.name() + "/device"))
                 return addr.toString();
             if (fallback.isEmpty())
                 fallback = addr.toString();

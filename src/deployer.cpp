@@ -192,7 +192,10 @@ bool moveFile(const QString &from, const QString &to) {
     const QString part = to + ".modbox-part";
     QFile::remove(part);
     const QFileInfo info(from);
-    if (info.isSymLink() ? !QFile::link(info.readSymLink(), part) : !QFile::copy(from, part))
+    std::error_code failed;
+    if (info.isSymLink())
+        std::filesystem::copy_symlink(from.toStdString(), part.toStdString(), failed);
+    if (info.isSymLink() ? bool(failed) : !QFile::copy(from, part))
         return false;
     if (!info.isSymLink()) {
         QFile copied(part);
