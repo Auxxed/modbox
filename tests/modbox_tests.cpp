@@ -777,7 +777,7 @@ private slots:
         const QByteArray flat = "{\"winhttp\": {\"set\": \"\\\"native,builtin\\\"\", \"previous\": \"\\\"builtin\\\"\"}}";
         QVERIFY(write(userReg, wired));
         QVERIFY(write(dir.filePath("pfx/modbox-overrides.json"), flat));
-        QVERIFY(ProtonBridge::unpatchUserReg(userReg, "one"));
+        QVERIFY(ProtonBridge::unpatchUserReg(userReg, "one", nullptr, {"winhttp=n,b"}));
         QCOMPARE(read(userReg), before);
         QVERIFY(write(userReg, wired));
         QVERIFY(write(dir.filePath("pfx/modbox-overrides.json"), flat));
@@ -1681,7 +1681,7 @@ private slots:
                       "{\"id\":\"Own-Url\",\"name\":\"Own\",\"version\":\"1.0.0\",\"source\":\"url\",\"sourceRef\":\"http://evil/x.zip\"}]}"));
         QVERIFY(PackSync::readPack(game, dir.filePath("bad.modbox.json"), deployer.dataRoot(), &pack));
         QCOMPARE(pack.dllOverrides, QStringList{"winhttp=n,b"});
-        QCOMPARE(pack.profileName, QString("img src=xVanilla"));
+        QCOMPARE(pack.profileName, QString("Vanilla"));
         QCOMPARE(pack.mods.size(), 1);
         QVERIFY(pack.mods[0].mod.stagingPath.isEmpty() && pack.mods[0].mod.files.isEmpty());
         QCOMPARE(pack.unavailable, QStringList{"Own"});

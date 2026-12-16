@@ -5,6 +5,7 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 #include "models.h"
 
@@ -34,7 +35,8 @@ struct DeployResult {
     int filesDeployed = 0;
     int backupsCreated = 0;
     int conflictsResolved = 0;
-    QString message;
+    QString message; // What to tell the user, the notice included
+    QString notice;  // Only what went differently than usual, such as an original that was kept elsewhere
 };
 
 class Deployer {
@@ -53,8 +55,14 @@ public:
     GameModState loadState(const QString &gameId) const;
     bool saveState(const GameModState &state, QString *error = nullptr) const;
 
-    // Profile operations. A name has at most 40 characters, is taken in any letter case, and can't
-    // be one that Vanilla and Default have or are shown under.
+    // Loads a game's state, changes it and saves it, unless change() returns false, with every other
+    // Modbox process and thread kept out meanwhile. loadState() followed by saveState() would throw
+    // away what they save in between. change() must not call anything else here that changes state.
+    bool updateState(const QString &gameId, const std::function<bool(GameModState &)> &change, QString *error = nullptr) const;
+
+    // Profile operations. Cloned packs get their own copy of every mod. A name has at most 40
+    // characters, is taken in any letter case, and can't be one that Vanilla and Default have or
+    // are shown under.
     bool createProfile(const QString &gameId, const QString &name, const QString &cloneFrom = {}, QString *error = nullptr) const;
     bool deleteProfile(const QString &gameId, const QString &name, QString *error = nullptr) const;
     bool renameProfile(const QString &gameId, const QString &from, const QString &to, QString *error = nullptr) const;
@@ -63,7 +71,8 @@ public:
     // Whether a new or renamed pack can have this name.
     static bool isFreeName(const GameModState &state, const QString &name, QString *error = nullptr);
 
-    // Mod installation from local archive, single file (.pak/.dll/.asi), or directory.
+    // Mod installation from local archive, single file (.pak/.dll/.asi), or directory. Installing
+    // over an older copy keeps the settings the user changed.
     bool installFromPath(const GameEntry &game,
                          const QString &profileName,
                          const QString &localPath,
@@ -97,8 +106,17 @@ public:
 
     static QString findUnrealPaksDir(const QString &installPath);
     static QString findUnrealWin64Dir(const QString &installPath);
-    static bool extractArchive(const QString &archivePath, const QString &destDir, QString *error = nullptr);
     static QString sanitizeModId(const QString &raw);
+    // Text from a stranger as one plain line: no markup, control characters or more than maxLength.
+    static QString plainText(const QString &text, int maxLength);
+    // By its extension. Wide, so ask it only about files a mod brought or a pack lists as settings.
+    static bool isSettingsFile(const QString &path);
+
+    // Unpacks an archive from a stranger. It stops when that takes far more room than it should,
+    // and leaves nothing but plain files and folders.
+    enum class Unpacked { Yes, Damaged, TooBig, DiskFull };
+    static Unpacked unpack(const QString &archivePath, const QString &destDir);
+    static bool extractArchive(const QString &archivePath, const QString &destDir, QString *error = nullptr); // the same, in words
 
     // Settings that came with a pack are one entry in the mod list, staged under the paths they
     // have in the game folder. No Thunderstore package can have an id that starts like this.
@@ -107,16 +125,48 @@ public:
 private:
     QString m_dataRoot;
 
-    static bool isBuiltIn(const QString &profileName);
-
     // True for a link Modbox put into a game folder, false for files and the user's own links.
     bool isOurLink(const QFileInfo &file) const;
 
-    // undeploy() for callers that hold the game's lock.
+    // Paths in here as they are written down: relative to the data folder, which may move.
+    QString toStored(const QString &path) const;
+    QString fromStored(const QString &gameId, const QString &path) const;
+
+    static ProfileEntry *profileToChange(GameModState &state, const QString &name, QString *error);
+    static bool isBuiltIn(const QString &profileName);
+
+    // Everything below expects the caller to hold the game's lock.
+
+    // A game has one deployment record, named by its id, plus one for every earlier install folder
+    // that went missing with mods in it (id~2 and up). Originals are kept under the same name.
+    QStringList recordKeys(const QString &gameId) const;
+    bool setAside(const QString &gameId) const;
+    // Where the mods of a record are now, or "" when that folder is gone.
+    QString recordedFolder(const GameEntry &game, const QJsonObject &record) const;
+
     DeployResult restoreGame(const GameEntry &game, bool unpatchProton) const;
+    DeployResult restoreFolder(const GameEntry &game, const QString &key, const QJsonObject &record, const QString &folder, QStringList *staged) const;
+    // Undoes other games that have mods in this game's folder: one folder can be listed twice, from
+    // a store and by hand.
+    DeployResult restoreOthers(const GameEntry &game) const;
+    static DeployResult addNotice(DeployResult res, const QString &notice);
+    QStringList deployedOverrides(const GameEntry &game) const;
+
+    static QString balatroMods(const GameEntry &game);
+    QString linkBalatroMods(const GameEntry &game, const QStringList &files, QJsonObject *record, QStringList *notices) const;
 
     // Deletes staged mod folders that no profile and no deployed game uses any more.
     void releaseStaging(const QString &gameId, const QStringList &folders) const;
+    QString newStagingFolder(const QString &gameId, const QString &modId, const QString &version) const;
+    static bool copyStaged(const QString &from, const QString &to);
+
+    // Settings the user changed outlive an update. rememberShippedSettings() notes what a new mod
+    // came with, carrySettings() brings over what differs from that in the older copy, and
+    // passOnSettings() what was still changed in the game between the update and the next deploy.
+    static void rememberShippedSettings(const QString &folder);
+    bool carrySettings(const GameEntry &game, const QString &modId, const QString &from, const QString &to) const;
+    void passOnSettings(const GameEntry &game, const QJsonObject &record) const;
+    static bool replaceWithCopy(const QString &from, const QString &to);
 
     // Maps staged files inside stagingDir into normalized relative target paths inside game.installPath.
     static QHash<QString, QString> computeFileMapping(const GameEntry &game,
