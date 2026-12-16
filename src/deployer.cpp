@@ -28,6 +28,8 @@
 
 namespace {
 
+constexpr int kMaxProfileName = 40;
+
 bool isArchivePath(const QString &path) {
     const QString lower = path.toLower();
     return lower.endsWith(".zip") || lower.endsWith(".r2z") || lower.endsWith(".7z")
@@ -531,19 +533,30 @@ bool Deployer::saveState(const GameModState &state, QString *error) const {
     return true;
 }
 
+bool Deployer::isBuiltIn(const QString &profileName) {
+    return profileName.compare("Vanilla", Qt::CaseInsensitive) == 0 || profileName.compare("Default", Qt::CaseInsensitive) == 0;
+}
+
+bool Deployer::isFreeName(const GameModState &state, const QString &name, QString *error) {
+    // The names Vanilla and Default are shown under, and that the command line takes for them.
+    const QStringList shown{"Original", "Modded", tr("Original (no mods)"), tr("Modded")};
+    QString problem;
+    if (name.isEmpty())
+        problem = tr("Give the pack a name.");
+    else if (name.size() > kMaxProfileName)
+        problem = tr("That name is too long. Use %1 characters or fewer.").arg(kMaxProfileName);
+    else if (isBuiltIn(name) || shown.contains(name, Qt::CaseInsensitive) || state.findProfile(name))
+        problem = tr("There is already a pack called %1.").arg(name);
+    if (!problem.isEmpty() && error)
+        *error = problem;
+    return problem.isEmpty();
+}
+
 bool Deployer::createProfile(const QString &gameId, const QString &name, const QString &cloneFrom, QString *error) const {
     const QString trimmed = name.trimmed();
-    if (trimmed.isEmpty()) {
-        if (error)
-            *error = QStringLiteral("Profile name cannot be empty.");
-        return false;
-    }
     GameModState state = loadState(gameId);
-    if (state.findProfile(trimmed)) {
-        if (error)
-            *error = QStringLiteral("A profile named '%1' already exists.").arg(trimmed);
+    if (!isFreeName(state, trimmed, error))
         return false;
-    }
     ProfileEntry created;
     created.name = trimmed;
     created.isVanilla = false;
@@ -556,6 +569,52 @@ bool Deployer::createProfile(const QString &gameId, const QString &name, const Q
     state.profiles.append(created);
     state.activeProfile = trimmed;
     return saveState(state, error);
+}
+
+bool Deployer::renameProfile(const QString &gameId, const QString &from, const QString &to, QString *error) const {
+    GameEntry game;
+    game.title = gameId;
+    QString busy;
+    const GameLock lock(stateFilePath(gameId) + ".lock");
+    if (!lock.held(game, error ? error : &busy))
+        return false;
+
+    GameModState state = loadState(gameId);
+    ProfileEntry *profile = state.findProfile(from);
+    if (!profile || isBuiltIn(profile->name)) {
+        if (error)
+            *error = profile ? tr("Default and Vanilla can't be renamed.") : tr("There is no pack called %1.").arg(from);
+        return false;
+    }
+    const QString old = profile->name, name = to.trimmed();
+    // Its own name is free to it, so its letter case can change.
+    if (old.compare(name, Qt::CaseInsensitive) != 0 && !isFreeName(state, name, error))
+        return false;
+
+    // The name is part of the fingerprint. Mods that are in the game stay up to date.
+    const bool isUpToDate = state.deployedFingerprint == GameModState::profileFingerprint(*profile);
+    profile->name = name;
+    if (isUpToDate)
+        state.deployedFingerprint = GameModState::profileFingerprint(*profile);
+    for (QString *mention : {&state.activeProfile, &state.deployedProfile, &state.lastModdedProfile}) {
+        if (mention->compare(old, Qt::CaseInsensitive) == 0)
+            *mention = name;
+    }
+    if (!saveState(state, error))
+        return false;
+
+    // Only a note in the record: undoing goes by its files, so failing to write it does no harm.
+    const QString recordPath = deploymentRecordPath(gameId);
+    QJsonObject record = readJsonObject(recordPath);
+    if (record.value("profile").toString().compare(old, Qt::CaseInsensitive) == 0) {
+        record.insert("profile", name);
+        const QByteArray json = QJsonDocument(record).toJson(QJsonDocument::Indented);
+        QSaveFile out(recordPath);
+        out.setDirectWriteFallback(false);
+        if (out.open(QIODevice::WriteOnly) && out.write(json) == json.size())
+            out.commit();
+    }
+    return true;
 }
 
 bool Deployer::deleteProfile(const QString &gameId, const QString &name, QString *error) const {

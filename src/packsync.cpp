@@ -363,11 +363,11 @@ bool readModboxList(const QByteArray &json, const QString &bundleDir, const Game
 // A free profile name: a shared pack never goes into a profile that is already there, and
 // "Vanilla" and "Default" are Modbox's own.
 QString newProfileName(const GameModState &state, const QString &wanted) {
-    QString base = plain(wanted, 60);
+    QString base = plain(wanted, 36); // leaves room for a number in the 40 a name can have
     if (base.isEmpty() || base.compare("Vanilla", Qt::CaseInsensitive) == 0 || base.compare("Default", Qt::CaseInsensitive) == 0)
         base = QStringLiteral("Imported");
     QString name = base;
-    for (int n = 2; state.findProfile(name); ++n)
+    for (int n = 2; !Deployer::isFreeName(state, name); ++n)
         name = base + " " + QString::number(n);
     return name;
 }
