@@ -3841,6 +3841,38 @@ private slots:
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 
+    void theLinkQuestionNamesTheModItWouldAdd() {
+        AppWindow app;
+        QVERIFY(QDir().mkpath(app.dir.filePath("Alpha")));
+        QVERIFY(app.backend.addCustomGame("Alpha", app.dir.filePath("Alpha"), "BepInEx", "", "alpha", ""));
+        QTcpServer nexus;
+        QVERIFY(nexus.listen(QHostAddress::LocalHost));
+        connect(&nexus, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = nexus.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [socket] {
+                const QByteArray body = socket->readAll().contains("/mods/1.json") ? "{\"name\":\"First\"}" : "{\"name\":\"Second\"}";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        app.backend.setNexusUrl("http://127.0.0.1:" + QString::number(nexus.serverPort()));
+        app.backend.setNexusApiKey("secret");
+        QVERIFY(app.show());
+        QObject *question = app.dialog("linkDialog");
+        QVERIFY(question);
+
+        app.backend.handleNxmLink("nxm://alpha/mods/1/files/2?key=k&expires=9");
+        QTRY_VERIFY(question->property("opened").toBool());
+        QCOMPARE(question->property("title").toString(), QString("Add First to Alpha?"));
+        app.backend.handleNxmLink("nxm://alpha/mods/3/files/4?key=k&expires=9");
+        QTRY_COMPARE(question->property("title").toString(), QString("Add Second to Alpha?"));
+        QVERIFY(question->property("opened").toBool());
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QVERIFY(app.backend.pendingLink().isEmpty());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
     void longMessagesAreShownWhole() {
         AppWindow app;
         QVERIFY(app.addGame("Demo"));

@@ -713,15 +713,16 @@ ApplicationWindow {
     AskDialog {
         id: linkDialog
         objectName: "linkDialog"
-        readonly property bool waiting: (backend.pendingLink.gameTitle || "") !== ""
-        onWaitingChanged: {
-            if (waiting) {
-                // The answer empties the link, so the question keeps its own copy of the names.
-                title = qsTr("Add %1 to %2?").arg(backend.pendingLink.modName).arg(backend.pendingLink.gameTitle)
-                open()
-            } else {
+        // The link itself, not just whether there is one: a second link replaces the first, and the
+        // question has to name the mod that Add would add.
+        readonly property var link: backend.pendingLink
+        onLinkChanged: {
+            if (!link.gameTitle) {
                 close()
+                return
             }
+            title = qsTr("Add %1 to %2?").arg(link.modName).arg(link.gameTitle)
+            open()
         }
         body: qsTr("You clicked a download link on Nexus Mods.")
         acceptText: qsTr("Add")
