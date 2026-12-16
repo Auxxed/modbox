@@ -598,7 +598,7 @@ ApplicationWindow {
             ComboBox {
                 id: addLoaderBox
                 Layout.fillWidth: true
-                model: ["Generic", "BepInEx", "UnrealPak", "UE4SS", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator"]
+                model: ["Generic", "BepInEx", "MelonLoader", "UnrealPak", "UE4SS", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator"]
                 Material.roundedScale: theme.radius
             }
             TextField { id: addSlugField; Layout.fillWidth: true; placeholderText: qsTr("Thunderstore slug (optional)") }

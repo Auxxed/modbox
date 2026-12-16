@@ -88,8 +88,10 @@ QList<GameEntry> loadEnrichedGames(const DiscoveryPaths &paths, const Deployer &
         const GameModState st = deployer.loadState(g.id);
         g.activeProfile = st.activeProfile;
         g.deployedProfile = st.deployedProfile;
-        if (!st.thunderstoreSlugOverride.isEmpty())
+        if (!st.thunderstoreSlugOverride.isEmpty()) {
             g.thunderstoreSlug = st.thunderstoreSlugOverride;
+            g.loaderType = GameDiscovery::loaderTypeFor(g.loaderType, g.thunderstoreSlug);
+        }
         if (!st.nexusDomainOverride.isEmpty())
             g.nexusDomain = st.nexusDomainOverride;
         if (!st.loaderTypeOverride.isEmpty())
@@ -216,7 +218,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         g.title = title;
         g.source = optionValue(arguments, "--loader") == "Recomp" ? QStringLiteral("Recomp") : QStringLiteral("Custom");
         g.installPath = dirPath;
-        g.loaderType = optionValue(arguments, "--loader", GameDiscovery::detectLoaderType(dirPath, title));
+        g.loaderType = optionValue(arguments, "--loader");
         g.thunderstoreSlug = optionValue(arguments, "--thunderstore");
         g.nexusDomain = optionValue(arguments, "--nexus");
         g.customLaunchCommand = optionValue(arguments, "--launch");

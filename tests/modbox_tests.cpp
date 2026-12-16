@@ -527,7 +527,21 @@ private slots:
                  (QStringList{"Thunderstore-lovely", "Steamodded-Steamodded"}));
         // Recomps load mods themselves: a popular text library is not a loader.
         QVERIFY(StoreClient::detectCoreLoaderPackages({package("x-Text_API"), package("a-Mod", {"x-Text_API-1.0.0"})}).isEmpty());
-        QVERIFY(!StoreClient::isSupportedLoader(StoreClient::loaderFamily("LavaGang-MelonLoader")));
+        QVERIFY(StoreClient::isSupportedLoader(StoreClient::loaderFamily("LavaGang-MelonLoader")));
+        QVERIFY(!StoreClient::isSupportedLoader(StoreClient::loaderFamily("NotNet-GDWeave")));
+        QVERIFY(!StoreClient::isSupportedLoader(StoreClient::loaderFamily("northstar-Northstar")));
+        QCOMPARE(StoreClient::loaderFamily("ifBars-S1API_Forked"), QString());
+
+        // Thunderstore has no 32-bit MelonLoader; a 32-bit game ignores the 64-bit one.
+        UnityBuild unity;
+        unity.isUnity = true;
+        const StorePackage melon = StoreClient::melonLoaderFor(unity);
+        QCOMPARE(melon.fullName, QString("LavaGang-MelonLoader"));
+        QVERIFY(melon.downloadUrl.startsWith("https://thunderstore.io/package/download/LavaGang/MelonLoader/"));
+        unity.is32Bit = true;
+        QVERIFY(StoreClient::installable(melon, unity).downloadUrl.endsWith("/v0.7.3/MelonLoader.x86.zip"));
+        unity.nativeLinux = true;
+        QVERIFY(StoreClient::melonLoaderFor(unity).fullName.isEmpty());
 
         const StorePackage ue4ss = StoreClient::installable(package("Thunderstore-unreal_shimloader"));
         QCOMPARE(ue4ss.fullName, QString("Thunderstore-unreal_shimloader"));
@@ -585,6 +599,157 @@ private slots:
         QVERIFY(QDir().mkpath(witcher.installPath + "/content"));
         QVERIFY(write(dir.filePath("w/modFriendlyHUD/content/blob0.bundle"), "x"));
         QCOMPARE(deployed(witcher, "w"), QStringList{"mods/modFriendlyHUD/content/blob0.bundle"});
+    }
+
+    void putsMelonLoaderModsWhereItLoadsThem() {
+        QTemporaryDir dir;
+        Deployer deployer(dir.filePath("data"));
+        GameEntry game;
+        game.loaderType = "MelonLoader";
+        auto deployed = [&](const QString &slug, const QString &id, const QStringList &files) {
+            game.id = "game-" + slug;
+            game.thunderstoreSlug = slug;
+            game.installPath = dir.filePath("game-" + slug);
+            if (!QDir().mkpath(game.installPath))
+                return QStringList{"no folder"};
+            const QString source = dir.filePath(slug + "/" + id);
+            for (const QString &f : files) {
+                if (!write(source + "/" + f, "x"))
+                    return QStringList{"no file"};
+            }
+            ModEntry hint, installed;
+            hint.id = id;
+            QString err;
+            if (!deployer.installFromPath(game, "Default", source, hint, &installed, &err))
+                qWarning() << err;
+            installed.files.sort();
+            return installed.files;
+        };
+
+        // The loader itself goes next to the exe, without its package files.
+        QCOMPARE(deployed("schedule-i", "LavaGang-MelonLoader",
+                          {"version.dll", "NOTICE.txt", "manifest.json", "README.md", "MelonLoader/net6/MelonLoader.dll"}),
+                 (QStringList{"MelonLoader/net6/MelonLoader.dll", "version.dll"}));
+
+        // MelonLoader 0.7 skips a mod's folder without its manifest.json, and reads Plugins and
+        // UserLibs inside it by their exact names.
+        QCOMPARE(deployed("schedule-i", "a-Mod", {"manifest.json", "icon.png", "README.md", "Mods/a.dll", "plugins/b.dll", "UserData/c/d.json"}),
+                 (QStringList{"Mods/a-Mod/Mods/a.dll", "Mods/a-Mod/Plugins/b.dll", "Mods/a-Mod/manifest.json", "UserData/a-Mod/c/d.json"}));
+        QCOMPARE(deployed("schedule-i", "a-Flat", {"manifest.json", "Flat.dll"}),
+                 (QStringList{"Mods/a-Flat/Flat.dll", "Mods/a-Flat/manifest.json"}));
+
+        // A download without a manifest has to go straight into the folders.
+        QCOMPARE(deployed("schedule-i", "loose", {"Loose.dll"}), QStringList{"Mods/Loose.dll"});
+        QCOMPARE(deployed("schedule-i", "wrapped", {"Wrapped v1/Mods/w.dll", "Wrapped v1/UserLibs/lib.dll"}),
+                 (QStringList{"Mods/w.dll", "UserLibs/lib.dll"}));
+
+        // Communities from before MelonLoader 0.7 share one set of folders.
+        QCOMPARE(deployed("bonelab", "NEP-Hitmarkers",
+                          {"manifest.json", "For BONELAB/Mods/Hit.dll", "For BONELAB/UserData/Not Enough Photons/Hitmarkers/s.wav"}),
+                 (QStringList{"Mods/Hit.dll", "UserData/Not Enough Photons/Hitmarkers/s.wav"}));
+        QCOMPARE(deployed("bonelab", "b-Loose", {"manifest.json", "Field.dll", "Helper.plugin.dll", "Shared.lib.dll", "Cat.body"}),
+                 (QStringList{"Mods/Field.dll", "Plugins/Helper.plugin.dll", "UserData/PlayerModels/Cat.body", "UserLibs/Shared.lib.dll"}));
+        QCOMPARE(deployed("rumble", "r-Map", {"manifest.json", "Map.dll", "maps/arena.json"}),
+                 (QStringList{"Mods/Map.dll", "UserData/ModManager/r-Map/maps/arena.json"}));
+
+        QCOMPARE(ProtonBridge::detectDllOverridesFromFiles({"MelonLoader/net6/MelonLoader.dll", "version.dll"}, "MelonLoader"),
+                 QStringList{"version=n,b"});
+    }
+
+    void matchesGamesToTheirCommunity() {
+        QTemporaryDir dir;
+        auto entry = [&](const QString &title, const QString &steamId, bool unityGame = true) {
+            GameEntry g;
+            g.title = title;
+            g.appId = steamId;
+            g.installPath = dir.filePath(title);
+            if (unityGame) {
+                write(g.installPath + "/Game.exe", peHeader(0x8664));
+                write(g.installPath + "/UnityPlayer.dll", "x");
+                write(g.installPath + "/Game_Data/globalgamemanagers", "x");
+            } else {
+                QDir().mkpath(g.installPath);
+            }
+            GameDiscovery::enrichMetadata(&g);
+            return g;
+        };
+        // The Steam ID finds it whatever the store calls it, and brings the loader its mods need.
+        const GameEntry schedule = entry("Schedule I Early Access", "3164500");
+        QCOMPARE(schedule.thunderstoreSlug, QString("schedule-i"));
+        QCOMPARE(schedule.loaderType, QString("MelonLoader"));
+        QVERIFY(schedule.modsAvailable);
+        // Outside Steam the title has to do.
+        QCOMPARE(entry("Schedule I", "").thunderstoreSlug, QString("schedule-i"));
+        QCOMPARE(entry("PEAK", "3527290").loaderType, QString("BepInEx"));
+        // Same title, other Steam game: no match.
+        QCOMPARE(entry("Peak", "999999999").thunderstoreSlug, QString());
+        // The hand-written table still decides for the games it has.
+        const GameEntry balatro = entry("Balatro", "2379780", false);
+        QCOMPARE(balatro.loaderType, QString("Lovely"));
+        QCOMPARE(balatro.nexusDomain, QString("balatro"));
+        // Files never overrule an engine the community's loader can't run in.
+        QCOMPARE(GameDiscovery::loaderTypeFor("UnrealPak", "schedule-i"), QString("UnrealPak"));
+        QCOMPARE(GameDiscovery::loaderTypeFor("BepInEx", "lethal-company"), QString("BepInEx"));
+    }
+
+    void keepsModLoadersOutOfAntiCheatGames() {
+        QTemporaryDir dir;
+        auto entry = [&](const QString &title, const QString &file) {
+            GameEntry g;
+            g.title = title;
+            g.installPath = dir.filePath(title);
+            write(g.installPath + "/Game.exe", peHeader(0x8664));
+            write(g.installPath + "/Game_Data/globalgamemanagers", "x");
+            write(g.installPath + "/" + file, "x");
+            GameDiscovery::enrichMetadata(&g);
+            return g;
+        };
+        for (const QString file : {"EasyAntiCheat/Settings.json", "start_protected_game.exe", "Game/Binaries/Win64/BattlEye/BEClient.dll"}) {
+            const GameEntry g = entry("Arena " + QString::number(qHash(file)), file);
+            QVERIFY2(g.hasAntiCheat && g.modsBlocked && !g.modsAvailable, qPrintable(file));
+            QCOMPARE(g.modHubLabel, QString("Online / Anti-cheat"));
+        }
+        // A community for the game means people mod it offline: allowed, with a warning.
+        const GameEntry known = entry("Lethal Company", "EasyAntiCheat/Settings.json");
+        QVERIFY(known.hasAntiCheat && !known.modsBlocked && known.modsAvailable);
+        const GameEntry plain = entry("Plain", "readme.txt");
+        QVERIFY(!plain.hasAntiCheat && !plain.modsBlocked);
+
+        // Adding it by hand with a loader and a page doesn't get around it.
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(write(dir.filePath("Shooter/BattlEye/BEService_x64.exe"), "x"));
+        QVERIFY(backend.addCustomGame("Shooter", dir.filePath("Shooter"), "BepInEx", "lethal-company", "", ""));
+        backend.runOneClickSetup();
+        QVERIFY(!backend.busy());
+        QVERIFY(backend.statusError());
+        QVERIFY2(backend.statusMessage().contains("anti-cheat"), qPrintable(backend.statusMessage()));
+    }
+
+    void findsThePrefixLutrisFallsBackTo() {
+        QTemporaryDir dir;
+        const QString home = dir.filePath("home");
+        auto prefix = [&](const QString &path) { return write(path + "/user.reg", "x") && QDir().mkpath(path + "/drive_c"); };
+        const QString exe = home + "/Games/thing/prefix/drive_c/Thing/thing.exe";
+        QVERIFY(write(exe, "x"));
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "", home), QString());
+
+        const QString shared = home + "/Games/umu/umu-default";
+        QVERIFY(prefix(shared));
+        QVERIFY(prefix(home + "/.wine"));
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "", home), shared);
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "ge-proton", home), shared);
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "GE-Proton10-4", home), shared);
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "lutris-GE-Proton8-26-x86_64", home), home + "/.wine");
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "system", home), home + "/.wine");
+
+        // A prefix around or next to the exe wins.
+        QVERIFY(prefix(home + "/Games/thing/prefix"));
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(exe, "", home), home + "/Games/thing/prefix");
+        QVERIFY(write(home + "/Games/other/bin/other.exe", "x"));
+        QVERIFY(prefix(home + "/Games/other/pfx"));
+        QCOMPARE(GameDiscovery::lutrisDefaultPrefix(home + "/Games/other/bin/other.exe", "", home), home + "/Games/other/pfx");
     }
 
     // Serves files for the downloads and Thunderstore's cached catalog, so setup runs end to end offline.

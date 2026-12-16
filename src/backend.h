@@ -249,7 +249,8 @@ private:
         QStringList installed;
     };
     SetupRun m_setup;
-    void installSetupPackages(const QList<StorePackage> &packages);
+    void adoptLoaderType(const QList<StorePackage> &packages);
+    void installSetupPackages(QList<StorePackage> packages);
     void failSetup(const QString &message);
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile);

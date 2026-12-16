@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QDir>
+#include <QHash>
 #include <QList>
 #include <QString>
 
@@ -30,13 +32,33 @@ public:
     static QList<GameEntry> scanSteam(const QString &steamRoot);
     static QList<GameEntry> scanOmakade(const QString &dbPath, const QString &steamRoot = {});
     static QList<GameEntry> scanHeroic(const QString &installedJsonPath);
-    static QList<GameEntry> scanLutris(const QString &dbPath);
+    static QList<GameEntry> scanLutris(const QString &dbPath, const QString &home = QDir::homePath());
     static QList<GameEntry> loadCustomGames(const QString &customGamesJson);
     static bool saveCustomGames(const QString &customGamesJson, const QList<GameEntry> &games);
 
     // Inspect a game directory to infer engine/loader type and storefront slugs.
     static QString detectLoaderType(const QString &installPath, const QString &title = {});
     static void enrichMetadata(GameEntry *game);
+
+    // Thunderstore's own data, bundled by bin/update-games. The loader a community's mods are
+    // built on ("bepinex", "melonloader", "recursive-melonloader"...), "" when unknown.
+    static QString communityLoader(const QString &slug);
+    // The loader type to use for a game linked to a community. Its files show that it is made in
+    // Unity, but not which of Unity's two loaders the mods there are built on.
+    static QString loaderTypeFor(const QString &detected, const QString &slug);
+    // For communities on MelonLoader before 0.7: the folder each file extension goes to, with ""
+    // for everything else. Empty for the others.
+    static QHash<QString, QString> communityRoutes(const QString &slug);
+    // The loader a package such as "LavaGang-MelonLoader" is, "" for anything else.
+    static QString packageLoader(const QString &fullName);
+
+    // Whether the folder ships EasyAntiCheat, BattlEye or the like.
+    static bool hasAntiCheatFiles(const QString &gameRoot);
+
+    // The Wine prefix Lutris runs a game in when its settings name none: the closest one above
+    // the exe, else the shared default of the Proton or Wine version it uses. "" when that
+    // prefix doesn't exist yet.
+    static QString lutrisDefaultPrefix(const QString &exePath, const QString &wineVersion, const QString &home);
 
     // Some installs keep the game one or two folders below the install directory
     // (PlateUp/PlateUp, "<title>-Repack/<title>"). Returns the folder the game runs from.

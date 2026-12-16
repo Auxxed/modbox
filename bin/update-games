@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Regenerate src/data/thunderstore.json: which Steam game belongs to which Thunderstore
+community, the mod loader that community uses, where MelonLoader mods built for versions
+before 0.7 put their files, and which packages are loaders.
+
+Run it now and then to pick up new games, then commit the result.
+"""
+import json
+import pathlib
+import urllib.request
+
+API = "https://thunderstore.io/api/experimental"
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "Modbox", "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=60) as reply:
+        return json.load(reply)
+
+
+def live_communities():
+    names, url = {}, f"{API}/community/"
+    while url:
+        page = fetch(url)
+        names.update({c["identifier"]: c["name"] for c in page["results"]})
+        url = (page.get("pagination") or {}).get("next_link")
+    return names
+
+
+def routes(rules, parent=""):
+    """Where a file goes by its extension; "" is the folder for everything else."""
+    found = {}
+    for rule in rules:
+        folder = f"{parent}/{rule['route']}" if parent else rule["route"]
+        found.update({extension.lstrip("."): folder for extension in rule["defaultFileExtensions"]})
+        if rule["isDefaultLocation"]:
+            found[""] = folder
+        found.update(routes(rule["subRoutes"], folder))
+    return found
+
+
+def main():
+    schema = fetch(f"{API}/schema/dev/latest/")
+    live = live_communities()
+    games = {}
+    for slug, name in sorted(live.items()):
+        entry = schema["games"].get(slug, {})
+        managers = entry.get("r2modman") or []
+        stores = list(entry.get("distributions") or [])
+        for manager in managers:
+            stores += manager.get("distributions") or []
+        steam = sorted({s["identifier"] for s in stores
+                        if s["platform"].startswith("steam") and (s.get("identifier") or "").isdigit()})
+        titles = [name, (entry.get("meta") or {}).get("displayName")]
+        games[slug] = {
+            "titles": list(dict.fromkeys(t for t in titles if t)),
+            "loader": managers[0]["packageLoader"] if managers else "",
+            "steam": steam,
+        }
+        if games[slug]["loader"] == "melonloader":
+            games[slug]["routes"] = routes(managers[0]["installRules"])
+    packages = {p["packageId"]: p["loader"] for p in schema["modloaderPackages"]}
+
+    def lines(table):
+        return ",\n".join(f"{json.dumps(k)}:{json.dumps(v, ensure_ascii=False, separators=(',', ':'))}"
+                          for k, v in sorted(table.items()))
+
+    target = pathlib.Path(__file__).resolve().parent.parent / "src/data/thunderstore.json"
+    target.write_text('{"games":{\n' + lines(games) + '\n},"packages":{\n' + lines(packages) + "\n}}\n", encoding="utf-8")
+    print(f"{len(games)} games, {sum(bool(g['steam']) for g in games.values())} with a Steam ID, {len(packages)} loader packages")
+
+
+if __name__ == "__main__":
+    main()

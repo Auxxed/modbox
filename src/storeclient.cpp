@@ -180,6 +180,12 @@ QList<StorePackage> StoreClient::resolveDependencies(const QList<StorePackage> &
 }
 
 QString StoreClient::loaderFamily(const QString &fullName) {
+    const QString known = GameDiscovery::packageLoader(fullName);
+    if (known == "shimloader")
+        return QStringLiteral("ue4ss");
+    if (!known.isEmpty())
+        return known.endsWith("melonloader") ? QStringLiteral("melonloader") : known;
+
     const QString name = fullName.mid(fullName.indexOf('-') + 1).toLower();
     // Plugins and helpers carry the loader's name too, so only its own packages count.
     if (name.startsWith("bepinexpack") || name == "bepinex")
@@ -191,7 +197,8 @@ QString StoreClient::loaderFamily(const QString &fullName) {
 }
 
 bool StoreClient::isSupportedLoader(const QString &family) {
-    return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss";
+    return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss"
+        || family == "melonloader";
 }
 
 QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {
@@ -258,7 +265,28 @@ StorePackage StoreClient::bepInExFor(const UnityBuild &build) {
     return pkg;
 }
 
-StorePackage StoreClient::installable(const StorePackage &pkg) {
+StorePackage StoreClient::melonLoaderFor(const UnityBuild &build) {
+    StorePackage pkg;
+    if (!build.isUnity || build.nativeLinux)
+        return pkg;
+    pkg.owner = QStringLiteral("LavaGang");
+    pkg.name = QStringLiteral("MelonLoader");
+    pkg.fullName = QStringLiteral("LavaGang-MelonLoader");
+    pkg.source = QStringLiteral("url");
+    pkg.description = QStringLiteral("Unity mod loader installed by Modbox");
+    pkg.latestVersion = QStringLiteral("0.7.3");
+    pkg.downloadUrl = QStringLiteral("https://thunderstore.io/package/download/LavaGang/MelonLoader/%1/").arg(pkg.latestVersion);
+    return installable(pkg, build);
+}
+
+StorePackage StoreClient::installable(const StorePackage &pkg, const UnityBuild &build) {
+    // Thunderstore only carries the 64-bit build; the project's releases have both.
+    if (build.is32Bit && pkg.fullName.compare("LavaGang-MelonLoader", Qt::CaseInsensitive) == 0) {
+        StorePackage x86 = pkg;
+        x86.source = QStringLiteral("url");
+        x86.downloadUrl = QStringLiteral("https://github.com/LavaGang/MelonLoader/releases/download/v%1/MelonLoader.x86.zip").arg(pkg.latestVersion);
+        return x86;
+    }
     if (pkg.fullName.compare("Thunderstore-unreal_shimloader", Qt::CaseInsensitive) != 0)
         return pkg;
     // The shim needs launch arguments only r2modman passes; its README sends everyone else to
