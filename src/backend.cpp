@@ -838,9 +838,13 @@ void Backend::toggleMod(const QString &modId) {
                 setStatus(err, true);
                 return;
             }
-            m_deployer.deployProfile(*g, p->name, m_autoPatchProton);
+            const QString name = m.name; // m belongs to the state reloaded below
+            const DeployResult res = m_deployer.deployProfile(*g, p->name, m_autoPatchProton);
             reloadCurrentGameState();
-            setStatus(nextEnabled ? tr("Turned on %1").arg(m.name) : tr("Turned off %1").arg(m.name));
+            if (!res.ok)
+                setStatus(res.message, true);
+            else
+                setStatus(nextEnabled ? tr("Turned on %1").arg(name) : tr("Turned off %1").arg(name));
             return;
         }
     }
@@ -855,8 +859,10 @@ void Backend::moveMod(const QString &modId, int delta) {
         setStatus(err, true);
         return;
     }
-    m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
+    if (!res.ok)
+        setStatus(res.message, true);
 }
 
 void Backend::removeMod(const QString &modId) {
@@ -868,10 +874,13 @@ void Backend::removeMod(const QString &modId) {
         setStatus(err, true);
         return;
     }
-    m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     emit storeChanged();
-    setStatus(tr("Removed mod"));
+    if (!res.ok)
+        setStatus(res.message, true);
+    else
+        setStatus(tr("Removed mod"));
 }
 
 void Backend::installLocalMod(const QString &localPathOrUrl) {
@@ -1328,12 +1337,13 @@ void Backend::processDownloadQueue() {
 }
 
 void Backend::patchProtonPrefix() {
-    if (!m_protonReport.prefixExists) {
+    const GameEntry *g = selectedGame();
+    if (!g || !m_protonReport.prefixExists) {
         setStatus(tr("Proton prefix user.reg not found — launch the game once first."), true);
         return;
     }
     QString err;
-    if (!ProtonBridge::patchUserReg(m_protonReport.userRegPath, m_protonReport.effectiveOverrides, &err)) {
+    if (!ProtonBridge::patchUserReg(m_protonReport.userRegPath, g->id, m_protonReport.effectiveOverrides, &err)) {
         setStatus(err, true);
         return;
     }
@@ -1342,10 +1352,11 @@ void Backend::patchProtonPrefix() {
 }
 
 void Backend::unpatchProtonPrefix() {
-    if (!m_protonReport.prefixExists)
+    const GameEntry *g = selectedGame();
+    if (!g || !m_protonReport.prefixExists)
         return;
     QString err;
-    if (!ProtonBridge::unpatchUserReg(m_protonReport.userRegPath, &err)) {
+    if (!ProtonBridge::unpatchUserReg(m_protonReport.userRegPath, g->id, &err)) {
         setStatus(err, true);
         return;
     }
@@ -1357,13 +1368,18 @@ void Backend::addManualDllOverride(const QString &dllOverride) {
     const GameEntry *g = selectedGame();
     if (!g || dllOverride.trimmed().isEmpty())
         return;
+    const QString normalized = ProtonBridge::normalizeOverride(dllOverride);
+    if (normalized.isEmpty()) {
+        setStatus(tr("\"%1\" isn't a DLL override. Write it like dinput8=n,b.").arg(dllOverride.trimmed()), true);
+        return;
+    }
     GameModState st = m_deployer.loadState(g->id);
     if (ProfileEntry *p = st.findProfile(st.activeProfile)) {
-        if (!p->dllOverrides.contains(dllOverride.trimmed()))
-            p->dllOverrides << dllOverride.trimmed();
+        if (!p->dllOverrides.contains(normalized))
+            p->dllOverrides << normalized;
         m_deployer.saveState(st);
         reloadCurrentGameState();
-        setStatus(tr("Added DLL override %1").arg(dllOverride.trimmed()));
+        setStatus(tr("Added DLL override %1").arg(normalized));
     }
 }
 

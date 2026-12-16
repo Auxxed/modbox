@@ -379,13 +379,13 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
                 err << "Proton prefix user.reg not found for " << game.title << "\n";
                 return 1;
             }
-            if (!ProtonBridge::patchUserReg(report.userRegPath, report.effectiveOverrides, &error)) {
+            if (!ProtonBridge::patchUserReg(report.userRegPath, game.id, report.effectiveOverrides, &error)) {
                 err << error << "\n";
                 return 1;
             }
             report = ProtonBridge::inspect(game, prof ? *prof : ProfileEntry{}, deployer.dataRoot());
         } else if (arguments.contains("--unpatch")) {
-            if (report.prefixExists && !ProtonBridge::unpatchUserReg(report.userRegPath, &error)) {
+            if (report.prefixExists && !ProtonBridge::unpatchUserReg(report.userRegPath, game.id, &error)) {
                 err << error << "\n";
                 return 1;
             }

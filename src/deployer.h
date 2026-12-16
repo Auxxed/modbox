@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileInfo>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -82,6 +83,12 @@ public:
 
 private:
     QString m_dataRoot;
+
+    // True for a link Modbox put into a game folder, false for files and the user's own links.
+    bool isOurLink(const QFileInfo &file) const;
+
+    // Deletes staged mod folders that no profile and no deployed game uses any more.
+    void releaseStaging(const QString &gameId, const QStringList &folders) const;
 
     // Maps staged files inside stagingDir into normalized relative target paths inside game.installPath.
     static QHash<QString, QString> computeFileMapping(const GameEntry &game,

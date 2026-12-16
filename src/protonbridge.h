@@ -17,14 +17,20 @@ public:
     // Inspect a list of relative deployed file paths for known Windows DLL injectors.
     static QStringList detectDllOverridesFromFiles(const QStringList &relativeFiles, const QString &loaderType);
 
+    // "DInput8.dll" or "dinput8=native" as "dinput8=n,b" / "dinput8=n"; "" when it isn't a plain DLL
+    // name and load order. Overrides come in with shared packs and end up in the registry, a shell
+    // script and the launch option people paste into Steam, so nothing else may get through.
+    static QString normalizeOverride(const QString &raw);
+
     // Format WINEDLLOVERRIDES string from normalized entries like "winhttp=n,b".
     static QString formatWineDllOverrides(const QStringList &overrides);
 
     // Atomically write/update [Software\\Wine\\DllOverrides] inside user.reg. What was there
     // before is kept in modbox-overrides.json next to it, because Wine drops comments whenever
-    // it rewrites the registry, so reverting to Vanilla puts the user's own keys back.
-    static bool patchUserReg(const QString &userRegPath, const QStringList &overrides, QString *error = nullptr);
-    static bool unpatchUserReg(const QString &userRegPath, QString *error = nullptr);
+    // it rewrites the registry, so reverting to Vanilla puts the user's own keys back. Games that
+    // share a prefix are told apart by id: reverting one leaves the others wired.
+    static bool patchUserReg(const QString &userRegPath, const QString &gameId, const QStringList &overrides, QString *error = nullptr);
+    static bool unpatchUserReg(const QString &userRegPath, const QString &gameId, QString *error = nullptr);
     static bool isUserRegPatched(const QString &userRegPath, const QStringList &expectedOverrides);
 
     // Generate an executable modbox-launch.sh wrapper script for Steam Launch Options or direct run.
