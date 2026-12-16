@@ -17,7 +17,7 @@ Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanc
 
 Work down this list and try the game after each step.
 
-1. **Look at the game's header in Modbox.** It should say **Setup ready ✓**. If **My Mods** shows **1-Click Mod Setup** instead, click it.
+1. **Finish the setup.** If **My Mods** shows **1-Click Mod Setup**, click it. When it's done, the top of a wide window says **Setup ready ✓**.
 2. **Click Play with Mods.** If the header says **Original (no mods)**, your mods are paused.
 3. **Close the game and click Re-apply mods** under **Advanced**. A game update can replace the files a mod needs.
    <!-- CHECK(safety): what re-apply does after a Steam update -->
@@ -75,9 +75,9 @@ A game that you just installed shows up after you press **R**. Games without a k
 
 ## Play doesn't start the game
 
-Modbox can start Steam games. For other games it gets the mods ready and asks you to start the game from your launcher, which works just as well.
+Modbox can start Steam and Lutris games. For other games it gets the mods ready and asks you to start the game from your launcher, which works just as well.
 
-To start such a game from Modbox, enter its command under **Advanced > Custom launch command** and click **Save game settings**.
+To start one of those from Modbox, enter its command under **Advanced > Custom launch command** and click **Save game settings**.
 
 ## Go back to the original game
 
