@@ -1130,9 +1130,13 @@ private slots:
         QVERIFY(QFile::link(dir.filePath("secret.txt"), dir.filePath("link/config/a.txt")));
         QVERIFY(QFile::link("../export.r2x", dir.filePath("link/config/b.txt")));
         QVERIFY(QFile::link(dir.path(), dir.filePath("link/mods")));
+        QFile::setPermissions(dir.filePath("link/config"), QFile::ReadOwner | QFile::ExeOwner); // Nothing can be deleted from it
         QVERIFY(zip(dir.filePath("link"), dir.filePath("link.r2z")));
+        QFile::setPermissions(dir.filePath("link/config"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QVERIFY2(PackSync::readPack(game, dir.filePath("link.r2z"), dir.filePath("data"), &pack, &err), qPrintable(err));
         QCOMPARE(pack.settings.size(), 0);
+        pack = {};
+        QVERIFY(QDir(dir.filePath("data")).isEmpty());
 
         QByteArray many = "profileName: x\nmods:\n";
         for (int i = 0; i < 1001; ++i)

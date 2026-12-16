@@ -120,6 +120,8 @@ bool unpack(const QString &zipPath, const QString &dest, QString *error) {
             stopped = true;
         }
     }
+    // Folders may come out read-only or unreadable, which would hide their size and protect links in them.
+    QProcess::execute("chmod", {"-R", "u+rwX", dest});
     if (stopped || tooBig()) {
         if (error)
             *error = PackSync::tr("This pack unpacks to far more than it should, so Modbox stopped.");
@@ -139,8 +141,13 @@ bool unpack(const QString &zipPath, const QString &dest, QString *error) {
         if (info.isSymLink() || (!info.isDir() && !info.isFile()))
             unwanted << info.filePath();
     }
-    for (const QString &path : std::as_const(unwanted))
-        QFile::remove(path);
+    for (const QString &path : std::as_const(unwanted)) {
+        if (!QFile::remove(path)) {
+            if (error)
+                *error = PackSync::tr("This pack is damaged and can't be unpacked.");
+            return false;
+        }
+    }
     return true;
 }
 
