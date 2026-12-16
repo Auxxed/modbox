@@ -71,11 +71,12 @@ Item {
         contentWidth: width
         contentHeight: mainCol.implicitHeight
         clip: true
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: mainCol
             width: parent.width
-            spacing: 16
+            spacing: 14
 
             // Card 1: Mod Packs (Profiles)
             Panel {
@@ -586,7 +587,7 @@ Item {
                         implicitHeight: fieldRow.implicitHeight + 14
                         radius: Math.min(4, theme.radius)
                         color: theme.background
-                        border.color: theme.selection
+                        border.color: theme.hairline
 
                         RowLayout {
                             id: fieldRow

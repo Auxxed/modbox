@@ -30,18 +30,33 @@ ApplicationWindow {
     // Both play buttons stay while any profile has mods on, so playing without them is never a dead end.
     readonly property bool hasModsToPlay: !blocked && (backend.moddedProfile !== "" || modsOn > 0)
 
+    // Read once for all rows, which would otherwise each ask for the whole list.
+    readonly property var moddableGames: backend.moddableGames
+    readonly property var otherGames: backend.otherGames
+    // Which game the mod site was picked for. It stays picked until another game comes up.
+    property string storeGame: ""
+
     function maybeAutoLoadStore() {
-        if (win.mode !== 1 || backend.games.length === 0 || backend.storeLoading || win.blocked || backend.setupStep === "unsupported")
+        if (win.mode !== 1 || backend.games.length === 0 || win.blocked || backend.setupStep === "unsupported")
             return
-        if ((backend.currentGame.thunderstoreSlug || "") !== "") {
-            backend.storeSource = "thunderstore"
-            backend.refreshStore(false)
+        const sites = []
+        if ((backend.currentGame.thunderstoreSlug || "") !== "")
+            sites.push("thunderstore")
+        if ((backend.currentGame.nexusDomain || "") !== "")
+            sites.push("nexus")
+        if (sites.length === 0)
+            return
+        if (storeGame !== backend.selectedGameId || !sites.includes(backend.storeSource)) {
+            storeGame = backend.selectedGameId
+            backend.storeSource = sites[0]
         }
+        if (!backend.storeLoading && backend.storePackages.length === 0 && backend.storeQuery === "")
+            backend.refreshStore(false)
     }
 
     // ↑ and ↓ walk the rows on screen, so never into the folded group.
     function selectGame(step) {
-        const rows = win.otherGamesShown ? backend.moddableGames.concat(backend.otherGames) : backend.moddableGames
+        const rows = win.otherGamesShown ? win.moddableGames.concat(win.otherGames) : win.moddableGames
         const at = rows.findIndex(g => g.id === backend.selectedGameId)
         const next = at < 0 ? (step > 0 ? 0 : rows.length - 1) : at + step
         if (next >= 0 && next < rows.length)
@@ -74,7 +89,7 @@ ApplicationWindow {
             if (shownGame === backend.selectedGameId)
                 return
             shownGame = backend.selectedGameId
-            if (backend.otherGames.some(g => g.id === shownGame))
+            if (win.otherGames.some(g => g.id === shownGame))
                 win.showOtherGames = true
             Qt.callLater(win.showSelectedGame)
         }
@@ -184,6 +199,12 @@ ApplicationWindow {
                             property bool following: false
                             onMovementStarted: following = false
                             onHeightChanged: if (following) win.showSelectedGame()
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            // Rows have no place yet (y is 0) while the list is being built.
+                            function near(row) {
+                                return row.y > 0 && row.y < contentY + height + 300 && row.y + row.height > contentY - 300
+                            }
 
                             ColumnLayout {
                                 id: sidebarListCol
@@ -195,8 +216,8 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     Layout.topMargin: 2
                                     Layout.bottomMargin: 2
-                                    visible: backend.moddableGames.length > 0
-                                    text: qsTr("MODS AVAILABLE (%1)").arg(backend.moddableGames.length)
+                                    visible: win.moddableGames.length > 0
+                                    text: qsTr("MODS AVAILABLE (%1)").arg(win.moddableGames.length)
                                     textFormat: Text.PlainText
                                     font.pixelSize: 11
                                     font.bold: true
@@ -205,21 +226,24 @@ ApplicationWindow {
 
                                 Repeater {
                                     id: moddableRows
-                                    model: backend.moddableGames
-                                    delegate: GameRow {}
+                                    model: win.moddableGames.length // Counted, so a switched mod doesn't rebuild the rows
+                                    delegate: GameRow {
+                                        games: win.moddableGames
+                                        near: gameList.near(this)
+                                    }
                                 }
 
                                 // Divider + collapsible Section 2: Games without mod catalogs
                                 Item {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 8
-                                    visible: backend.moddableGames.length > 0 && backend.otherGames.length > 0
+                                    visible: win.moddableGames.length > 0 && win.otherGames.length > 0
                                 }
 
                                 AccentButton {
                                     objectName: "otherGamesButton"
                                     Layout.fillWidth: true
-                                    visible: backend.otherGames.length > 0
+                                    visible: win.otherGames.length > 0
                                     flat: true
                                     leftPadding: 0
                                     textAlignment: Text.AlignLeft
@@ -227,14 +251,17 @@ ApplicationWindow {
                                     font.pixelSize: 11
                                     font.bold: true
                                     text: (win.otherGamesShown ? qsTr("▾ NO MODS AVAILABLE (%1)") : qsTr("▸ NO MODS AVAILABLE (%1)"))
-                                              .arg(backend.otherGames.length)
+                                              .arg(win.otherGames.length)
                                     onClicked: win.showOtherGames = !win.showOtherGames
                                 }
 
                                 Repeater {
                                     id: otherRows
-                                    model: win.otherGamesShown ? backend.otherGames : []
-                                    delegate: GameRow {}
+                                    model: win.otherGamesShown ? win.otherGames.length : 0
+                                    delegate: GameRow {
+                                        games: win.otherGames
+                                        near: gameList.near(this)
+                                    }
                                 }
                             }
                         }
@@ -254,7 +281,7 @@ ApplicationWindow {
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.fillHeight: true
-                    color: theme.selection
+                    color: theme.hairline
                 }
 
                 // Right Main Area
@@ -263,76 +290,115 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     spacing: 0
 
-                    // Clean, Calm Game Header
+                    // The game's name and play buttons, with its own picture faintly behind them
                     Rectangle {
                         id: hero
                         readonly property bool narrow: width < 560
+                        // The brightest (or in a light theme darkest) the picture can make the background
+                        readonly property color surface: backdrop.visible
+                            ? Qt.tint(theme.background, theme.light ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(1, 1, 1, 0.13)) : theme.background
                         Layout.fillWidth: true
-                        implicitHeight: heroCol.implicitHeight + (narrow ? 24 : 36)
+                        implicitHeight: heroCol.implicitHeight + (narrow ? 14 : 22)
                         visible: backend.games.length > 0
+                        clip: true
                         color: theme.background
+
+                        Image {
+                            id: backdrop
+                            readonly property string path: backend.currentGame.heroCoverPath || backend.currentGame.coverPath || ""
+                            anchors.fill: parent
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectCrop
+                            sourceSize.width: 1600
+                            opacity: theme.light ? 0.12 : 0.22
+                            visible: status === Image.Ready
+                            source: path.startsWith("/") ? "file://" + path.split("/").map(encodeURIComponent).join("/") : ""
+                        }
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: backdrop.visible
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Qt.alpha(theme.background, 0.45) }
+                                GradientStop { position: 0.7; color: Qt.alpha(theme.background, 0.88) }
+                                GradientStop { position: 1.0; color: theme.background }
+                            }
+                        }
 
                         ColumnLayout {
                             id: heroCol
-                            anchors.fill: parent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
                             anchors.leftMargin: 20
                             anchors.rightMargin: 20
                             anchors.topMargin: hero.narrow ? 12 : 18
-                            anchors.bottomMargin: hero.narrow ? 12 : 18
                             spacing: hero.narrow ? 8 : 12
 
                             GridLayout {
                                 Layout.fillWidth: true
                                 columns: hero.narrow && win.hasModsToPlay ? 1 : 2 // Two buttons need a row of their own
-                                columnSpacing: 12
+                                columnSpacing: 14
                                 rowSpacing: 8
 
-                                ColumnLayout {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 4
+                                    spacing: hero.narrow ? 10 : 14
 
-                                    Label {
-                                        objectName: "gameTitle"
-                                        horizontalAlignment: Text.AlignLeft
-                                        Layout.fillWidth: true
-                                        text: backend.currentGame.title || ""
-                                        textFormat: Text.PlainText
-                                        font.pixelSize: hero.narrow ? 20 : 24
-                                        font.bold: true
-                                        elide: Text.ElideRight
+                                    Picture {
+                                        path: backend.currentGame.coverPath || ""
+                                        side: hero.narrow ? 44 : 52
                                     }
 
-                                    RowLayout {
+                                    ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        BadgePill {
-                                            objectName: "modsPill"
-                                            text: {
-                                                if (backend.activeProfile === "Vanilla")
-                                                    return qsTr("Original (no mods)")
-                                                if (win.modsOn === 0)
-                                                    return backend.currentGame.modHubLabel || qsTr("Ready for mods")
-                                                const mods = qsTr("%Ln mods", "", win.modsOn)
-                                                return win.modsInGame ? qsTr("Modded · %1").arg(mods) : qsTr("%1 · not in the game").arg(mods)
-                                            }
-                                            pillColor: win.modsInGame ? theme.colors.green : theme.selection
-                                        }
-                                        BadgePill {
-                                            visible: Boolean(backend.currentGame.modsAvailable) && backend.setupStep === "ready" && win.width >= 760
-                                            text: qsTr("Setup ready ✓")
-                                            textColor: theme.readable(theme.colors.green, theme.selection)
-                                        }
+                                        spacing: 4
+
                                         Label {
-                                            Layout.fillWidth: true
+                                            objectName: "gameTitle"
                                             horizontalAlignment: Text.AlignLeft
-                                            visible: backend.activeProfile !== "Default" && backend.activeProfile !== "Vanilla" && win.width >= 760
-                                            text: qsTr("Pack: %1").arg(backend.activeProfile)
+                                            Layout.fillWidth: true
+                                            text: backend.currentGame.title || ""
                                             textFormat: Text.PlainText
-                                            font.pixelSize: 12
-                                            color: theme.secondaryText
+                                            font.pixelSize: hero.narrow ? 20 : 24
+                                            font.bold: true
                                             elide: Text.ElideRight
                                         }
-                                        Item { Layout.fillWidth: true; Layout.maximumWidth: 1 }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            BadgePill {
+                                                objectName: "modsPill"
+                                                text: {
+                                                    if (backend.activeProfile === "Vanilla")
+                                                        return qsTr("Original (no mods)")
+                                                    if (win.modsOn === 0)
+                                                        return backend.currentGame.modHubLabel || qsTr("Ready for mods")
+                                                    const mods = qsTr("%Ln mods", "", win.modsOn)
+                                                    return win.modsInGame ? qsTr("Modded · %1").arg(mods) : qsTr("%1 · not in the game").arg(mods)
+                                                }
+                                                surface: hero.surface
+                                                pillColor: win.modsInGame ? theme.colors.green : Qt.tint(surface, Qt.alpha(theme.foreground, 0.1))
+                                                textColor: win.modsInGame ? theme.textOn(pillColor) : theme.readable(theme.foreground, pillColor)
+                                            }
+                                            BadgePill {
+                                                visible: Boolean(backend.currentGame.modsAvailable) && backend.setupStep === "ready" && win.width >= 760
+                                                text: qsTr("Setup ready ✓")
+                                                pillColor: Qt.tint(hero.surface, Qt.alpha(theme.colors.green, 0.18))
+                                                textColor: theme.readable(theme.colors.green, pillColor)
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignLeft
+                                                visible: backend.activeProfile !== "Default" && backend.activeProfile !== "Vanilla" && win.width >= 760
+                                                text: qsTr("Pack: %1").arg(backend.activeProfile)
+                                                textFormat: Text.PlainText
+                                                font.pixelSize: 12
+                                                color: theme.readable(theme.secondaryText, hero.surface)
+                                                elide: Text.ElideRight
+                                            }
+                                            Item { Layout.fillWidth: true; Layout.maximumWidth: 1 }
+                                        }
                                     }
                                 }
 
@@ -358,10 +424,9 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Simple 3-Tab Navigation
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: hero.narrow ? 4 : 8
+                                spacing: hero.narrow ? 0 : 6
 
                                 Repeater {
                                     model: [
@@ -369,14 +434,15 @@ ApplicationWindow {
                                         qsTr("Get Mods"),
                                         qsTr("Share & Settings")
                                     ]
-                                    delegate: AccentButton {
+                                    delegate: PageTab {
                                         required property int index
                                         required property string modelData
                                         Layout.fillWidth: true
                                         Layout.maximumWidth: implicitWidth
-                                        flat: win.mode !== index
-                                        highlighted: win.mode === index
-                                        leftPadding: hero.narrow ? 10 : 16
+                                        current: win.mode === index
+                                        count: index === 0 ? backend.mods.length : 0
+                                        surface: hero.surface
+                                        leftPadding: hero.narrow ? 8 : 12
                                         text: modelData
                                         onClicked: win.mode = index
                                     }
@@ -398,11 +464,25 @@ ApplicationWindow {
                         }
                     }
 
-                    Rectangle {
+                    // The line under the header moves while Modbox is working.
+                    Item {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 1
+                        Layout.preferredHeight: 2
                         visible: backend.games.length > 0
-                        color: theme.selection
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 1
+                            color: theme.hairline
+                        }
+                        ProgressBar {
+                            objectName: "activity"
+                            anchors.fill: parent
+                            visible: backend.busy || backend.storeLoading
+                            indeterminate: true
+                        }
                     }
 
                     // 3 Clean Content Pages
@@ -495,7 +575,7 @@ ApplicationWindow {
                     }
                     AccentButton {
                         flat: true
-                        textColor: hovered ? theme.textOn(theme.selection) : statusBar.ink
+                        textColor: statusBar.ink
                         text: "×"
                         Accessible.name: qsTr("Close message")
                         onClicked: backend.clearStatus()
@@ -778,6 +858,8 @@ ApplicationWindow {
                             "↑ / ↓", qsTr("Select game, or a mod when the mod list has the keys"),
                             "Tab", qsTr("Move to the next button or list"),
                             "Space", qsTr("Turn the marked mod on or off"),
+                            "Delete", qsTr("Remove the marked mod"),
+                            "Alt+↑ / Alt+↓", qsTr("Move the marked mod up or down"),
                             "S", qsTr("Run 1-click mod setup"),
                             "L", qsTr("Play game"),
                             "I", qsTr("Add mod file or link"),

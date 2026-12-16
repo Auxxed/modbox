@@ -12,6 +12,24 @@ Item {
     readonly property bool keysInList: modList.activeFocus
     readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
     readonly property bool unsupported: backend.setupStep === "unsupported"
+    readonly property bool narrow: width < 600
+    readonly property string gameId: backend.selectedGameId
+    onGameIdChanged: filterField.clear()
+
+    // The whole list, or the part of it that was searched for
+    readonly property string filter: filterField.text.trim().toLowerCase()
+    readonly property var shownMods: filter === "" ? backend.mods : backend.mods.filter(
+        mod => (mod.name + "\n" + mod.author).toLowerCase().includes(filter))
+    readonly property bool sortable: filter === "" && shownMods.length > 1 && !backend.busy
+
+    // Later in the list wins where two mods change the same file.
+    function move(index, delta) {
+        const mod = modList.mods[index]
+        if (!sortable || !mod || index + delta < 0 || index + delta >= modList.count)
+            return
+        backend.moveMod(mod.id, delta)
+        modList.currentIndex = modList.mods.findIndex(other => other.id === mod.id)
+    }
 
     // Turning off or removing a mod that others can't run without is asked about first.
     function change(mod, remove) {
@@ -67,7 +85,7 @@ Item {
             implicitHeight: pausedRow.implicitHeight + 16
             radius: Math.min(4, theme.radius)
             color: theme.panel
-            border.color: theme.selection
+            border.color: theme.hairline
 
             RowLayout {
                 id: pausedRow
@@ -91,12 +109,23 @@ Item {
         }
 
         // Top action row (only shown once at least one mod is installed)
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
             visible: backend.mods.length > 0 && !page.blocked
-            spacing: 10
+            columns: page.narrow ? 1 : 2
+            columnSpacing: 10
+            rowSpacing: 8
 
+            Field {
+                id: filterField
+                objectName: "modFilter"
+                visible: backend.mods.length >= 6 || text !== ""
+                Layout.fillWidth: true
+                Layout.maximumWidth: page.narrow ? Infinity : 260
+                placeholderText: qsTr("Search your mods...")
+            }
             Label {
+                visible: !filterField.visible
                 text: qsTr("Active mods — flip any switch on or off")
                 color: theme.secondaryText
                 font.pixelSize: 13
@@ -104,14 +133,35 @@ Item {
                 horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.Wrap
             }
-            AccentButton {
-                text: qsTr("Add mod file")
-                onClicked: page.openInstallDialog()
-            }
-            AccentButton {
-                text: qsTr("Get more mods")
-                highlighted: true
-                onClicked: page.openBrowseTab()
+            RowLayout {
+                Layout.alignment: page.narrow ? Qt.AlignLeft : Qt.AlignRight
+                spacing: 10
+
+                AccentButton {
+                    objectName: "checkUpdatesButton"
+                    visible: (backend.currentGame.thunderstoreSlug || "") !== "" && backend.outdatedModCount === 0
+                    enabled: !backend.busy && !backend.storeLoading
+                    text: qsTr("Check updates")
+                    onClicked: backend.checkModUpdates()
+                }
+                AccentButton {
+                    objectName: "updateAllButton"
+                    visible: backend.outdatedModCount > 0
+                    enabled: !backend.busy
+                    text: qsTr("Update all (%1)").arg(backend.outdatedModCount)
+                    highlighted: true
+                    onClicked: backend.updateAllMods()
+                }
+                AccentButton {
+                    text: qsTr("Add mod file")
+                    onClicked: page.openInstallDialog()
+                }
+                AccentButton {
+                    visible: !page.narrow // The tab above does the same
+                    text: qsTr("Get more mods")
+                    highlighted: backend.outdatedModCount === 0
+                    onClicked: page.openBrowseTab()
+                }
             }
         }
 
@@ -121,11 +171,11 @@ Item {
             Layout.fillHeight: true
             Layout.minimumHeight: 200
             clip: true
-            radius: theme.radius
+            radius: Math.min(8, theme.radius)
             color: theme.panel
-            border.color: theme.selection
+            border.color: theme.hairline
 
-            // Tab or a click moves the keyboard in here: ↑ ↓ pick a mod, Space flips it.
+            // Tab or a click moves the keyboard in here: ↑ ↓ pick a mod, Space flips it, Alt with ↑ ↓ moves it.
             ListView {
                 id: modList
                 objectName: "modList"
@@ -134,11 +184,18 @@ Item {
                 clip: true
                 spacing: 8
                 // Counted rather than handed the list, which every switch would rebuild from the top.
-                readonly property var mods: backend.mods
+                readonly property var mods: page.shownMods
                 model: mods.length
                 activeFocusOnTab: count > 0
                 Keys.onSpacePressed: if (currentIndex >= 0) page.change(mods[currentIndex], false)
                 Keys.onDeletePressed: if (currentIndex >= 0) page.change(mods[currentIndex], true)
+                Keys.onPressed: event => {
+                    if (!(event.modifiers & Qt.AltModifier) || (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down))
+                        return
+                    event.accepted = true
+                    page.move(currentIndex, event.key === Qt.Key_Up ? -1 : 1)
+                }
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: ListRow {
                     id: modRow
@@ -148,27 +205,35 @@ Item {
                     }
                     readonly property bool clashes: modelData.conflicts && modelData.conflicts.length > 0
                     width: ListView.view.width
-                    height: 64
+                    height: page.narrow ? 100 : 68
                     restingColor: theme.background
                     selected: modList.activeFocus && ListView.isCurrentItem
-                    border.color: clashes ? theme.colors.yellow : theme.selection
+                    hovered: mouse.containsMouse
+                    border.color: clashes ? theme.colors.yellow : theme.hairline
 
                     MouseArea {
+                        id: mouse
                         anchors.fill: parent
+                        hoverEnabled: true
                         onClicked: {
                             modList.currentIndex = modRow.index
                             modList.forceActiveFocus()
                         }
                     }
 
-                    RowLayout {
+                    GridLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
                         anchors.rightMargin: 12
-                        spacing: 12
+                        anchors.topMargin: 6
+                        anchors.bottomMargin: 6
+                        columns: page.narrow ? 2 : 3 // The buttons go below the name when there is little room
+                        columnSpacing: 12
+                        rowSpacing: 0
 
                         Switch {
                             checked: modRow.modelData.enabled
+                            Accessible.name: modRow.modelData.name
                             onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
                             onToggled: {
                                 // The switch follows the mod, which stays as it is when the answer is no.
@@ -179,7 +244,7 @@ Item {
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 2
+                            spacing: 3
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -188,6 +253,7 @@ Item {
                                 Label {
                                     Layout.fillWidth: true
                                     Layout.maximumWidth: Math.ceil(implicitWidth)
+                                    Layout.minimumWidth: Math.min(90, Math.ceil(implicitWidth))
                                     text: modRow.modelData.name
                                     textFormat: Text.PlainText
                                     font.pixelSize: 15
@@ -197,11 +263,16 @@ Item {
                                                                     : theme.readable(theme.secondaryText, modRow.surface)
                                 }
                                 BadgePill {
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: implicitWidth
                                     visible: modRow.clashes
-                                    text: qsTr("Overlaps another mod")
+                                    text: modRow.modelData.conflictSummary
+                                          ? qsTr("Overlaps: %1").arg(modRow.modelData.conflictSummary) : qsTr("Overlaps another mod")
+                                    hint: text + "\n" + qsTr("They change the same files. The one further down the list wins.")
                                     pillColor: theme.colors.yellow
+                                    textColor: theme.textOn(pillColor)
                                 }
-                                Item { Layout.fillWidth: true }
+                                Item { Layout.fillWidth: true; Layout.maximumWidth: 1 }
                             }
 
                             Label {
@@ -217,14 +288,62 @@ Item {
                             }
                         }
 
-                        AccentButton {
-                            flat: true
-                            text: qsTr("Remove")
-                            onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
-                            onClicked: page.change(modRow.modelData, true)
+                        RowLayout {
+                            Layout.columnSpan: page.narrow ? 2 : 1
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            spacing: 6
+
+                            AccentButton {
+                                visible: Boolean(modRow.modelData.updateAvailable)
+                                enabled: !backend.busy
+                                leftPadding: 14
+                                text: qsTr("Update to v%1").arg(modRow.modelData.latestVersion || "")
+                                Layout.maximumWidth: 200
+                                highlighted: true
+                                onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                                onClicked: backend.updateMod(modRow.modelData.id)
+                            }
+                            AccentButton {
+                                flat: true
+                                visible: page.filter === "" && modList.count > 1
+                                enabled: page.sortable && modRow.index > 0
+                                text: "↑"
+                                Accessible.name: qsTr("Move up. Mods further down win when two change the same file.")
+                                ToolTip.visible: hovered
+                                ToolTip.text: Accessible.name
+                                onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                                onClicked: page.move(modRow.index, -1)
+                            }
+                            AccentButton {
+                                flat: true
+                                visible: page.filter === "" && modList.count > 1
+                                enabled: page.sortable && modRow.index < modList.count - 1
+                                text: "↓"
+                                Accessible.name: qsTr("Move down. Mods further down win when two change the same file.")
+                                ToolTip.visible: hovered
+                                ToolTip.text: Accessible.name
+                                onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                                onClicked: page.move(modRow.index, 1)
+                            }
+                            AccentButton {
+                                flat: true
+                                text: qsTr("Remove")
+                                onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                                onClicked: page.change(modRow.modelData, true)
+                            }
                         }
                     }
                 }
+            }
+
+            Label {
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 40)
+                visible: backend.mods.length > 0 && modList.count === 0
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: theme.secondaryText
+                text: qsTr("None of your mods match that search.")
             }
 
             // Friendly empty state

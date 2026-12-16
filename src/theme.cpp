@@ -204,7 +204,15 @@ QColor Theme::panel() const {
 }
 
 QColor Theme::outline() const {
-    return standOut(standOut(selection(), panel(), 1.5), background(), 1.5);
+    return standOut(standOut(hairline(), panel(), 1.5), background(), 1.5);
+}
+
+QColor Theme::hairline() const {
+    const QColor from = panel(), to = foreground();
+    const float part = m_light ? .14f : .11f;
+    return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * part,
+                            from.greenF() + (to.greenF() - from.greenF()) * part,
+                            from.blueF() + (to.blueF() - from.blueF()) * part);
 }
 
 double Theme::contrast(const QColor &a, const QColor &b) {

@@ -28,8 +28,9 @@ class Theme : public QObject {
     // character but always read on the background and on a panel.
     Q_PROPERTY(QColor secondaryText READ secondaryText NOTIFY changed)
     Q_PROPERTY(QColor accentText READ accentText NOTIFY changed)
-    // The edge of a button, which has to show in themes whose selection is the panel's own color.
+    // The edge of a button, which always shows, and the fainter one of a card.
     Q_PROPERTY(QColor outline READ outline NOTIFY changed)
+    Q_PROPERTY(QColor hairline READ hairline NOTIFY changed)
 
 public:
     // Tests pass a temp directory, a fake hyprctl, and their own event socket.
@@ -49,6 +50,7 @@ public:
     QColor secondaryText() const { return readable(readable(color("muted"), panel()), background()); }
     QColor accentText() const { return readable(readable(accent(), panel()), background()); }
     QColor outline() const;
+    QColor hairline() const;
 
     // WCAG contrast between two colors, from 1 (the same) to 21.
     static double contrast(const QColor &a, const QColor &b);

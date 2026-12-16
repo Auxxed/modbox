@@ -1,17 +1,19 @@
 import QtQuick
 
-// A row in a list. The picked one also gets an accent edge: in some themes the selection
-// color is the panel's own.
+// A row in a list. The picked one is tinted with the accent and has an accent edge.
 Rectangle {
     id: row
     property bool selected: false
+    property bool hovered: false
     property color restingColor: "transparent"
+    readonly property color ground: restingColor.a > 0 ? restingColor : theme.panel
     // What text on this row has to read against
-    readonly property color surface: selected ? theme.selection
-                                              : restingColor.a > 0 ? restingColor : theme.panel
+    readonly property color surface: selected ? Qt.tint(ground, Qt.alpha(theme.accent, 0.2))
+                                              : hovered ? Qt.tint(ground, Qt.alpha(theme.foreground, 0.06)) : ground
 
-    radius: Math.min(4, theme.radius)
-    color: selected ? theme.selection : restingColor
+    radius: Math.min(6, theme.radius)
+    color: surface
+    Behavior on color { ColorAnimation { duration: 110 } }
 
     Rectangle {
         anchors.left: parent.left

@@ -19,13 +19,15 @@ Button {
     Keys.onReturnPressed: click()
     Keys.onEnterPressed: click()
 
+    HoverHandler { cursorShape: Qt.PointingHandCursor }
+
     background: Rectangle {
         implicitWidth: 36
         implicitHeight: 36
-        radius: Math.min(4, theme.radius)
-        color: btn.highlighted ? theme.accent
-               : btn.hovered ? theme.selection
-               : btn.flat ? "transparent" : theme.panel
+        radius: Math.min(6, theme.radius)
+        color: btn.highlighted ? (btn.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent)
+                               : Qt.alpha(theme.foreground, (btn.flat ? 0 : 0.07) + (btn.hovered ? 0.07 : 0))
+        Behavior on color { ColorAnimation { duration: 110 } }
         border.color: btn.highlighted || btn.flat ? "transparent" : theme.outline
         opacity: btn.enabled ? (btn.down ? 0.85 : 1.0) : 0.45
 

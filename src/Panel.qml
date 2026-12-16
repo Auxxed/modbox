@@ -9,9 +9,9 @@ Rectangle {
 
     Layout.fillWidth: true
     implicitHeight: column.implicitHeight + 28
-    radius: theme.radius
+    radius: Math.min(8, theme.radius)
     color: theme.panel
-    border.color: theme.selection
+    border.color: theme.hairline
 
     ColumnLayout {
         id: column
