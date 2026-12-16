@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileInfo>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -76,6 +77,9 @@ public:
     // Helpers exposed for testing & reuse by StoreClient / PackSync.
     static QString sha256File(const QString &path);
     static QString resolveCaseInsensitivePath(const QString &rootDir, const QString &relativePath);
+    // Removes the folders a file was in, up to but not including root, as long as they are empty.
+    static void removeEmptyParents(const QString &filePath, const QString &root);
+
     static QString findUnrealPaksDir(const QString &installPath);
     static QString findUnrealWin64Dir(const QString &installPath);
     static bool extractArchive(const QString &archivePath, const QString &destDir, QString *error = nullptr);
@@ -83,6 +87,15 @@ public:
 
 private:
     QString m_dataRoot;
+
+    // True for a link Modbox put into a game folder, false for files and the user's own links.
+    bool isOurLink(const QFileInfo &file) const;
+
+    // undeploy() for callers that hold the game's lock.
+    DeployResult restoreGame(const GameEntry &game, bool unpatchProton) const;
+
+    // Deletes staged mod folders that no profile and no deployed game uses any more.
+    void releaseStaging(const QString &gameId, const QStringList &folders) const;
 
     // Maps staged files inside stagingDir into normalized relative target paths inside game.installPath.
     static QHash<QString, QString> computeFileMapping(const GameEntry &game,

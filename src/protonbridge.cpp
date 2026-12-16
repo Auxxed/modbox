@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -30,32 +31,11 @@ const QHash<QString, QString> &knownInjectorDlls() {
     return map;
 }
 
-QString normalizeOverride(const QString &raw) {
-    QString trimmed = raw.trimmed();
-    if (trimmed.isEmpty())
-        return {};
-    if (!trimmed.contains('='))
-        trimmed += QStringLiteral("=n,b");
-    const int eq = trimmed.indexOf('=');
-    QString dll = trimmed.left(eq).trimmed().toLower();
-    if (dll.endsWith(".dll"))
-        dll.chop(4);
-    const QString mode = trimmed.mid(eq + 1).trimmed().toLower();
-    if (dll.isEmpty() || mode.isEmpty())
-        return {};
-    return dll + "=" + mode;
-}
-
 QString regModeForShort(const QString &shortMode) {
-    if (shortMode == "n,b")
-        return QStringLiteral("native,builtin");
-    if (shortMode == "b,n")
-        return QStringLiteral("builtin,native");
-    if (shortMode == "n")
-        return QStringLiteral("native");
-    if (shortMode == "b")
-        return QStringLiteral("builtin");
-    return shortMode;
+    static const QHash<QString, QString> modes = {
+        {"n,b", "native,builtin"}, {"b,n", "builtin,native"}, {"n", "native"}, {"b", "builtin"},
+    };
+    return modes.value(shortMode);
 }
 
 // Earlier versions marked their lines with comments; still stripped when found.
@@ -64,11 +44,6 @@ const QString kMarkerEnd = QStringLiteral("; --- modbox-dll-overrides-end ---");
 
 QString overrideRecordPath(const QString &userRegPath) {
     return QFileInfo(userRegPath).absolutePath() + "/modbox-overrides.json";
-}
-
-QJsonObject readOverrideRecord(const QString &userRegPath) {
-    QFile f(overrideRecordPath(userRegPath));
-    return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
 }
 
 bool writeAtomically(const QString &path, const QByteArray &contents, QString *error) {
@@ -139,6 +114,26 @@ struct OverrideSection {
     }
 };
 
+// What Modbox changed in one prefix. Games can share a prefix (Lutris runs every game without one
+// of its own in umu-default), so it lists the overrides each game asked for and wires them all.
+struct OverrideRecord {
+    QJsonObject games; // game id -> ["winhttp=n,b", ...]
+    QJsonObject dlls;  // dll -> {"set", "previous"}
+
+    static OverrideRecord read(const QString &userRegPath) {
+        QFile f(overrideRecordPath(userRegPath));
+        if (!f.open(QIODevice::ReadOnly))
+            return {};
+        const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+        // Modbox 7c48463 wrote the dlls at the top level and knew no games.
+        if (!obj.value("games").isObject())
+            return {{}, obj};
+        return {obj.value("games").toObject(), obj.value("dlls").toObject()};
+    }
+
+    bool write(const QString &userRegPath, QString *error) const;
+};
+
 // Puts back what patchUserReg replaced. Keys changed since then belong to the user and stay.
 QString revertedText(QString text, const QJsonObject &record) {
     const int beginIdx = text.indexOf(kMarkerBegin);
@@ -163,7 +158,95 @@ QString revertedText(QString text, const QJsonObject &record) {
     return section.lines.join('\n');
 }
 
+bool OverrideRecord::write(const QString &userRegPath, QString *error) const {
+    const QString path = overrideRecordPath(userRegPath);
+    if (games.isEmpty() && dlls.isEmpty())
+        return !QFileInfo::exists(path) || QFile::remove(path);
+    return writeAtomically(path, QJsonDocument(QJsonObject{{"games", games}, {"dlls", dlls}}).toJson(), error);
+}
+
+// Makes the registry match what one game now asks for (nothing, to revert it), next to what the
+// other games in the same prefix still need.
+bool wire(const QString &userRegPath, const QString &gameId, const QStringList &overrides, QString *error) {
+    QFile file(userRegPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("Cannot open Proton user.reg: ") + userRegPath;
+        return false;
+    }
+    const QString original = QString::fromLatin1(file.readAll());
+    file.close();
+
+    const OverrideRecord before = OverrideRecord::read(userRegPath);
+    OverrideRecord after;
+    after.games = before.games;
+    after.games.remove(gameId);
+
+    // This game's own entries go last, so they win over another game's different mode.
+    QStringList all;
+    for (const QJsonValue &list : std::as_const(after.games)) {
+        for (const QJsonValue &ov : list.toArray())
+            all << ProtonBridge::normalizeOverride(ov.toString());
+    }
+    QJsonArray own;
+    for (const QString &ov : overrides) {
+        const QString norm = ProtonBridge::normalizeOverride(ov);
+        if (norm.isEmpty())
+            continue;
+        own.append(norm);
+        all << norm;
+    }
+    if (!own.isEmpty())
+        after.games.insert(gameId, own);
+
+    // Start from the user's own keys, so an override that is no longer needed goes away.
+    const QString reverted = revertedText(original, before.dlls);
+    const OverrideSection users(reverted);
+    OverrideSection section(reverted);
+    for (const QString &norm : std::as_const(all)) {
+        const int eq = norm.indexOf('=');
+        if (eq <= 0)
+            continue;
+        const QString dll = norm.left(eq);
+        const QString wanted = QStringLiteral("\"%1\"").arg(regModeForShort(norm.mid(eq + 1)));
+        const QString previous = users.value(dll);
+        section.set(dll, wanted);
+        if (previous == wanted)
+            after.dlls.remove(dll);
+        else
+            after.dlls.insert(dll, QJsonObject{{"set", wanted}, {"previous", previous}});
+    }
+
+    // The record covers both the old and the new keys while the registry changes hands: a crash in
+    // between must not lose the user's own values or forget a key Modbox set.
+    OverrideRecord during = after;
+    for (auto it = before.dlls.begin(); it != before.dlls.end(); ++it) {
+        if (!during.dlls.contains(it.key()))
+            during.dlls.insert(it.key(), it.value());
+    }
+    const QString patched = section.lines.join('\n');
+    if (patched != original) {
+        if (!during.write(userRegPath, error) || !writeAtomically(userRegPath, patched.toLatin1(), error))
+            return false;
+    }
+    return after.write(userRegPath, error);
+}
+
 } // namespace
+
+QString ProtonBridge::normalizeOverride(const QString &raw) {
+    static const QRegularExpression dllRe(QStringLiteral("\\A\\*?[a-z0-9_][a-z0-9_.+-]{0,63}\\z"));
+    const QString text = raw.trimmed().toLower();
+    const int eq = text.indexOf('=');
+    QString dll = (eq < 0 ? text : text.left(eq)).trimmed();
+    if (dll.endsWith(".dll"))
+        dll.chop(4);
+    QString mode = eq < 0 ? QStringLiteral("n,b") : text.mid(eq + 1);
+    mode.remove(' ').replace("native", "n").replace("builtin", "b");
+    if (!dllRe.match(dll).hasMatch() || regModeForShort(mode).isEmpty())
+        return {};
+    return dll + "=" + mode;
+}
 
 QStringList ProtonBridge::detectDllOverridesFromFiles(const QStringList &relativeFiles, const QString &loaderType) {
     QSet<QString> found;
@@ -207,57 +290,12 @@ QString ProtonBridge::formatWineDllOverrides(const QStringList &overrides) {
     return cleaned.join(';');
 }
 
-bool ProtonBridge::patchUserReg(const QString &userRegPath, const QStringList &overrides, QString *error) {
-    QFile file(userRegPath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error)
-            *error = QStringLiteral("Cannot open Proton user.reg: ") + userRegPath;
-        return false;
-    }
-    const QString original = QString::fromLatin1(file.readAll());
-    file.close();
-
-    // Start from the user's own keys, so an override that is no longer needed goes away.
-    OverrideSection section(revertedText(original, readOverrideRecord(userRegPath)));
-    QJsonObject record;
-    for (const QString &ov : overrides) {
-        const QString norm = normalizeOverride(ov);
-        const int eq = norm.indexOf('=');
-        if (eq <= 0)
-            continue;
-        const QString dll = norm.left(eq);
-        const QString wanted = QStringLiteral("\"%1\"").arg(regModeForShort(norm.mid(eq + 1)));
-        const QString previous = section.value(dll);
-        if (previous == wanted)
-            continue;
-        record.insert(dll, QJsonObject{{"set", wanted}, {"previous", previous}});
-        section.set(dll, wanted);
-    }
-
-    // The record goes first: a crash in between must not lose the user's own value.
-    if (!writeAtomically(overrideRecordPath(userRegPath), QJsonDocument(record).toJson(), error))
-        return false;
-    const QString patched = section.lines.join('\n');
-    return patched == original || writeAtomically(userRegPath, patched.toLatin1(), error);
+bool ProtonBridge::patchUserReg(const QString &userRegPath, const QString &gameId, const QStringList &overrides, QString *error) {
+    return wire(userRegPath, gameId, overrides, error);
 }
 
-bool ProtonBridge::unpatchUserReg(const QString &userRegPath, QString *error) {
-    QFile file(userRegPath);
-    if (!file.exists())
-        return true;
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error)
-            *error = QStringLiteral("Cannot open Proton user.reg: ") + userRegPath;
-        return false;
-    }
-    const QString original = QString::fromLatin1(file.readAll());
-    file.close();
-
-    const QString reverted = revertedText(original, readOverrideRecord(userRegPath));
-    if (reverted != original && !writeAtomically(userRegPath, reverted.toLatin1(), error))
-        return false;
-    QFile::remove(overrideRecordPath(userRegPath));
-    return true;
+bool ProtonBridge::unpatchUserReg(const QString &userRegPath, const QString &gameId, QString *error) {
+    return !QFileInfo::exists(userRegPath) || wire(userRegPath, gameId, {}, error);
 }
 
 bool ProtonBridge::isUserRegPatched(const QString &userRegPath, const QStringList &expectedOverrides) {
@@ -283,7 +321,10 @@ bool ProtonBridge::writeLaunchWrapper(const QString &wrapperPath,
 
     QString script;
     script += "#!/usr/bin/env bash\n";
-    script += "# Generated by Modbox for " + game.title + "\n";
+    // A line break in the title would turn the rest of it into commands.
+    QString title = game.title.simplified();
+    title.removeIf([](QChar c) { return !c.isPrint(); });
+    script += "# Generated by Modbox for " + title + "\n";
     script += "set -euo pipefail\n";
     if (!ovString.isEmpty()) {
         script += "if [ -n \"${WINEDLLOVERRIDES:-}\" ]; then\n";

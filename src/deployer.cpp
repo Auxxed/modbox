@@ -1,6 +1,7 @@
 #include "deployer.h"
 
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -8,11 +9,19 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QProcess>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QThread>
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include "gamediscovery.h"
 #include "protonbridge.h"
@@ -71,17 +80,128 @@ bool isMetadataBoilerplateFile(const QString &rel) {
         || lower == "changelog.md" || lower == "license" || lower == "license.txt";
 }
 
-void removeEmptyParents(const QString &filePath, const QString &stopAtRoot) {
-    const QString cleanRoot = QDir::cleanPath(stopAtRoot);
-    QDir dir = QFileInfo(filePath).dir();
-    while (QDir::cleanPath(dir.absolutePath()) != cleanRoot
-           && QDir::cleanPath(dir.absolutePath()).startsWith(cleanRoot + "/")) {
-        if (!dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty())
-            break;
-        const QString toRemove = dir.absolutePath();
-        dir.cdUp();
-        dir.rmdir(QFileInfo(toRemove).fileName());
+// Waits until a file or folder is really on the disk.
+bool flushToDisk(const QString &path) {
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    const bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    return ok;
+}
+
+// Moves a file (or a symlink itself) and replaces whatever is at the destination in one step, so
+// a crash leaves either the old or the new file there, never half of one.
+bool moveFile(const QString &from, const QString &to) {
+    QDir().mkpath(QFileInfo(to).absolutePath());
+    const QByteArray toName = QFile::encodeName(to);
+    if (std::rename(QFile::encodeName(from).constData(), toName.constData()) == 0)
+        return true;
+    if (errno != EXDEV)
+        return false;
+    // The game is on another drive than Modbox's data: copy next to the destination first.
+    const QString part = to + ".modbox-part";
+    QFile::remove(part);
+    const QFileInfo info(from);
+    if (info.isSymLink() ? !QFile::link(info.readSymLink(), part) : !QFile::copy(from, part))
+        return false;
+    if (!info.isSymLink()) {
+        QFile copied(part);
+        if (copied.open(QIODevice::ReadOnly | QIODevice::ExistingOnly))
+            copied.setFileTime(info.lastModified(), QFileDevice::FileModificationTime);
     }
+    // The original goes only once the copy would survive a power cut.
+    if ((!info.isSymLink() && !flushToDisk(part)) || std::rename(QFile::encodeName(part).constData(), toName.constData()) != 0) {
+        QFile::remove(part);
+        return false;
+    }
+    flushToDisk(QFileInfo(to).absolutePath());
+    return QFile::remove(from);
+}
+
+// Puts a finished folder in place of an older one. `aside` is where the old one ends up.
+bool replaceFolder(const QString &from, const QString &to, const QString &aside) {
+    if (!QFileInfo::exists(to))
+        return QDir().rename(from, to);
+    const QByteArray fromName = QFile::encodeName(from), toName = QFile::encodeName(to);
+    if (::renameat2(AT_FDCWD, fromName.constData(), AT_FDCWD, toName.constData(), RENAME_EXCHANGE) == 0)
+        return true;
+    // Some file systems can't swap two folders in one step.
+    if (!QDir().rename(to, aside))
+        return false;
+    if (QDir().rename(from, to))
+        return true;
+    QDir().rename(aside, to);
+    return false;
+}
+
+// Held while a game folder is being changed: the app and the bar plugin's `modbox` command must not
+// rearrange one game at the same time. The kernel lets go of it when a process dies, however it dies.
+class GameLock {
+public:
+    explicit GameLock(const QString &path) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        m_fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        const QDeadlineTimer deadline(2000);
+        while (m_fd >= 0 && !(m_held = ::flock(m_fd, LOCK_EX | LOCK_NB) == 0) && !deadline.hasExpired())
+            QThread::msleep(50);
+    }
+    ~GameLock() {
+        if (m_fd >= 0)
+            ::close(m_fd);
+    }
+    Q_DISABLE_COPY_MOVE(GameLock)
+
+    bool held(const GameEntry &game, QString *error) const {
+        if (m_held)
+            return true;
+        *error = m_fd < 0 ? QStringLiteral("Cannot write to Modbox's data folder, so the game was left alone.")
+                          : QStringLiteral("Modbox is already changing %1. Try again in a moment.").arg(game.title);
+        return false;
+    }
+
+private:
+    int m_fd = -1;
+    bool m_held = false;
+};
+
+// Gives every mod the same spelling of a folder: the game's own, or else the first mod's. On
+// Linux "Mods" and "mods" are two folders, and the game would only look into one of them.
+class TargetPaths {
+public:
+    explicit TargetPaths(const QString &gameRoot) : m_gameRoot(gameRoot) {}
+
+    QString resolve(const QString &relative) {
+        QString path;
+        for (const QString &part : Deployer::resolveCaseInsensitivePath(m_gameRoot, relative).split('/')) {
+            const QString wanted = path.isEmpty() ? part : path + "/" + part;
+            auto known = m_spelling.constFind(wanted.toLower());
+            if (known == m_spelling.constEnd())
+                known = m_spelling.insert(wanted.toLower(), wanted);
+            path = *known;
+        }
+        return path;
+    }
+
+private:
+    QString m_gameRoot;
+    QHash<QString, QString> m_spelling;
+};
+
+QJsonObject readJsonObject(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+// Removes a tree of folders, as long as there is nothing else in it.
+void removeEmptyFolders(const QString &root) {
+    QStringList folders{root};
+    QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        folders << it.next();
+    std::sort(folders.begin(), folders.end(), std::greater<>()); // the ones inside first
+    for (const QString &folder : std::as_const(folders))
+        QDir().rmdir(folder);
 }
 
 } // namespace
@@ -182,6 +302,8 @@ Deployer::Deployer(const QString &dataRoot)
                      : dataRoot) {
     if (m_dataRoot.isEmpty())
         m_dataRoot = QDir::homePath() + "/.local/share/modbox";
+    // Links in game folders point in here, so a relative path would break them.
+    m_dataRoot = QDir::cleanPath(QDir(m_dataRoot).absolutePath());
 }
 
 QString Deployer::stagingRoot(const QString &gameId) const {
@@ -232,11 +354,13 @@ QString Deployer::resolveCaseInsensitivePath(const QString &rootDir, const QStri
         QDir dir(current);
         QString matched = part;
         if (dir.exists()) {
-            const QStringList entries = dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
-            for (const QString &entry : entries) {
-                if (entry.compare(part, Qt::CaseInsensitive) == 0) {
-                    matched = entry;
-                    break;
+            const QStringList entries = dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+            if (!entries.contains(part)) {
+                for (const QString &entry : entries) {
+                    if (entry.compare(part, Qt::CaseInsensitive) == 0) {
+                        matched = entry;
+                        break;
+                    }
                 }
             }
         }
@@ -244,6 +368,17 @@ QString Deployer::resolveCaseInsensitivePath(const QString &rootDir, const QStri
         current += "/" + matched;
     }
     return resolved.join('/');
+}
+
+void Deployer::removeEmptyParents(const QString &filePath, const QString &root) {
+    // Steam or the game can remove these folders at the same moment, so one that is already gone
+    // counts as removed and the walk only ever goes up.
+    const QString inside = QDir::cleanPath(root) + "/";
+    QString folder = QFileInfo(QDir::cleanPath(filePath)).path();
+    for (; folder.startsWith(inside); folder = QFileInfo(folder).path()) {
+        if (!QDir().rmdir(folder) && QFileInfo::exists(folder))
+            break;
+    }
 }
 
 QString Deployer::findUnrealPaksDir(const QString &installPath) {
@@ -311,16 +446,21 @@ bool Deployer::extractArchive(const QString &archivePath, const QString &destDir
         return false;
     }
 
-    // Security audit: remove any symlinks or escaping paths that might have arrived from untrusted archives.
-    const QString canonDest = QFileInfo(destDir).canonicalFilePath();
-    QDirIterator it(destDir, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System, QDirIterator::Subdirectories);
+    // Mods are plain files. A link in an archive could read or overwrite the user's own files once
+    // it sits in the game folder, so none survive, hidden ones included.
+    QStringList unwanted;
+    QDirIterator it(destDir, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System | QDir::Hidden, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString entry = it.next();
-        QFileInfo fi(entry);
-        if (fi.isSymLink()) {
-            const QString target = QFileInfo(fi.symLinkTarget()).canonicalFilePath();
-            if (!target.startsWith(canonDest + "/"))
-                QFile::remove(entry);
+        const QFileInfo fi(entry);
+        if (fi.isSymLink() || (!fi.isDir() && !fi.isFile()))
+            unwanted << entry;
+    }
+    for (const QString &entry : std::as_const(unwanted)) {
+        if (!QFile::remove(entry)) {
+            if (error)
+                *error = QStringLiteral("Archive contains a link that can't be removed: ") + QFileInfo(entry).fileName();
+            return false;
         }
     }
     return true;
@@ -413,10 +553,16 @@ bool Deployer::deleteProfile(const QString &gameId, const QString &name, QString
     }
     for (int i = 0; i < state.profiles.size(); ++i) {
         if (state.profiles[i].name.compare(name, Qt::CaseInsensitive) == 0) {
+            QStringList staged;
+            for (const ModEntry &m : state.profiles[i].mods)
+                staged << m.stagingPath;
             state.profiles.removeAt(i);
             if (state.activeProfile.compare(name, Qt::CaseInsensitive) == 0)
                 state.activeProfile = QStringLiteral("Default");
-            return saveState(state, error);
+            if (!saveState(state, error))
+                return false;
+            releaseStaging(gameId, staged);
+            return true;
         }
     }
     if (error)
@@ -775,21 +921,31 @@ bool Deployer::installFromPath(const GameEntry &game,
     QString baseName = metadataHint.name.isEmpty() ? srcInfo.completeBaseName() : metadataHint.name;
     QString modId = metadataHint.id.isEmpty() ? sanitizeModId(baseName) : sanitizeModId(metadataHint.id);
 
-    const QString stageDir = stagingRoot(game.id) + "/" + modId;
-    QDir(stageDir).removeRecursively();
-    QDir().mkpath(stageDir);
+    // Unpack to one side first, so a broken download can't damage a copy that works.
+    QDir().mkpath(m_dataRoot + "/staging");
+    for (const QFileInfo &old : QDir(m_dataRoot + "/staging").entryInfoList({".incoming-*"}, QDir::Dirs | QDir::Hidden)) {
+        if (old.lastModified().daysTo(QDateTime::currentDateTime()) > 1)
+            QDir(old.absoluteFilePath()).removeRecursively(); // from an install that was cut short
+    }
+    QTemporaryDir incoming(m_dataRoot + "/staging/.incoming-XXXXXX");
+    const QString unpacked = incoming.filePath("mod");
+    if (!incoming.isValid() || !QDir().mkpath(unpacked)) {
+        if (error)
+            *error = QStringLiteral("Cannot create staging directory: ") + m_dataRoot + "/staging";
+        return false;
+    }
 
     QString hash;
     if (srcInfo.isDir()) {
-        if (!copyDirRecursive(localPath, stageDir, error))
+        if (!copyDirRecursive(localPath, unpacked, error))
             return false;
     } else if (isArchivePath(localPath)) {
         hash = sha256File(localPath);
-        if (!extractArchive(localPath, stageDir, error))
+        if (!extractArchive(localPath, unpacked, error))
             return false;
     } else {
         hash = sha256File(localPath);
-        const QString dst = stageDir + "/" + srcInfo.fileName();
+        const QString dst = unpacked + "/" + srcInfo.fileName();
         if (!QFile::copy(localPath, dst)) {
             if (error)
                 *error = QStringLiteral("Failed to copy mod file into staging.");
@@ -806,11 +962,10 @@ bool Deployer::installFromPath(const GameEntry &game,
         mod.version = QStringLiteral("1.0.0");
     if (mod.source.isEmpty())
         mod.source = QStringLiteral("local");
-    mod.stagingPath = stageDir;
     if (!hash.isEmpty())
         mod.sha256 = hash;
 
-    QFile tsManifest(stageDir + "/manifest.json");
+    QFile tsManifest(unpacked + "/manifest.json");
     if (tsManifest.open(QIODevice::ReadOnly)) {
         const QJsonObject mObj = QJsonDocument::fromJson(tsManifest.readAll()).object();
         if (!mObj.isEmpty()) {
@@ -827,6 +982,19 @@ bool Deployer::installFromPath(const GameEntry &game,
         }
     }
 
+    tsManifest.close();
+
+    // Profiles can hold different versions of a mod, so each version has its own folder. '@' never
+    // comes out of sanitizeModId, so one mod's folder can't pass for another's.
+    const QString stageDir = stagingRoot(game.id) + "/" + modId + "@" + sanitizeModId(mod.version);
+    QDir().mkpath(stagingRoot(game.id));
+    if (!replaceFolder(unpacked, stageDir, incoming.filePath("replaced"))) {
+        if (error)
+            *error = QStringLiteral("Cannot create staging directory: ") + stageDir;
+        return false;
+    }
+    mod.stagingPath = stageDir;
+
     QString detectedKind;
     const QHash<QString, QString> mapping = computeFileMapping(game, mod.id, stageDir, &detectedKind);
     mod.installKind = detectedKind;
@@ -842,7 +1010,9 @@ bool Deployer::installFromPath(const GameEntry &game,
             existingIdx = i;
     }
 
+    QString previousStaging;
     if (existingIdx >= 0) {
+        previousStaging = profile->mods[existingIdx].stagingPath;
         mod.priority = profile->mods[existingIdx].priority;
         mod.enabled = profile->mods[existingIdx].enabled;
         profile->mods[existingIdx] = mod;
@@ -855,6 +1025,7 @@ bool Deployer::installFromPath(const GameEntry &game,
     recomputeConflicts(profile);
     if (!saveState(state, error))
         return false;
+    releaseStaging(game.id, {previousStaging});
 
     if (installedOut)
         *installedOut = mod;
@@ -923,32 +1094,49 @@ bool Deployer::removeMod(const QString &gameId, const QString &profileName, cons
             *error = QStringLiteral("Profile not found: ") + profileName;
         return false;
     }
-    bool removed = false;
-    for (int i = 0; i < p->mods.size(); ++i) {
-        if (p->mods[i].id == modId) {
-            p->mods.removeAt(i);
-            removed = true;
-            break;
-        }
-    }
-    if (!removed)
+    QStringList staged;
+    p->mods.removeIf([&](const ModEntry &m) {
+        if (m.id != modId)
+            return false;
+        staged << m.stagingPath;
+        return true;
+    });
+    if (staged.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("Mod not found: ") + modId;
         return false;
-
-    // Only delete staging dir if no other profile references this modId.
-    bool stillReferenced = false;
-    for (const ProfileEntry &other : state.profiles) {
-        for (const ModEntry &m : other.mods) {
-            if (m.id == modId) {
-                stillReferenced = true;
-                break;
-            }
-        }
     }
-    if (!stillReferenced)
-        QDir(stagingRoot(gameId) + "/" + modId).removeRecursively();
 
     recomputeConflicts(p);
-    return saveState(state, error);
+    if (!saveState(state, error))
+        return false;
+    releaseStaging(gameId, staged);
+    return true;
+}
+
+void Deployer::releaseStaging(const QString &gameId, const QStringList &folders) const {
+    // An unreadable state file would make every mod look unused.
+    if (QFileInfo::exists(stateFilePath(gameId)) && readJsonObject(stateFilePath(gameId)).isEmpty())
+        return;
+    QSet<QString> inUse;
+    for (const ProfileEntry &profile : loadState(gameId).profiles) {
+        for (const ModEntry &m : profile.mods)
+            inUse.insert(QDir::cleanPath(m.stagingPath));
+    }
+    // The game's links still lead to what is deployed; undeploy() releases it once they are gone.
+    // Records from before they listed their folders can't tell, so those keep everything.
+    const bool deployed = QFileInfo::exists(deploymentRecordPath(gameId));
+    const QJsonObject record = readJsonObject(deploymentRecordPath(gameId));
+    if (deployed && !record.contains("staging"))
+        return;
+    for (const QJsonValue &v : record.value("staging").toArray())
+        inUse.insert(QDir::cleanPath(v.toString()));
+
+    for (const QString &folder : folders) {
+        const QString path = QDir::cleanPath(folder);
+        if (!folder.isEmpty() && !inUse.contains(path) && QFileInfo(path).absolutePath() == QDir::cleanPath(stagingRoot(gameId)))
+            QDir(path).removeRecursively();
+    }
 }
 
 void Deployer::recomputeConflicts(ProfileEntry *profile) {
@@ -973,88 +1161,154 @@ void Deployer::recomputeConflicts(ProfileEntry *profile) {
     }
 }
 
+bool Deployer::isOurLink(const QFileInfo &file) const {
+    if (!file.isSymLink())
+        return false;
+    const QString target = QDir::cleanPath(file.symLinkTarget());
+    const QString realRoot = QFileInfo(m_dataRoot).canonicalFilePath();
+    return target.startsWith(m_dataRoot + "/staging/") || (!realRoot.isEmpty() && target.startsWith(realRoot + "/staging/"));
+}
+
 DeployResult Deployer::undeploy(const GameEntry &game, bool unpatchProton) const {
     DeployResult res;
+    const GameLock lock(stateFilePath(game.id) + ".lock");
+    return lock.held(game, &res.message) ? restoreGame(game, unpatchProton) : res;
+}
+
+DeployResult Deployer::restoreGame(const GameEntry &game, bool unpatchProton) const {
+    DeployResult res;
     const QString recordPath = deploymentRecordPath(game.id);
-    QFile recFile(recordPath);
-    if (recFile.open(QIODevice::ReadOnly)) {
-        const QJsonObject obj = QJsonDocument::fromJson(recFile.readAll()).object();
-        recFile.close();
-
-        // Remove all symlinks deployed by Modbox.
-        const QJsonArray deployed = obj.value("deployed").toArray();
-        for (const QJsonValue &v : deployed) {
-            const QString rel = v.toString();
-            if (!isSafeRelativePath(rel))
-                continue;
-            const QString fullPath = game.installPath + "/" + rel;
-            QFileInfo fi(fullPath);
-            if (fi.isSymLink()) {
-                QFile::remove(fullPath);
-                removeEmptyParents(fullPath, game.installPath);
-            }
-        }
-
-        // Restore any backed-up vanilla originals.
-        const QJsonArray backups = obj.value("backups").toArray();
-        for (const QJsonValue &v : backups) {
-            const QString rel = v.toString();
-            if (!isSafeRelativePath(rel))
-                continue;
-            const QString bakPath = backupRoot(game.id) + "/" + rel;
-            const QString origPath = game.installPath + "/" + rel;
-            if (QFileInfo::exists(bakPath)) {
-                QDir().mkpath(QFileInfo(origPath).absolutePath());
-                QFile::remove(origPath);
-                QFile::rename(bakPath, origPath);
-                removeEmptyParents(bakPath, backupRoot(game.id));
-            }
-        }
-        QFile::remove(recordPath);
+    const QDir backups(backupRoot(game.id));
+    // Without the game folder (an unplugged drive) there is nothing to restore into, and the
+    // record and backups have to wait for it to come back.
+    if (!QDir(game.installPath).exists() && (QFileInfo::exists(recordPath) || backups.exists())) {
+        res.message = QStringLiteral("Game directory does not exist: ") + game.installPath;
+        return res;
     }
 
+    // Remove the links Modbox made. Anything else found there now was put there by the game, Steam
+    // or the user.
+    const QJsonObject record = readJsonObject(recordPath);
+    QStringList staged, failed;
+    for (const QJsonValue &v : record.value("staging").toArray())
+        staged << v.toString();
+    const QString stagingPrefix = QDir::cleanPath(stagingRoot(game.id)) + "/";
+    for (const QJsonValue &v : record.value("deployed").toArray()) {
+        const QString rel = v.toString();
+        if (!isSafeRelativePath(rel))
+            continue;
+        const QString fullPath = game.installPath + "/" + rel;
+        const QFileInfo fi(fullPath);
+        if (!fi.isSymLink())
+            continue;
+        const QString target = QDir::cleanPath(fi.symLinkTarget());
+        // A dead link into a staging folder is ours too, from before Modbox's data was moved.
+        if (!isOurLink(fi) && (fi.exists() || !target.contains("/staging/" + game.id + "/")))
+            continue;
+        if (target.startsWith(stagingPrefix))
+            staged << stagingPrefix + target.mid(stagingPrefix.size()).section('/', 0, 0);
+        if (!QFile::remove(fullPath) && QFileInfo(fullPath).isSymLink())
+            failed << rel;
+        else if (!record.contains("folders")) // records from before they listed the folders
+            removeEmptyParents(fullPath, game.installPath);
+    }
+
+    // Put the originals back. The backup folder itself says which, so even a deploy that died
+    // before finishing its record gets undone.
+    QStringList originals;
+    QDirIterator it(backups.path(), QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo entry(it.next());
+        if (entry.isSymLink() || !entry.isDir())
+            originals << backups.relativeFilePath(entry.filePath());
+    }
+    for (const QString &rel : std::as_const(originals)) {
+        const QString bakPath = backups.filePath(rel);
+        const QString origPath = game.installPath + "/" + rel;
+        const QFileInfo now(origPath);
+        // Where Steam or the game wrote a newer file since, the one set aside is out of date.
+        const bool outdated = (now.exists() || now.isSymLink()) && !isOurLink(now);
+        if (!(outdated || rel.endsWith(".modbox-part") ? QFile::remove(bakPath) : moveFile(bakPath, origPath)))
+            failed << rel;
+    }
+    if (!failed.isEmpty()) {
+        // The record and the backups stay, so trying again finishes the job.
+        res.message = QStringLiteral("Couldn't restore %1 in the game folder. Check that you can write there and try again.").arg(failed.first());
+        return res;
+    }
+
+    // Folders go when Modbox made them and nothing else has moved in. The game's own stay, even empty.
+    QStringList folders;
+    for (const QJsonValue &v : record.value("folders").toArray())
+        folders << v.toString();
+    std::sort(folders.begin(), folders.end(), std::greater<>()); // the ones inside first
+    for (const QString &rel : std::as_const(folders)) {
+        if (isSafeRelativePath(rel))
+            QDir().rmdir(game.installPath + "/" + rel);
+    }
+    removeEmptyFolders(backups.path());
+    QFile::remove(recordPath);
+
+    QString protonError;
     if (unpatchProton && !game.protonPrefix.isEmpty())
-        ProtonBridge::unpatchUserReg(game.protonPrefix + "/user.reg");
+        ProtonBridge::unpatchUserReg(game.protonPrefix + "/user.reg", game.id, &protonError);
 
     GameModState state = loadState(game.id);
-    state.deployedProfile.clear();
-    state.deployedFingerprint.clear();
-    saveState(state);
+    if (!state.deployedProfile.isEmpty() || !state.deployedFingerprint.isEmpty()) {
+        state.deployedProfile.clear();
+        state.deployedFingerprint.clear();
+        saveState(state);
+    }
+    staged.removeDuplicates();
+    releaseStaging(game.id, staged);
 
     res.ok = true;
     res.message = QStringLiteral("Restored clean vanilla game directory.");
+    if (!protonError.isEmpty())
+        res.message += "\n" + protonError;
     return res;
 }
 
 DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profileName, bool autoPatchProton) const {
     DeployResult res;
     if (!QDir(game.installPath).exists()) {
-        res.ok = false;
         res.message = QStringLiteral("Game directory does not exist: ") + game.installPath;
         return res;
     }
+    if (!loadState(game.id).findProfile(profileName)) {
+        res.message = QStringLiteral("Profile not found: ") + profileName;
+        return res;
+    }
+
+    const GameLock lock(stateFilePath(game.id) + ".lock");
+    if (!lock.held(game, &res.message))
+        return res;
 
     // Always start from a clean slate so removed/disabled mods leave zero stale symlinks.
-    undeploy(game, false);
+    const DeployResult clean = restoreGame(game, false);
+    if (!clean.ok)
+        return clean;
 
     GameModState state = loadState(game.id);
     ProfileEntry *profile = state.findProfile(profileName);
     if (!profile) {
-        res.ok = false;
         res.message = QStringLiteral("Profile not found: ") + profileName;
         return res;
     }
 
     state.activeProfile = profile->name;
 
+    QString protonError;
     if (profile->isVanilla) {
         if (autoPatchProton && !game.protonPrefix.isEmpty())
-            ProtonBridge::unpatchUserReg(game.protonPrefix + "/user.reg");
+            ProtonBridge::unpatchUserReg(game.protonPrefix + "/user.reg", game.id, &protonError);
         state.deployedProfile = profile->name;
         state.deployedFingerprint = GameModState::profileFingerprint(*profile);
         saveState(state);
         res.ok = true;
         res.message = QStringLiteral("Switched to clean Vanilla profile.");
+        if (!protonError.isEmpty())
+            res.message += "\n" + protonError;
         return res;
     }
 
@@ -1068,79 +1322,92 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         return a.priority < b.priority;
     });
 
-    QSet<QString> deployedSet;
-    QSet<QString> backupSet;
-    int conflictsResolved = 0;
-
+    // Plan everything before the game folder is touched: target -> staged file.
+    QMap<QString, QString> plan;
+    TargetPaths targets(game.installPath);
+    QJsonArray stagingArr;
     for (const ModEntry &mod : enabledMods) {
         if (!QDir(mod.stagingPath).exists())
             continue;
+        stagingArr.append(mod.stagingPath);
         QString detectedKind;
         const QHash<QString, QString> mapping = computeFileMapping(game, mod.id, mod.stagingPath, &detectedKind);
-        for (auto it = mapping.begin(); it != mapping.end(); ++it) {
-            const QString stagedAbs = mod.stagingPath + "/" + it.key();
-            const QString resolvedRel = resolveCaseInsensitivePath(game.installPath, it.value());
-            if (!isSafeRelativePath(resolvedRel))
+        QStringList stagedFiles = mapping.keys();
+        stagedFiles.sort(); // QHash order is random; folder spelling must not be
+        for (const QString &stagedFile : std::as_const(stagedFiles)) {
+            if (!isSafeRelativePath(mapping.value(stagedFile)))
                 continue;
-            const QString targetAbs = game.installPath + "/" + resolvedRel;
-            QDir().mkpath(QFileInfo(targetAbs).absolutePath());
-
-            QFileInfo targetInfo(targetAbs);
-            if (deployedSet.contains(resolvedRel)) {
-                ++conflictsResolved;
-                QFile::remove(targetAbs);
-            } else if (targetInfo.exists() || targetInfo.isSymLink()) {
-                if (!targetInfo.isSymLink()) {
-                    // Back up real vanilla file before placing symlink!
-                    const QString bakAbs = backupRoot(game.id) + "/" + resolvedRel;
-                    QDir().mkpath(QFileInfo(bakAbs).absolutePath());
-                    QFile::remove(bakAbs);
-                    if (QFile::rename(targetAbs, bakAbs)) {
-                        backupSet.insert(resolvedRel);
-                        ++res.backupsCreated;
-                    } else {
-                        res.ok = false;
-                        res.message = QStringLiteral("Failed to back up vanilla file: ") + resolvedRel;
-                        return res;
-                    }
-                } else {
-                    QFile::remove(targetAbs);
-                }
-            }
-
-            if (!QFile::link(stagedAbs, targetAbs)) {
-                res.ok = false;
-                res.message = QStringLiteral("Failed to symlink mod file: ") + resolvedRel;
-                return res;
-            }
-            deployedSet.insert(resolvedRel);
+            const QString target = targets.resolve(mapping.value(stagedFile));
+            if (!isSafeRelativePath(target))
+                continue;
+            if (plan.contains(target))
+                ++res.conflictsResolved;
+            plan.insert(target, mod.stagingPath + "/" + stagedFile);
         }
     }
 
-    // Write atomic deployment manifest.
-    QJsonArray deployedArr, backupArr;
-    QStringList deployedList = deployedSet.values();
-    deployedList.sort();
-    for (const QString &d : deployedList)
-        deployedArr.append(d);
-    QStringList backupList = backupSet.values();
-    backupList.sort();
-    for (const QString &b : backupList)
-        backupArr.append(b);
+    QSet<QString> backupSet, newFolders;
+    QJsonArray deployedArr, backupArr, foldersArr;
+    for (auto planned = plan.cbegin(); planned != plan.cend(); ++planned) {
+        deployedArr.append(planned.key());
+        const QFileInfo existing(game.installPath + "/" + planned.key());
+        if (existing.isDir()) {
+            res.message = QStringLiteral("A mod has a file where the game has a folder: ") + planned.key();
+            return res;
+        }
+        // A link that isn't ours is the user's own file, so it is kept like any other.
+        if ((existing.exists() || existing.isSymLink()) && !isOurLink(existing)) {
+            backupSet.insert(planned.key());
+            backupArr.append(planned.key());
+        }
+        for (QString folder = planned.key().section('/', 0, -2); !folder.isEmpty(); folder = folder.section('/', 0, -2)) {
+            if (newFolders.contains(folder) || QFileInfo::exists(game.installPath + "/" + folder))
+                break;
+            newFolders.insert(folder);
+            foldersArr.append(folder);
+        }
+    }
 
+    // The record goes first. If anything below is cut short, undeploy() knows what to take back.
     const QString recPath = deploymentRecordPath(game.id);
     QDir().mkpath(QFileInfo(recPath).absolutePath());
     QSaveFile recOut(recPath);
     recOut.setDirectWriteFallback(false);
-    if (recOut.open(QIODevice::WriteOnly)) {
-        const QJsonObject recObj = {
-            {"gameId", game.id},
-            {"profile", profile->name},
-            {"deployed", deployedArr},
-            {"backups", backupArr},
-        };
-        recOut.write(QJsonDocument(recObj).toJson(QJsonDocument::Indented));
-        recOut.commit();
+    const QByteArray recJson = QJsonDocument(QJsonObject{
+                                                 {"gameId", game.id},
+                                                 {"profile", profile->name},
+                                                 {"deployed", deployedArr},
+                                                 {"backups", backupArr},
+                                                 {"folders", foldersArr},
+                                                 {"staging", stagingArr},
+                                             })
+                                   .toJson(QJsonDocument::Indented);
+    if (!recOut.open(QIODevice::WriteOnly) || recOut.write(recJson) != recJson.size() || !recOut.commit()) {
+        res.message = QStringLiteral("Cannot save the record of changed files, so the game was left alone: ") + recOut.errorString();
+        return res;
+    }
+
+    QString failure;
+    for (auto planned = plan.cbegin(); planned != plan.cend() && failure.isEmpty(); ++planned) {
+        const QString targetAbs = game.installPath + "/" + planned.key();
+        QDir().mkpath(QFileInfo(targetAbs).absolutePath());
+        if (backupSet.contains(planned.key())) {
+            if (!moveFile(targetAbs, backupRoot(game.id) + "/" + planned.key())) {
+                failure = QStringLiteral("Failed to back up vanilla file: ") + planned.key();
+                break;
+            }
+            ++res.backupsCreated;
+        } else if (QFileInfo(targetAbs).isSymLink()) {
+            QFile::remove(targetAbs);
+        }
+        if (!QFile::link(planned.value(), targetAbs))
+            failure = QStringLiteral("Failed to symlink mod file: ") + planned.key();
+    }
+    if (!failure.isEmpty()) {
+        const DeployResult undone = restoreGame(game, false);
+        res.backupsCreated = 0;
+        res.message = undone.ok ? failure : failure + "\n" + undone.message;
+        return res;
     }
 
     // For Balatro (Lovely), link Proton's AppData/Roaming/Balatro/Mods to <game>/Mods so Lovely finds all deployed mods.
@@ -1160,16 +1427,17 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     // Always keep launch wrapper up-to-date, and optionally patch Proton prefix automatically.
     const ProtonReport proton = ProtonBridge::inspect(game, *profile, m_dataRoot);
     ProtonBridge::writeLaunchWrapper(proton.wrapperScriptPath, game, proton.effectiveOverrides);
-    if (autoPatchProton && proton.prefixExists && !proton.effectiveOverrides.isEmpty())
-        ProtonBridge::patchUserReg(proton.userRegPath, proton.effectiveOverrides);
+    if (autoPatchProton && proton.prefixExists)
+        ProtonBridge::patchUserReg(proton.userRegPath, game.id, proton.effectiveOverrides, &protonError);
 
     state.deployedProfile = profile->name;
     state.deployedFingerprint = GameModState::profileFingerprint(*profile);
     saveState(state);
 
     res.ok = true;
-    res.filesDeployed = deployedList.size();
-    res.conflictsResolved = conflictsResolved;
+    res.filesDeployed = plan.size();
     res.message = QStringLiteral("Deployed %1 files for profile '%2'.").arg(res.filesDeployed).arg(profile->name);
+    if (!protonError.isEmpty())
+        res.message += "\n" + protonError;
     return res;
 }
