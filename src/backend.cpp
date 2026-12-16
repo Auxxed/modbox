@@ -775,6 +775,15 @@ QVariantList Backend::mods() const {
         map.insert("kindLabel", friendlyKind(m.installKind));
         map.insert("isLoader", !StoreClient::loaderFamily(m).isEmpty());
         map.insert("neededBy", neededBy(*p, m.id));
+        const QList<QPair<QString, QString>> disabledDeps = disabledDependencies(*p, m);
+        QStringList disabledDepIds, disabledDepNames;
+        for (const auto &dep : disabledDeps) {
+            disabledDepIds << dep.first;
+            disabledDepNames << dep.second;
+        }
+        map.insert("disabledDepIds", disabledDepIds);
+        map.insert("disabledDepNames", disabledDepNames);
+        map.insert("disabledDepSummary", disabledDepNames.join(", "));
         QStringList overlaps;
         for (const QString &file : m.conflicts)
             overlaps << ownersOf.value(file.toLower());
@@ -802,6 +811,25 @@ QStringList Backend::neededBy(const ProfileEntry &pack, const QString &modId) {
             names << m.name;
     }
     return names;
+}
+
+QList<QPair<QString, QString>> Backend::disabledDependencies(const ProfileEntry &pack, const ModEntry &mod) {
+    QList<QPair<QString, QString>> out;
+    if (!mod.enabled || mod.dependencies.isEmpty())
+        return out;
+    QSet<QString> seen;
+    for (const ModEntry &other : pack.mods) {
+        if (other.enabled || other.id == mod.id || seen.contains(other.id.toLower()))
+            continue;
+        const bool needed = std::any_of(mod.dependencies.cbegin(), mod.dependencies.cend(), [&](const QString &dep) {
+            return dep.compare(other.id, Qt::CaseInsensitive) == 0 || dep.section('-', 0, -2).compare(other.id, Qt::CaseInsensitive) == 0;
+        });
+        if (needed) {
+            seen.insert(other.id.toLower());
+            out.append({other.id, other.name});
+        }
+    }
+    return out;
 }
 
 QStringList Backend::manualOverrides() const {
@@ -1443,6 +1471,54 @@ void Backend::toggleMod(const QString &modId) {
             return;
         }
     }
+}
+
+void Backend::enableMods(const QStringList &modIds) {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !p || modIds.isEmpty())
+        return;
+    // Also include any disabled dependencies of the mods we are turning on.
+    QStringList queue = modIds;
+    QSet<QString> visited;
+    QList<QPair<QString, QString>> toEnable;
+    while (!queue.isEmpty()) {
+        const QString id = queue.takeFirst();
+        if (visited.contains(id.toLower()))
+            continue;
+        visited.insert(id.toLower());
+        for (const ModEntry &m : p->mods) {
+            if (m.id.compare(id, Qt::CaseInsensitive) != 0)
+                continue;
+            if (!m.enabled)
+                toEnable.append({m.id, m.name});
+            ModEntry asEnabled = m;
+            asEnabled.enabled = true;
+            for (const auto &dep : disabledDependencies(*p, asEnabled)) {
+                if (!visited.contains(dep.first.toLower()))
+                    queue.append(dep.first);
+            }
+            break;
+        }
+    }
+    if (toEnable.isEmpty())
+        return;
+    const QString profileName = p->name;
+    QStringList turnedOnNames;
+    QString err;
+    for (const auto &entry : toEnable) {
+        if (!m_deployer.setModEnabled(g->id, profileName, entry.first, true, &err)) {
+            setStatus(err, true);
+            return;
+        }
+        turnedOnNames << entry.second;
+    }
+    const DeployResult res = deploy(*g, profileName, m_autoPatchProton);
+    reloadCurrentGameState();
+    if (!res.ok)
+        setStatus(res.message, true);
+    else
+        setStatus(tr("Turned on %1").arg(turnedOnNames.join(", ")));
 }
 
 void Backend::moveMod(const QString &modId, int delta) {

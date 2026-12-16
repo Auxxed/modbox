@@ -207,6 +207,7 @@ public:
 
     // Mod actions
     Q_INVOKABLE void toggleMod(const QString &modId);
+    Q_INVOKABLE void enableMods(const QStringList &modIds);
     Q_INVOKABLE void moveMod(const QString &modId, int delta);
     Q_INVOKABLE void removeMod(const QString &modId);
     Q_INVOKABLE QVariantMap inspectModConflicts(const QString &modId) const;
@@ -416,6 +417,8 @@ private:
     QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
     // Names of the mods in this pack that are on and say they need this one.
     static QStringList neededBy(const ProfileEntry &pack, const QString &modId);
+    // (id, name) of mods in this pack that are off even though this enabled mod says it needs them.
+    static QList<QPair<QString, QString>> disabledDependencies(const ProfileEntry &pack, const ModEntry &mod);
     QNetworkReply *askNexus(const QString &path, const QString &query = {});
     void downloadFromNexus(NexusLink link, const QString &profile);
     QTimer m_nexusSearchTimer;

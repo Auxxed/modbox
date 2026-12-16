@@ -201,6 +201,8 @@ Item {
                 model: mods.length
                 activeFocusOnTab: count > 0 || activeFocus // It can't be taken away while the keyboard is in here
                 Keys.onSpacePressed: if (currentIndex >= 0) page.change(mods[currentIndex], false)
+                Keys.onReturnPressed: if (currentIndex >= 0 && mods[currentIndex].conflicts && mods[currentIndex].conflicts.length > 0) conflictDialog.openFor(mods[currentIndex].id)
+                Keys.onEnterPressed: if (currentIndex >= 0 && mods[currentIndex].conflicts && mods[currentIndex].conflicts.length > 0) conflictDialog.openFor(mods[currentIndex].id)
                 Keys.onDeletePressed: if (currentIndex >= 0) page.change(mods[currentIndex], true)
                 Keys.onPressed: event => {
                     if (!(event.modifiers & Qt.AltModifier) || (event.key !== Qt.Key_Up && event.key !== Qt.Key_Down))
@@ -214,15 +216,16 @@ Item {
                     id: modRow
                     required property int index
                     readonly property var modelData: modList.mods[index] || {
-                        id: "", name: "", author: "", version: "", enabled: false, isLoader: false, neededBy: [], conflicts: []
+                        id: "", name: "", author: "", version: "", enabled: false, isLoader: false, neededBy: [], conflicts: [], disabledDepIds: [], disabledDepSummary: ""
                     }
                     readonly property bool clashes: modelData.conflicts && modelData.conflicts.length > 0
+                    readonly property bool missingDep: Boolean(modelData.disabledDepIds && modelData.disabledDepIds.length > 0)
                     width: ListView.view.width
                     height: page.narrow ? 100 : 68
                     restingColor: theme.background
                     selected: modList.activeFocus && ListView.isCurrentItem
                     hovered: mouse.containsMouse
-                    border.color: clashes ? theme.colors.yellow : theme.hairline
+                    border.color: (clashes || missingDep) ? theme.colors.yellow : theme.hairline
 
                     MouseArea {
                         id: mouse
@@ -287,6 +290,16 @@ Item {
                                     textColor: theme.textOn(pillColor)
                                     onClicked: conflictDialog.openFor(modRow.modelData.id)
                                 }
+                                BadgePill {
+                                    objectName: "disabledDepBadge"
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: implicitWidth
+                                    visible: modRow.missingDep
+                                    text: qsTr("Needs %1 (off)").arg(modRow.modelData.disabledDepSummary || "")
+                                    hint: qsTr("This mod needs %1, which is turned off.").arg(modRow.modelData.disabledDepSummary || "")
+                                    pillColor: theme.colors.yellow
+                                    textColor: theme.textOn(pillColor)
+                                }
                                 Item { Layout.fillWidth: true; Layout.maximumWidth: 1 }
                             }
 
@@ -308,6 +321,17 @@ Item {
                             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                             spacing: 6
 
+                            AccentButton {
+                                objectName: "turnOnDepsButton"
+                                visible: modRow.missingDep
+                                enabled: !backend.busy
+                                text: qsTr("Turn on")
+                                Accessible.name: qsTr("Turn on %1").arg(modRow.modelData.disabledDepSummary || "")
+                                ToolTip.visible: hovered
+                                ToolTip.text: Accessible.name
+                                onActiveFocusChanged: if (activeFocus) modList.currentIndex = modRow.index
+                                onClicked: backend.enableMods(modRow.modelData.disabledDepIds)
+                            }
                             AccentButton {
                                 visible: Boolean(modRow.modelData.updateAvailable)
                                 enabled: !backend.busy

@@ -28,9 +28,9 @@ Dialog {
     }
 
     function scrollToBottom() {
-        if (!logScroll.contentItem)
+        const flick = logScroll.contentItem as Flickable
+        if (!flick)
             return
-        const flick = logScroll.contentItem
         flick.contentY = Math.max(0, flick.contentHeight - flick.height)
     }
 

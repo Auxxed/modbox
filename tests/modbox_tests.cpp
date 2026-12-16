@@ -5370,6 +5370,130 @@ private slots:
         QTRY_VERIFY(backend.statusMessage().contains("up to date"));
         QCOMPARE(backend.outdatedModCount(), 0);
     }
+
+    void disabledDependencyHintAndEnterConflictShortcutWork() {
+        AppWindow app;
+        QVERIFY(app.addGame("DepShortcut", "Generic"));
+        const QString gameDir = app.dir.filePath("DepShortcut");
+        const QString gameId = app.backend.selectedGameId();
+        GameEntry game;
+        game.id = gameId;
+        game.title = "DepShortcut";
+        game.installPath = gameDir;
+        game.loaderType = "Generic";
+
+        Deployer deployer(app.dir.filePath("data"));
+        const QString baseSrc = app.dir.filePath("base-src");
+        QVERIFY(write(baseSrc + "/base.txt", "base"));
+        ModEntry baseHint;
+        baseHint.id = "Author-BaseLib";
+        baseHint.name = "BaseLib";
+        baseHint.version = "1.0.0";
+        QVERIFY(deployer.installFromPath(game, "Default", baseSrc, baseHint));
+
+        const QString depSrc = app.dir.filePath("dep-src");
+        QVERIFY(write(depSrc + "/dep.txt", "dep"));
+        ModEntry depHint;
+        depHint.id = "Author-DepLib";
+        depHint.name = "DepLib";
+        depHint.version = "1.0.0";
+        depHint.dependencies = {"Author-BaseLib-1.0.0"};
+        QVERIFY(deployer.installFromPath(game, "Default", depSrc, depHint));
+
+        const QString mainSrc = app.dir.filePath("main-src");
+        QVERIFY(write(mainSrc + "/shared.txt", "from-main"));
+        ModEntry mainHint;
+        mainHint.id = "Author-MainMod";
+        mainHint.name = "MainMod";
+        mainHint.version = "1.0.0";
+        mainHint.dependencies = {"Author-DepLib-1.0.0"};
+        QVERIFY(deployer.installFromPath(game, "Default", mainSrc, mainHint));
+
+        const QString clashSrc = app.dir.filePath("clash-src");
+        QVERIFY(write(clashSrc + "/shared.txt", "from-clash"));
+        ModEntry clashHint;
+        clashHint.id = "Author-ClashMod";
+        clashHint.name = "ClashMod";
+        clashHint.version = "1.0.0";
+        QVERIFY(deployer.installFromPath(game, "Default", clashSrc, clashHint));
+
+        // Turn off both BaseLib and DepLib so MainMod has a disabled dependency chain.
+        QVERIFY(deployer.setModEnabled(gameId, "Default", "Author-BaseLib", false));
+        QVERIFY(deployer.setModEnabled(gameId, "Default", "Author-DepLib", false));
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+
+        app.backend.rescanGames();
+        app.backend.selectGameById(gameId);
+        QVERIFY(app.show());
+
+        // Backend reports MainMod's disabled dependency cleanly.
+        QVariantMap mainRow;
+        for (const QVariant &v : app.backend.mods()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("id").toString() == "Author-MainMod")
+                mainRow = m;
+        }
+        QCOMPARE(mainRow.value("disabledDepIds").toStringList(), QStringList{"Author-DepLib"});
+        QCOMPARE(mainRow.value("disabledDepSummary").toString(), QString("DepLib"));
+
+        // `modbox doctor` also reports the turned-off dependency.
+        {
+            const QString xdg = app.dir.filePath("xdg-doc");
+            const QString dataDir = app.dir.filePath("data");
+            DiscoveryPaths cliPaths;
+            cliPaths.customGamesJson = xdg + "/modbox/custom-games.json";
+            GameEntry customGame = game;
+            customGame.isCustom = true;
+            QVERIFY(GameDiscovery::saveCustomGames(cliPaths.customGamesJson, {customGame}));
+            QProcess p;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert("XDG_DATA_HOME", xdg);
+            p.setProcessEnvironment(env);
+            p.start(QCoreApplication::applicationDirPath() + "/modbox", {"doctor", "DepShortcut", "--data-dir", dataDir});
+            QVERIFY(p.waitForFinished(10000));
+            const QByteArray docOut = p.readAllStandardOutput() + p.readAllStandardError();
+            QCOMPARE(p.exitCode(), 1);
+            QVERIFY2(QString::fromUtf8(docOut).contains("MainMod needs DepLib, which is turned off."), docOut.constData());
+        }
+
+        // Clicking Turn on enables DepLib AND transitively enables BaseLib, clearing the warning!
+        app.backend.enableMods({"Author-DepLib"});
+        for (const QVariant &v : app.backend.mods()) {
+            const QVariantMap m = v.toMap();
+            QVERIFY(m.value("enabled").toBool());
+            QVERIFY(m.value("disabledDepIds").toStringList().isEmpty());
+        }
+        QVERIFY(QFileInfo::exists(gameDir + "/base.txt"));
+        QVERIFY(QFileInfo::exists(gameDir + "/dep.txt"));
+
+        // Pressing Enter on a conflicting mod in modList opens ConflictDialog; on a non-conflicting mod it does not.
+        QQuickItem *modList = qobject_cast<QQuickItem *>(app.find("modList"));
+        QObject *conflictDialog = app.dialog("conflictDialog");
+        QVERIFY(modList);
+        QVERIFY(conflictDialog);
+        int nonClashIdx = -1, clashIdx = -1;
+        const QVariantList shownMods = modList->property("mods").toList();
+        for (int i = 0; i < shownMods.size(); ++i) {
+            const QVariantMap m = shownMods[i].toMap();
+            if (m.value("id").toString() == "Author-BaseLib") nonClashIdx = i;
+            if (m.value("id").toString() == "Author-MainMod") clashIdx = i;
+        }
+        QVERIFY(nonClashIdx >= 0);
+        QVERIFY(clashIdx >= 0);
+
+        modList->forceActiveFocus();
+        modList->setProperty("currentIndex", nonClashIdx);
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QTest::qWait(50);
+        QVERIFY(!conflictDialog->property("opened").toBool());
+
+        modList->setProperty("currentIndex", clashIdx);
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QTRY_VERIFY(conflictDialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(conflictDialog, "close"));
+        QTRY_VERIFY(!conflictDialog->property("opened").toBool());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(ModboxTests)

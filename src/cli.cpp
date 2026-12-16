@@ -736,6 +736,18 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
                 for (const ModEntry &m : prof->mods) {
                     if (m.enabled && !QDir(m.stagingPath).exists())
                         issues << QStringLiteral("Staged files are missing for %1.").arg(shown(m.name));
+                    if (m.enabled && !m.dependencies.isEmpty()) {
+                        for (const ModEntry &other : prof->mods) {
+                            if (other.enabled || other.id == m.id)
+                                continue;
+                            const bool needed = std::any_of(m.dependencies.cbegin(), m.dependencies.cend(), [&](const QString &dep) {
+                                return dep.compare(other.id, Qt::CaseInsensitive) == 0
+                                       || dep.section('-', 0, -2).compare(other.id, Qt::CaseInsensitive) == 0;
+                            });
+                            if (needed)
+                                issues << QStringLiteral("%1 needs %2, which is turned off.").arg(shown(m.name), shown(other.name));
+                        }
+                    }
                 }
             }
             // Check recorded deployed symlinks for broken targets.
