@@ -38,6 +38,7 @@ set_tests_properties(modbox_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscre
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
 install(TARGETS modbox RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES share/modbox.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/modbox.desktop share/zz-modbox-nxm.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/io.github.auxxed.modbox.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES share/modbox.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/modbox)

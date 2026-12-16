@@ -1,16 +1,26 @@
 {
-  "title": "Modbox Profiles",
-  "open_app": "Open",
-  "tooltip_idle": "Modbox — click to switch mod profiles",
+  "title": "Mod packs",
+  "open_app": "Open Modbox",
+  "tooltip_idle": "Modbox: no game has mods on",
   "tooltip_active": {
-    "one": "Modbox — %1 modded game active (%2 mods)",
-    "other": "Modbox — %1 modded games active (%2 mods)"
+    "one": "Modbox: mods on in %1 game",
+    "other": "Modbox: mods on in %1 games"
   },
-  "empty": "No games detected yet. Open Modbox to add a game or recompilation.",
-  "switching": "Deploying %1...",
-  "launching": "Launching game...",
-  "done": "Profile updated.",
-  "action_failed": "Action failed — open Modbox for details.",
-  "cli_missing": "Install modbox to ~/.local/bin to drive profiles from the bar.",
-  "parse_error": "Could not read modbox status."
+  "empty": "No modded games yet. Open Modbox to add mods to a game.",
+  "more": {
+    "one": "%1 more game in Modbox",
+    "other": "%1 more games in Modbox"
+  },
+  "mods_on": {
+    "one": "%1 mod on",
+    "other": "%1 mods on"
+  },
+  "pack_original": "Original (no mods)",
+  "pack_modded": "Modded",
+  "switch_running": "Switching %1 to %2…",
+  "switch_done": "%1 is ready to play: %2",
+  "switch_failed": "Couldn't switch %1 to %2. Try it in Modbox.",
+  "switch_failed_reason": "Couldn't switch %1: %2",
+  "not_installed": "Modbox isn't installed, or the bar can't find it.",
+  "status_failed": "Couldn't read your games from Modbox."
 }

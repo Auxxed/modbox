@@ -1,0 +1,13 @@
+# Opens Nexus Mods download links (nxm://) in Modbox. With no default chosen,
+# desktops take the first handler by file name, so this one sorts last: it
+# never takes the links from another mod manager. To pick Modbox on purpose:
+#   xdg-mime default modbox.desktop x-scheme-handler/nxm
+[Desktop Entry]
+Type=Application
+Name=Modbox
+Exec=modbox %u
+Icon=modbox
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/nxm;
+StartupNotify=true

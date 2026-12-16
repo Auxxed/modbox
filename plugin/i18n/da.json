@@ -1,16 +1,26 @@
 {
-  "title": "Modbox-profiler",
-  "open_app": "Åbn",
-  "tooltip_idle": "Modbox — klik for at skifte mod-profiler",
+  "title": "Modpakker",
+  "open_app": "Åbn Modbox",
+  "tooltip_idle": "Modbox: ingen spil har mods slået til",
   "tooltip_active": {
-    "one": "Modbox — %1 moddet spil aktivt (%2 mods)",
-    "other": "Modbox — %1 moddede spil aktive (%2 mods)"
+    "one": "Modbox: mods slået til i %1 spil",
+    "other": "Modbox: mods slået til i %1 spil"
   },
-  "empty": "Ingen spil fundet endnu. Åbn Modbox for at tilføje et spil.",
-  "switching": "Udruller %1...",
-  "launching": "Starter spil...",
-  "done": "Profil opdateret.",
-  "action_failed": "Handling mislykkedes — åbn Modbox for detaljer.",
-  "cli_missing": "Installer modbox til ~/.local/bin for at styre profiler fra bjælken.",
-  "parse_error": "Kunne ikke læse modbox-status."
+  "empty": "Ingen moddede spil endnu. Åbn Modbox for at tilføje mods til et spil.",
+  "more": {
+    "one": "%1 spil mere i Modbox",
+    "other": "%1 spil mere i Modbox"
+  },
+  "mods_on": {
+    "one": "%1 mod aktiv",
+    "other": "%1 mods aktive"
+  },
+  "pack_original": "Original (uden mods)",
+  "pack_modded": "Med mods",
+  "switch_running": "Skifter %1 til %2…",
+  "switch_done": "%1 er klar til at spille: %2",
+  "switch_failed": "Kunne ikke skifte %1 til %2. Prøv i Modbox.",
+  "switch_failed_reason": "Kunne ikke skifte %1: %2",
+  "not_installed": "Modbox er ikke installeret, eller bjælken kan ikke finde det.",
+  "status_failed": "Kunne ikke læse dine spil fra Modbox."
 }

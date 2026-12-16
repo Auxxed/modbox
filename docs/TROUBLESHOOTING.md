@@ -1,0 +1,172 @@
+# Troubleshooting
+
+Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanced & Linux / Proton settings**.
+
+- [My mods don't load](#my-mods-dont-load)
+- [Modbox can't find the Proton prefix](#modbox-cant-find-the-proton-prefix)
+- [Setup says no](#setup-says-no)
+- [My game isn't in the list](#my-game-isnt-in-the-list)
+- [Play doesn't start the game](#play-doesnt-start-the-game)
+- [Go back to the original game](#go-back-to-the-original-game)
+- [Nexus links don't open in Modbox](#nexus-links-dont-open-in-modbox)
+- [Where Modbox keeps things](#where-modbox-keeps-things)
+- [Remove Modbox completely](#remove-modbox-completely)
+- [Report a problem](#report-a-problem)
+
+## My mods don't load
+
+Work down this list and try the game after each step.
+
+1. **Finish the setup.** If **My Mods** shows **1-Click Mod Setup**, click it. When it's done, the top of a wide window says **Setup ready ✓**.
+2. **Click Play with Mods.** If the header says **Original (no mods)**, your mods are paused.
+3. **Close the game and click Re-apply mods** under **Advanced**. A game update can replace the files a mod needs.
+   <!-- CHECK(safety): what re-apply does after a Steam update -->
+4. **Find out whether the mod loader starts.** Click **Open game folder** and look for its log:
+
+   | Loader | Log |
+   |---|---|
+   | BepInEx | `BepInEx/LogOutput.log` |
+   | MelonLoader | `MelonLoader/Latest.log` |
+   | UE4SS | `UE4SS.log`, next to the game's `.exe` or in a `ue4ss` folder there |
+   <!-- CHECK(loaders): MelonLoader row, and where the UE4SS 4.0.0 log lands -->
+
+   - **No log, or an old one:** the loader isn't starting. Go to [the next section](#modbox-cant-find-the-proton-prefix).
+   - **A fresh log:** the loader works and a mod is the problem. The log usually names it.
+5. **Turn mods off one at a time** in **My Mods**. A mod may be too old for the game, or clash with another one. **Overlaps another mod** means that two mods change the same file and only one of them wins.
+
+## Modbox can't find the Proton prefix
+
+Windows games run through Proton, and each game gets a folder of Windows settings called a prefix. Proton ignores most mod loaders until a setting in there allows them. Modbox sets that for you, but the prefix only exists after the first start.
+
+1. Start the game once the normal way, then quit.
+2. In Modbox, press **R** to look at your games again.
+3. Run setup again, or click **Wire Proton** under **Advanced**.
+
+If **Wire Proton** stays grey, Modbox doesn't know where the prefix is. Pass the setting along when the game starts instead:
+
+1. Under **Advanced**, click **Copy launch option**. It looks like `WINEDLLOVERRIDES="winhttp=n,b" %command%`.
+2. **Steam:** right-click the game, then **Properties**, and paste it into **Launch Options**.
+   **Other launchers:** add an environment variable to the game named `WINEDLLOVERRIDES`, with the part between the quotes as its value, such as `winhttp=n,b`.
+
+Take it out again when you stop using mods. Modbox doesn't change your launch options, so it can't remove this for you.
+
+<!-- CHECK(loaders): Lutris prefixes; add a line here if some launchers still need this by design -->
+
+## Setup says no
+
+- **"… is running its Linux version"**: these mods only work in the Windows version. In Steam, open the game's **Properties > Compatibility**, force a Proton version, let the game update, start it once and run setup again.
+- **"… mods need …, which Modbox can't install yet"**: the game uses a mod loader that Modbox doesn't support.
+  <!-- CHECK(loaders): MelonLoader should no longer end up here -->
+- **"… has no mod support Modbox can set up"**: this includes online games with anti-cheat. Modbox won't put a mod loader into those, because that can get your account banned.
+  <!-- CHECK(loaders): new anti-cheat wording -->
+
+## My game isn't in the list
+
+Modbox looks for:
+
+- Steam games, in every Steam library
+- Epic games installed with Heroic
+- Lutris games
+- games in Omakade
+
+For anything else, click **+ Add** and enter the path of the folder that holds the game's `.exe`. You need to do this for Flatpak versions of Steam, Heroic and Lutris too, because they keep their games somewhere else.
+
+A game that you just installed shows up after you press **R**. Games without a known mod site are further down, under their own heading.
+
+## Play doesn't start the game
+
+Modbox can start Steam and Lutris games. For other games it gets the mods ready and asks you to start the game from your launcher, which works just as well.
+
+To start one of those from Modbox, enter its command under **Advanced > Custom launch command** and click **Save game settings**.
+
+## Go back to the original game
+
+**For one session:** click **Play Original**. Your mods are paused, not deleted. **Play with Mods** brings them back.
+
+**For good:** click **Restore clean game** under **Advanced**. Modbox removes its files from the game folder, puts back every original file it had moved aside, and undoes its Proton setting. Your mods stay in Modbox, and **Play with Mods** puts them in the game again.
+
+- The last choice also counts when you start the game from Steam or another launcher.
+- If **Auto-configure Proton DLL overrides** is off, the Proton setting stays. Turn it on before you restore.
+- Files that the game or a mod loader made while running stay in the game folder, such as logs and settings in `BepInEx`. They do nothing without the loader, and you can delete them after restoring.
+- Mods can change saved games, and Modbox doesn't back those up. Copy your saves before you try big mods.
+
+<!-- CHECK(safety): undo after a Steam update, after an interrupted switch, and with a shared prefix -->
+
+If something still looks wrong, let Steam repair the game *after* you click **Restore clean game**: **Properties > Installed Files > Verify integrity of game files**.
+
+## Nexus links don't open in Modbox
+
+**Mod Manager Download** on Nexus Mods needs two things:
+
+- **A Nexus Mods API key.** Click **Get free key** in **Share & Settings**, paste the key and click **Save**.
+- **Modbox as the program for these links.** If you have another mod manager, it keeps them until you choose Modbox yourself:
+
+  ```bash
+  xdg-mime default modbox.desktop x-scheme-handler/nxm
+  ```
+
+You can always use **Manual Download** on Nexus and drop the file onto Modbox.
+
+## Where Modbox keeps things
+
+Everything is in `~/.local/share/modbox`:
+
+| Folder or file | What it is |
+|---|---|
+| `staging` | Your mods. The game folder only has links to these files. |
+| `backups` | Original game files that a mod replaced |
+| `deployments` | What Modbox put in each game folder, so that it can take it out again |
+| `state` | Your mod packs, one file for each game |
+| `downloads`, `cache` | Downloaded files and mod lists. Safe to delete while Modbox is closed. |
+| `packs` | Pack files you saved to share |
+| `launchers` | Small start scripts, one for each game |
+| `custom-games.json` | Games you added by hand |
+| `settings.json` | Your settings, including your Nexus Mods API key. Don't share this file. |
+
+In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`.
+
+> **Don't delete `staging`, `backups` or `deployments` while a game has mods on.** The originals of replaced game files are in `backups`. Click **Restore clean game** for those games first.
+
+## Remove Modbox completely
+
+1. Click **Restore clean game** for every game you used mods with. In a terminal, `modbox list` shows them: every line without `deployed=none`.
+
+   ```bash
+   modbox undeploy "Valheim" --unpatch-proton
+   ```
+
+2. Remove any launch option you pasted into Steam or another launcher.
+3. Remove the bar plugin, if you added it:
+
+   ```bash
+   omarchy plugin remove auxxed.modbox
+   ```
+
+4. Remove the app:
+
+   ```bash
+   sudo pacman -R modbox-mod-manager
+   ```
+
+5. Delete `~/.local/share/modbox` and `~/.cache/modbox`. This deletes your mods and packs.
+
+### I deleted the Modbox folder first
+
+The game folder still has links that lead nowhere, and it misses the original files that were in `backups`. This lists the dead links. Put in your own game folder:
+
+```bash
+find "$HOME/.local/share/Steam/steamapps/common/Valheim" -xtype l -lname '*/modbox/staging/*'
+```
+
+If the list looks right, run it again with `-delete` at the end. Then let Steam repair the game with **Verify integrity of game files**, or reinstall it in your other launcher.
+
+## Report a problem
+
+Open an issue at <https://github.com/Auxxed/modbox/issues> with the name of the game, where you installed it from, what you clicked, and what this prints:
+
+```bash
+modbox --version
+modbox proton "Valheim"
+```
+
+Add the mod loader's log if there is one. Read it first: it can contain your user name and folder names.
