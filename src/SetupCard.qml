@@ -8,7 +8,9 @@ Rectangle {
     readonly property string step: backend.setupStep
     readonly property string game: backend.currentGame.title || ""
     readonly property bool onSteam: backend.currentGame.source === "Steam"
-    readonly property string launchOption: backend.protonReport.launchOption || ""
+    // Text to copy: the game's launch option, or the command that lets Flatpak see the mods.
+    readonly property string snippet: step === "launchOption" ? backend.protonReport.launchOption || ""
+                                      : step === "unsupported" ? backend.unsupportedCommand : ""
     readonly property bool wanted: step !== "ready" && step !== "blocked"
 
     objectName: "setupCard"
@@ -83,9 +85,9 @@ Rectangle {
         Label {
             objectName: "launchOption"
             Layout.fillWidth: true
-            visible: card.step === "launchOption"
+            visible: card.snippet !== ""
             horizontalAlignment: Text.AlignLeft
-            text: card.launchOption
+            text: card.snippet
             textFormat: Text.PlainText
             font.family: "monospace"
             font.pixelSize: 12
@@ -93,15 +95,16 @@ Rectangle {
         }
         Flow {
             Layout.fillWidth: true
-            visible: card.step === "launchOption"
+            visible: card.snippet !== ""
             spacing: 8
             AccentButton {
                 text: qsTr("Copy")
                 highlighted: true
-                onClicked: backend.copyText(card.launchOption, qsTr("launch option"))
+                onClicked: backend.copyText(card.snippet, card.step === "launchOption" ? qsTr("launch option") : "")
             }
             AccentButton {
                 objectName: "launchOptionDone"
+                visible: card.step === "launchOption"
                 text: qsTr("Done")
                 onClicked: backend.confirmLaunchOption()
             }

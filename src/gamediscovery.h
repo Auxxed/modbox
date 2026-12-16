@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QHash>
 #include <QList>
@@ -26,6 +27,7 @@ struct UnityBuild {
 };
 
 class GameDiscovery {
+    Q_DECLARE_TR_FUNCTIONS(GameDiscovery)
 public:
     static QList<GameEntry> discoverAll(const DiscoveryPaths &paths = DiscoveryPaths::defaults());
 

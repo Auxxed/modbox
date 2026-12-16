@@ -80,6 +80,8 @@ int main(int argc, char *argv[]) {
     backend.loadThunderstoreCommunities();
 
     QQmlApplicationEngine engine;
+    // The list of games holds text too, such as "1-click mods".
+    QObject::connect(&translator, &Translator::changed, &backend, &Backend::rescanGames);
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);

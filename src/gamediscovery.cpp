@@ -759,16 +759,16 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
 
     if (game->modsBlocked) {
         game->modsAvailable = false;
-        game->modHubLabel = QStringLiteral("Online / Anti-cheat");
+        game->modHubLabel = tr("Online / Anti-cheat");
     } else if (!game->missingLoader.isEmpty() && !hasWorkshop) {
         game->modsAvailable = false;
-        game->modHubLabel = QStringLiteral("Not supported yet");
+        game->modHubLabel = tr("Not supported yet");
     } else if (hasTs && hasNexus) {
         game->modsAvailable = true;
-        game->modHubLabel = QStringLiteral("1-click mods + Nexus");
+        game->modHubLabel = tr("1-click mods + Nexus");
     } else if (hasTs) {
         game->modsAvailable = true;
-        game->modHubLabel = QStringLiteral("1-click mods");
+        game->modHubLabel = tr("1-click mods");
     } else if (hasWorkshop && hasNexus) {
         game->modsAvailable = true;
         game->modHubLabel = QStringLiteral("Workshop + Nexus");
@@ -780,13 +780,13 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
         game->modHubLabel = QStringLiteral("Nexus Mods");
     } else if (game->loaderType == "Recomp") {
         game->modsAvailable = true;
-        game->modHubLabel = QStringLiteral("Recomp mods");
+        game->modHubLabel = tr("Recomp mods");
     } else if (game->loaderType == "SwitchMod" || game->loaderType == "Emulator") {
         game->modsAvailable = false;
-        game->modHubLabel = QStringLiteral("Console / Emulator");
+        game->modHubLabel = tr("Console / Emulator");
     } else {
         game->modsAvailable = false;
-        game->modHubLabel = QStringLiteral("No mod hub yet");
+        game->modHubLabel = tr("No mod hub yet");
     }
 
     if (game->activeProfile.isEmpty())

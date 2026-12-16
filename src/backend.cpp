@@ -543,8 +543,7 @@ bool Backend::needsProton(const GameEntry &game) {
 
 QString Backend::unsupportedReason(const GameEntry &game) const {
     if (!GameDiscovery::flatpakMaySee(game.flatpak, m_deployer.dataRoot()))
-        return tr("%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here: %2")
-            .arg(game.source, "flatpak override --user --filesystem=" + QString(m_deployer.dataRoot()).replace(QDir::homePath() + "/", "~/") + " " + game.flatpak);
+        return tr("%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here:").arg(game.source);
     const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath);
     if (unity.nativeLinux && (game.loaderType == "MelonLoader" || (game.loaderType == "BepInEx" && StoreClient::bepInExFor(unity).fullName.isEmpty())))
         return tr("%1 is running its Linux version, which these mods can't load into. In Steam, open "
@@ -552,6 +551,13 @@ QString Backend::unsupportedReason(const GameEntry &game) const {
     if (game.missingLoader.isEmpty())
         return {};
     return tr("%1 mods need %2, which Modbox can't install yet.").arg(game.title, game.missingLoader);
+}
+
+QString Backend::unsupportedCommand() const {
+    const GameEntry *g = selectedGame();
+    if (!g || GameDiscovery::flatpakMaySee(g->flatpak, m_deployer.dataRoot()))
+        return {};
+    return "flatpak override --user --filesystem=" + m_deployer.dataRoot().replace(QDir::homePath() + "/", "~/") + " " + g->flatpak;
 }
 
 QString Backend::unsupportedReason() const {
@@ -644,6 +650,10 @@ QString Backend::addedMessage(const GameEntry &game, const QString &profile, con
 bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error) {
     const GameEntry game = wanted; // wanted may live in the list that is refreshed below
     findPrefix(game.id);
+    const GameModState before = m_deployer.loadState(game.id);
+    const ProfileEntry *pack = before.findProfile(profile);
+    const bool isUpdate = pack && std::any_of(pack->mods.cbegin(), pack->mods.cend(), [&](const ModEntry &m) {
+        return !hint.version.isEmpty() && m.id == hint.id && m.version != hint.version; });
     ModEntry installed;
     QString err;
     bool ok = m_deployer.installFromPath(game, profile, path, hint, &installed, &err);
@@ -660,7 +670,7 @@ bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QStr
     reloadCurrentGameState();
     emit storeChanged();
     if (ok)
-        setStatus(addedMessage(game, profile, installed.name));
+        setStatus(isUpdate ? tr("Updated %1 to version %2.").arg(installed.name, installed.version) : addedMessage(game, profile, installed.name));
     else
         setStatus(err, true);
     if (error)
@@ -695,9 +705,11 @@ QVariantList Backend::mods() const {
     if (!p)
         return out;
     const UnityBuild build = selectedGame() ? GameDiscovery::inspectUnity(selectedGame()->installPath) : UnityBuild();
-    QHash<QString, QString> names;
-    for (const ModEntry &m : p->mods)
-        names.insert(m.id, m.name);
+    QHash<QString, QStringList> ownersOf; // Names of the mods that bring a file others bring too
+    for (const ModEntry &m : p->mods) {
+        for (const QString &file : m.conflicts)
+            ownersOf[file.toLower()] << m.name;
+    }
     QList<ModEntry> sorted = p->mods;
     std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
         return a.priority < b.priority;
@@ -719,9 +731,10 @@ QVariantList Backend::mods() const {
         map.insert("isLoader", !StoreClient::loaderFamily(m).isEmpty());
         map.insert("neededBy", neededBy(*p, m.id));
         QStringList overlaps;
-        for (const QString &id : m.conflicts)
-            overlaps << names.value(id, id);
+        for (const QString &file : m.conflicts)
+            overlaps << ownersOf.value(file.toLower());
         overlaps.removeDuplicates();
+        overlaps.removeAll(m.name);
         map.insert("conflictSummary", overlaps.join(", "));
         const StorePackage newest = update(m, build);
         map.insert("updateAvailable", !newest.fullName.isEmpty());
@@ -980,14 +993,14 @@ void Backend::applyState(GameEntry *g, const Deployer &deployer) {
         g->loaderType = GameDiscovery::loaderTypeFor(g->loaderType, g->thunderstoreSlug);
         g->missingLoader = GameDiscovery::missingLoaderFor(*g);
         g->modsAvailable = g->missingLoader.isEmpty();
-        g->modHubLabel = !g->modsAvailable ? QStringLiteral("Not supported yet") : g->nexusDomain.isEmpty() ? QStringLiteral("1-click mods") : QStringLiteral("1-click mods + Nexus");
+        g->modHubLabel = !g->modsAvailable ? tr("Not supported yet") : g->nexusDomain.isEmpty() ? tr("1-click mods") : tr("1-click mods + Nexus");
     }
     if (!st.nexusDomainOverride.isEmpty()) {
         g->nexusDomain = st.nexusDomainOverride;
         g->missingLoader = GameDiscovery::missingLoaderFor(*g);
         g->modsAvailable = g->missingLoader.isEmpty();
         if (!g->modsAvailable)
-            g->modHubLabel = QStringLiteral("Not supported yet");
+            g->modHubLabel = tr("Not supported yet");
         else if (g->thunderstoreSlug.isEmpty())
             g->modHubLabel = QStringLiteral("Nexus Mods");
     }

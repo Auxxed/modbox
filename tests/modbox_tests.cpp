@@ -3470,7 +3470,8 @@ private slots:
         Backend backend(paths, dir.filePath("data"), true);
         QCOMPARE(backend.games().size(), 1);
         QCOMPARE(backend.setupStep(), QString("unsupported"));
-        QVERIFY2(backend.unsupportedReason().contains("flatpak override --user --filesystem="), qPrintable(backend.unsupportedReason()));
+        QVERIFY(backend.unsupportedReason().contains("Steam from Flatpak"));
+        QCOMPARE(backend.unsupportedCommand(), "flatpak override --user --filesystem=" + dir.filePath("data") + " " + app);
     }
 
     void unsupportedGamesSayWhatTheyNeed() {
@@ -3596,6 +3597,14 @@ private slots:
         QVERIFY(deployer.installFromPath(entry, "Default", dir.filePath("app"), app));
         QTRY_COMPARE(backend.outdatedModCount(), 1);
         QCOMPARE(backend.mods()[0].toMap().value("latestVersion").toString(), QString("2.0.0"));
+        ModEntry clash;
+        clash.id = "local-clash";
+        clash.name = "Clash";
+        QVERIFY(write(dir.filePath("clash/BepInEx/plugins/corelib.dll"), "x"));
+        QVERIFY(deployer.installFromPath(entry, "Default", dir.filePath("clash"), clash));
+        QTRY_COMPARE(backend.mods()[0].toMap().value("conflictSummary").toString(), QString("Clash"));
+        QCOMPARE(backend.mods()[1].toMap().value("conflictSummary").toString(), QString());
+        backend.removeMod("local-clash");
         backend.toggleMod("Dev-CoreLib");
         QVERIFY2(backend.statusMessage().contains("App"), qPrintable(backend.statusMessage()));
         backend.updateAllMods();

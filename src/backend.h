@@ -35,6 +35,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool modSetupReady READ modSetupReady NOTIFY profileStateChanged)
     Q_PROPERTY(QString setupStep READ setupStep NOTIFY profileStateChanged)
     Q_PROPERTY(QString unsupportedReason READ unsupportedReason NOTIFY profileStateChanged)
+    Q_PROPERTY(QString unsupportedCommand READ unsupportedCommand NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap pendingLink READ pendingLink NOTIFY pendingLinkChanged)
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
@@ -97,6 +98,7 @@ public:
     //   launchOption (Modbox can't find that folder, so the launcher needs the launch option).
     QString setupStep() const;
     QString unsupportedReason() const;
+    QString unsupportedCommand() const; // What to run in a terminal to change that, or empty
     // A mod from a nexusmods.com link that waits for the user's yes: {gameTitle, modName}, or empty.
     QVariantMap pendingLink() const;
     QString modSetupSummary() const;
