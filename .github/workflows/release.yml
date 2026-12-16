@@ -22,7 +22,7 @@ jobs:
         run: >
           pacman -Syu --noconfirm --needed
           git base-devel cmake desktop-file-utils appstream
-          bash hicolor-icon-theme libarchive libglvnd
+          bash hicolor-icon-theme libarchive
           qt6-base qt6-declarative qt6-svg xdg-utils ttf-dejavu
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -16,7 +16,6 @@ depends=(
   'hicolor-icon-theme'
   'libarchive'         # bsdtar unpacks mods and builds shared packs
   'libgcc'
-  'libglvnd'
   'libstdc++'
   'qt6-base'           # includes the Wayland and SQLite plugins
   'qt6-declarative'
