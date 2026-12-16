@@ -5,18 +5,21 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <memory>
 
 #include "deployer.h"
+#include "fomod.h"
 #include "gamediscovery.h"
 #include "models.h"
 #include "packsync.h"
 #include "storeclient.h"
 
 class QNetworkReply;
+class QTemporaryDir;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -37,6 +40,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString unsupportedReason READ unsupportedReason NOTIFY profileStateChanged)
     Q_PROPERTY(QString unsupportedCommand READ unsupportedCommand NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap pendingLink READ pendingLink NOTIFY pendingLinkChanged)
+    Q_PROPERTY(bool fomodActive READ fomodActive NOTIFY fomodChanged)
+    Q_PROPERTY(QVariantMap fomodState READ fomodState NOTIFY fomodChanged)
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
@@ -101,6 +106,8 @@ public:
     QString unsupportedCommand() const; // What to run in a terminal to change that, or empty
     // A mod from a nexusmods.com link that waits for the user's yes: {gameTitle, modName}, or empty.
     QVariantMap pendingLink() const;
+    bool fomodActive() const { return m_fomod != nullptr; }
+    QVariantMap fomodState() const;
     QString modSetupSummary() const;
     QVariantList mods() const;
     int outdatedModCount() const;
@@ -187,7 +194,14 @@ public:
     Q_INVOKABLE void toggleMod(const QString &modId);
     Q_INVOKABLE void moveMod(const QString &modId, int delta);
     Q_INVOKABLE void removeMod(const QString &modId);
+    Q_INVOKABLE QVariantMap inspectModConflicts(const QString &modId) const;
+    Q_INVOKABLE bool resolveConflictWinner(const QString &winnerModId, const QString &loserModId);
     Q_INVOKABLE bool installLocalMod(const QString &localPathOrUrl);
+    Q_INVOKABLE void setFomodOption(int groupIndex, int pluginIndex, bool selected);
+    Q_INVOKABLE void fomodNext();
+    Q_INVOKABLE void fomodBack();
+    Q_INVOKABLE void confirmFomodInstall();
+    Q_INVOKABLE void cancelFomodInstall();
     Q_INVOKABLE void deployActiveProfile();
     Q_INVOKABLE void undeployCurrentGame();
     Q_INVOKABLE void launchCurrentGame();
@@ -242,6 +256,7 @@ signals:
     void settingsChanged();
     void statusChanged();
     void pendingLinkChanged();
+    void fomodChanged();
 
 private:
     static void applyState(GameEntry *game, const Deployer &deployer);
@@ -322,6 +337,7 @@ private:
     void findPrefix(const QString &gameId);
     // Puts a mod into a pack, and the pack into the game if it is the one in use. Sets the status.
     bool addMod(const GameEntry &game, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error = nullptr);
+    bool startFomodWizard(const GameEntry &game, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error = nullptr);
     QString addedMessage(const GameEntry &game, const QString &profile, const QString &name) const;
     bool inUse(const QString &gameId, const QString &profile) const;
     void noticeOutsideChanges();
@@ -330,6 +346,19 @@ private:
     DeployResult undeploy(const GameEntry &game, bool unpatchProton = false);
     QString m_notice;
     bool refusedForAntiCheat(const GameEntry &game);
+
+    struct FomodSession {
+        GameEntry game;
+        QString profile;
+        ModEntry hint;
+        QString sourcePath;
+        bool removeSource = false;
+        std::unique_ptr<QTemporaryDir> tempDir;
+        FomodConfig config;
+        QList<QList<QSet<int>>> selections;
+        int visibleStepCursor = 0;
+    };
+    std::unique_ptr<FomodSession> m_fomod;
 
     // One shared pack at a time goes into its new profile, whatever game is on screen meanwhile.
     struct PackRun {

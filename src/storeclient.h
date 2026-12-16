@@ -57,6 +57,7 @@ public:
     // build fits.
     static StorePackage bepInExFor(const UnityBuild &build);
     static StorePackage melonLoaderFor(const UnityBuild &build);
+    static StorePackage gdWeavePackage();
 
     // Swaps packages that only work inside other mod managers, only in 64-bit games or only in
     // Windows games for the real thing.

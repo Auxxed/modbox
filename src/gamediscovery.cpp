@@ -53,8 +53,15 @@ const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
         {"1237970", {"northstar", "titanfall2", "ASI/DLL", false, false}},
         {"1091500", {"", "cyberpunk2077", "REDengine", false, false}},
         {"292030", {"", "witcher3", "REDengine", false, false}},
-        {"489830", {"", "skyrimspecialedition", "ASI/DLL", false, false}},
-        {"377160", {"", "fallout4", "ASI/DLL", false, false}},
+        {"489830", {"", "skyrimspecialedition", "CreationEngine", false, false}},
+        {"72850", {"", "skyrim", "CreationEngine", false, false}},
+        {"377160", {"", "fallout4", "CreationEngine", false, false}},
+        {"22300", {"", "fallout3", "CreationEngine", false, false}},
+        {"22370", {"", "fallout3", "CreationEngine", false, false}},
+        {"22380", {"", "newvegas", "CreationEngine", false, false}},
+        {"22330", {"", "oblivion", "CreationEngine", false, false}},
+        {"1716740", {"", "starfield", "CreationEngine", false, false}},
+        {"3146520", {"webfishing", "webfishing", "GDWeave", false, false}},
         {"1086940", {"", "baldursgate3", "Generic", false, false}},
         {"413150", {"", "stardewvalley", "Generic", false, false}},
         {"1245620", {"", "eldenring", "ASI/DLL", false, false}},
@@ -83,6 +90,15 @@ const QHash<QString, KnownGameInfo> &knownByNormalizedTitle() {
         {"thewitcher3", {"", "witcher3", "REDengine", false, false}},
         {"witcher3", {"", "witcher3", "REDengine", false, false}},
         {"cyberpunk2077", {"", "cyberpunk2077", "REDengine", false, false}},
+        {"skyrimspecialedition", {"", "skyrimspecialedition", "CreationEngine", false, false}},
+        {"theelderscrollsvskyrimspecialedition", {"", "skyrimspecialedition", "CreationEngine", false, false}},
+        {"fallout4", {"", "fallout4", "CreationEngine", false, false}},
+        {"fallout3", {"", "fallout3", "CreationEngine", false, false}},
+        {"fallout3gameoftheyearedition", {"", "fallout3", "CreationEngine", false, false}},
+        {"falloutnewvegas", {"", "newvegas", "CreationEngine", false, false}},
+        {"oblivion", {"", "oblivion", "CreationEngine", false, false}},
+        {"starfield", {"", "starfield", "CreationEngine", false, false}},
+        {"webfishing", {"webfishing", "webfishing", "GDWeave", false, false}},
         {"control", {"", "control", "ASI/DLL", false, false}},
         {"controlresonant", {"", "controlresonant", "ASI/DLL", false, false}},
         {"mortalshell2", {"", "mortalshell2", "UnrealPak", false, false}},
@@ -521,6 +537,11 @@ QString GameDiscovery::detectLoaderType(const QString &installPath, const QStrin
     // Both files: MelonLoader/ alone is what it leaves behind once it is removed.
     if (topEntries.contains("MelonLoader", Qt::CaseInsensitive) && topEntries.contains("version.dll", Qt::CaseInsensitive))
         return QStringLiteral("MelonLoader");
+    if (topEntries.contains("GDWeave", Qt::CaseInsensitive) && topEntries.contains("winmm.dll", Qt::CaseInsensitive))
+        return QStringLiteral("GDWeave");
+    // Bethesda Creation Engine titles ship master .esm files inside Data/.
+    if (dir.exists("Data") && !QDir(dir.filePath("Data")).entryList({"*.esm"}, QDir::Files).isEmpty())
+        return QStringLiteral("CreationEngine");
     for (const QString &entry : topEntries) {
         const QString lower = entry.toLower();
         if (lower == "bepinex" || lower == "unityplayer.dll" || lower == "unitycrashhandler64.exe"
@@ -637,7 +658,7 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
 static QString missingLoaderFor(const QString &communityLoader, const QString &nexusDomain) {
     static const QHash<QString, QString> byCommunity = {
         {"godotml", "Godot Mod Loader"}, {"umm", "Unity Mod Manager"}, {"return-of-modding", "Return of Modding"},
-        {"mio", "MIO"}, {"northstar", "Northstar"}, {"bepisloader", "BepisLoader"}, {"rivet", "Rivet"}, {"gdweave", "GDWeave"},
+        {"mio", "MIO"}, {"northstar", "Northstar"}, {"bepisloader", "BepisLoader"}, {"rivet", "Rivet"},
     };
     if (byCommunity.contains(communityLoader))
         return byCommunity.value(communityLoader);
@@ -645,7 +666,6 @@ static QString missingLoaderFor(const QString &communityLoader, const QString &n
         return {};
     static const QHash<QString, QString> byNexus = {
         {"stardewvalley", "SMAPI"}, {"eldenring", "Mod Engine"}, {"slaythespire", "ModTheSpire"}, {"baldursgate3", "BG3 Mod Manager"},
-        {"skyrim", "SKSE"}, {"skyrimspecialedition", "SKSE"}, {"fallout4", "F4SE"}, {"starfield", "SFSE"},
     };
     return byNexus.value(nexusDomain);
 }
@@ -732,6 +752,8 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
             game->loaderType = info.defaultLoader;
         else if (communityLoader(game->thunderstoreSlug) == "bepinex")
             game->loaderType = QStringLiteral("BepInEx");
+        else if (communityLoader(game->thunderstoreSlug) == "gdweave")
+            game->loaderType = QStringLiteral("GDWeave");
         else
             game->loaderType = QStringLiteral("Generic");
     }
@@ -1123,8 +1145,13 @@ QString GameDiscovery::communityLoader(const QString &slug) {
 }
 
 QString GameDiscovery::loaderTypeFor(const QString &detected, const QString &slug) {
+    const QString loader = communityLoader(slug);
     const bool open = detected.isEmpty() || detected == "Generic" || detected == "BepInEx";
-    return open && communityLoader(slug).endsWith("melonloader") ? QStringLiteral("MelonLoader") : detected;
+    if (open && loader.endsWith("melonloader"))
+        return QStringLiteral("MelonLoader");
+    if (open && loader == "gdweave")
+        return QStringLiteral("GDWeave");
+    return detected;
 }
 
 QHash<QString, QString> GameDiscovery::communityRoutes(const QString &slug) {

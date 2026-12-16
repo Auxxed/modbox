@@ -530,7 +530,7 @@ Item {
                             id: loaderBox
                             Layout.fillWidth: true
                             Layout.maximumWidth: parent.columns === 1 ? Number.POSITIVE_INFINITY : 170
-                            readonly property var known: ["BepInEx", "MelonLoader", "Lovely", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
+                            readonly property var known: ["BepInEx", "MelonLoader", "GDWeave", "CreationEngine", "Lovely", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
                             readonly property string used: backend.currentGame.loaderType || "Generic"
                             model: known.includes(used) ? known : known.concat([used])
                             currentIndex: model.indexOf(used)

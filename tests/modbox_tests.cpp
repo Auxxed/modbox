@@ -34,6 +34,7 @@
 #include "backend.h"
 #include "configeditor.h"
 #include "deployer.h"
+#include "fomod.h"
 #include "gamediscovery.h"
 #include "packsync.h"
 #include "protonbridge.h"
@@ -1896,7 +1897,7 @@ private slots:
         // Recomps load mods themselves: a popular text library is not a loader.
         QVERIFY(StoreClient::detectCoreLoaderPackages({package("x-Text_API"), package("a-Mod", {"x-Text_API-1.0.0"})}).isEmpty());
         QVERIFY(StoreClient::isSupportedLoader(StoreClient::loaderFamily("LavaGang-MelonLoader")));
-        QVERIFY(!StoreClient::isSupportedLoader(StoreClient::loaderFamily("NotNet-GDWeave")));
+        QVERIFY(StoreClient::isSupportedLoader(StoreClient::loaderFamily("NotNet-GDWeave")));
         QVERIFY(!StoreClient::isSupportedLoader(StoreClient::loaderFamily("northstar-Northstar")));
         QCOMPARE(StoreClient::loaderFamily("ifBars-S1API_Forked"), QString());
 
@@ -2439,7 +2440,7 @@ private slots:
         // Gale names the game; r2modman doesn't, but none of the mods being in the catalog gives it away.
         QCOMPARE(drop("profileName: V\ncommunity: valheim\nmods:\n- name: Me-AlphaMod" + v1), QString("This pack is for Valheim, not Alpha."));
         QVERIFY(drop("profileName: V\nmods:\n- name: BepInEx-BepInExPack" + v1 + "- name: Odin-Horn" + v1).startsWith("None of these mods are for Alpha."));
-        QVERIFY(drop("profileName: V\nmods:\n- name: Wolfie-GDWeave" + v1).contains("can't install yet"));
+        QVERIFY(drop("profileName: V\nmods:\n- name: northstar-Northstar" + v1).contains("can't install yet"));
         QCOMPARE(drop("profileName: V\nmods: []\n"), QString("There are no mods in this pack."));
         QVERIFY(drop("not: [a list").contains("can't be read"));
         QCOMPARE(Deployer(dir.filePath("data")).loadState("custom-alpha").profiles.size(), 2);
@@ -4334,6 +4335,345 @@ private slots:
         QTRY_VERIFY(text->property("lineCount").toInt() > 1);
         QVERIFY(!text->property("truncated").toBool());
         QVERIFY(text->height() >= text->implicitHeight());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void fomodParsesValidatesAssemblesAndRemembersChoices() {
+        QTemporaryDir dir;
+        const QString srcRoot = dir.filePath("fomod-src");
+        QVERIFY(write(srcRoot + "/base/Core.dll", "core"));
+        QVERIFY(write(srcRoot + "/hd/Textures.dds", "hd-tex"));
+        QVERIFY(write(srcRoot + "/lite/Textures.dds", "lite-tex"));
+        QVERIFY(write(srcRoot + "/patch/Extra.cfg", "patch-cfg"));
+        QVERIFY(write(srcRoot + "/cond/Bonus.txt", "bonus"));
+        QVERIFY(write(srcRoot + "/fomod/preview.png", "pngbytes"));
+        QVERIFY(write(dir.filePath("outside.txt"), "secret"));
+
+        const QByteArray infoXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<fomod><Name>Visual Overhaul</Name><Author>Modder</Author><Version>2.1.0</Version></fomod>\n";
+        QVERIFY(write(srcRoot + "/fomod/info.xml", infoXml));
+
+        const QByteArray configXml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<config>\n"
+            "  <moduleName>Visual Overhaul</moduleName>\n"
+            "  <requiredInstallFiles>\n"
+            "    <folder source=\"base\" destination=\"plugins\" priority=\"0\" />\n"
+            "    <file source=\"../outside.txt\" destination=\"plugins/escaped.txt\" />\n"
+            "    <file source=\"base/Core.dll\" destination=\"../../evil.dll\" />\n"
+            "  </requiredInstallFiles>\n"
+            "  <installSteps order=\"Explicit\">\n"
+            "    <installStep name=\"Quality\">\n"
+            "      <optionalFileGroups order=\"Explicit\">\n"
+            "        <group name=\"Texture Pack\" type=\"SelectExactlyOne\">\n"
+            "          <plugins order=\"Explicit\">\n"
+            "            <plugin name=\"Lite\">\n"
+            "              <description>Light textures.</description>\n"
+            "              <image path=\"../outside.txt\" />\n"
+            "              <files><folder source=\"lite\" destination=\"plugins\" /></files>\n"
+            "              <conditionFlags><flag name=\"Quality\">Lite</flag></conditionFlags>\n"
+            "              <typeDescriptor><type name=\"Recommended\" /></typeDescriptor>\n"
+            "            </plugin>\n"
+            "            <plugin name=\"HD\">\n"
+            "              <description>High resolution textures.</description>\n"
+            "              <image path=\"fomod\\preview.png\" />\n"
+            "              <files><folder source=\"hd\" destination=\"plugins\" /></files>\n"
+            "              <conditionFlags><flag name=\"Quality\">HD</flag></conditionFlags>\n"
+            "              <typeDescriptor><type name=\"Optional\" /></typeDescriptor>\n"
+            "            </plugin>\n"
+            "          </plugins>\n"
+            "        </group>\n"
+            "      </optionalFileGroups>\n"
+            "    </installStep>\n"
+            "    <installStep name=\"HD Extras\">\n"
+            "      <visible operator=\"And\"><flagDependency flag=\"Quality\" value=\"HD\" /></visible>\n"
+            "      <optionalFileGroups order=\"Explicit\">\n"
+            "        <group name=\"Patches\" type=\"SelectAny\">\n"
+            "          <plugins order=\"Explicit\">\n"
+            "            <plugin name=\"Extra Patch\">\n"
+            "              <description>Adds Extra.cfg</description>\n"
+            "              <files><folder source=\"patch\" destination=\"config\" /></files>\n"
+            "              <typeDescriptor><type name=\"Optional\" /></typeDescriptor>\n"
+            "            </plugin>\n"
+            "          </plugins>\n"
+            "        </group>\n"
+            "      </optionalFileGroups>\n"
+            "    </installStep>\n"
+            "  </installSteps>\n"
+            "  <conditionalFileInstalls>\n"
+            "    <patterns>\n"
+            "      <pattern>\n"
+            "        <dependencies operator=\"And\"><flagDependency flag=\"Quality\" value=\"HD\" /></dependencies>\n"
+            "        <files><file source=\"cond/Bonus.txt\" destination=\"plugins/Bonus.txt\" /></files>\n"
+            "      </pattern>\n"
+            "    </patterns>\n"
+            "  </conditionalFileInstalls>\n"
+            "</config>\n";
+        QVERIFY(write(srcRoot + "/fomod/ModuleConfig.xml", configXml));
+
+        const QString zipPath = dir.filePath("VisualOverhaul.zip");
+        QCOMPARE(QProcess::execute("bsdtar", {"-a", "-cf", zipPath, "-C", srcRoot, "."}), 0);
+        QVERIFY(FomodInstaller::archiveHasFomod(zipPath));
+
+        FomodConfig cfg;
+        QString err;
+        QVERIFY2(FomodInstaller::parse(srcRoot, &cfg, &err), qPrintable(err));
+        QCOMPARE(cfg.moduleName, QString("Visual Overhaul"));
+        QCOMPARE(cfg.moduleAuthor, QString("Modder"));
+        QCOMPARE(cfg.moduleVersion, QString("2.1.0"));
+        QCOMPARE(cfg.steps.size(), 2);
+        // Unsafe image path outside root is rejected; safe relative path inside root resolves.
+        QVERIFY(FomodInstaller::resolveImagePath(cfg, cfg.steps[0].groups[0].plugins[0].imagePath).isEmpty());
+        QVERIFY(FomodInstaller::resolveImagePath(cfg, cfg.steps[0].groups[0].plugins[1].imagePath).endsWith("/fomod/preview.png"));
+
+        // Default selection chooses Recommended ("Lite"), which hides step 2 ("HD Extras").
+        const auto defaults = FomodInstaller::defaultSelections(cfg);
+        QCOMPARE(FomodInstaller::visibleSteps(cfg, defaults), QList<int>({0}));
+
+        // Headless Deployer::installFromPath uses defaults and never puts fomod/ or traversal targets into the game.
+        const QString headlessGameDir = dir.filePath("HeadlessGame");
+        QVERIFY(QDir().mkpath(headlessGameDir));
+        GameEntry headlessGame;
+        headlessGame.id = "custom-headless";
+        headlessGame.title = "Headless";
+        headlessGame.installPath = headlessGameDir;
+        headlessGame.loaderType = "BepInEx";
+        Deployer headlessDeployer(dir.filePath("headless-data"));
+        ModEntry headlessInstalled;
+        QVERIFY2(headlessDeployer.installFromPath(headlessGame, "Default", zipPath, ModEntry{}, &headlessInstalled, &err), qPrintable(err));
+        QVERIFY(headlessDeployer.deployProfile(headlessGame, "Default").ok);
+        QCOMPARE(read(headlessGameDir + "/BepInEx/plugins/Textures.dds"), QByteArray("lite-tex"));
+        QCOMPARE(read(headlessGameDir + "/BepInEx/plugins/Core.dll"), QByteArray("core"));
+        QVERIFY(!QFileInfo::exists(headlessGameDir + "/BepInEx/plugins/Bonus.txt"));
+        QVERIFY(!QFileInfo::exists(headlessGameDir + "/fomod"));
+        QVERIFY(!QFileInfo::exists(headlessGameDir + "/BepInEx/plugins/escaped.txt"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("evil.dll")));
+
+        // Interactive Backend wizard: pick HD -> Step 2 appears -> select Extra Patch -> install -> verify -> re-open remembers choices.
+        AppWindow app;
+        QVERIFY(app.addGame("InteractiveGame", "BepInEx"));
+        QVERIFY(app.show());
+        QObject *dialog = app.dialog("fomodDialog");
+        QVERIFY(dialog);
+
+        QVERIFY(app.backend.installLocalMod(zipPath));
+        QVERIFY(app.backend.fomodActive());
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(app.backend.fomodState().value("stepCount").toInt(), 1);
+
+        // Switch from Lite (0) to HD (1): step 2 becomes visible.
+        app.backend.setFomodOption(0, 1, true);
+        QCOMPARE(app.backend.fomodState().value("stepCount").toInt(), 2);
+        QCOMPARE(app.backend.fomodState().value("isLastStep").toBool(), false);
+        app.backend.fomodNext();
+        QCOMPARE(app.backend.fomodState().value("stepIndex").toInt(), 1);
+        QCOMPARE(app.backend.fomodState().value("isLastStep").toBool(), true);
+        app.backend.setFomodOption(0, 0, true); // Enable Extra Patch
+        app.backend.confirmFomodInstall();
+
+        QVERIFY(!app.backend.fomodActive());
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        const QString gameDir = app.dir.filePath("InteractiveGame");
+        QCOMPARE(read(gameDir + "/BepInEx/plugins/Textures.dds"), QByteArray("hd-tex"));
+        QCOMPARE(read(gameDir + "/BepInEx/plugins/Bonus.txt"), QByteArray("bonus"));
+        QCOMPARE(read(gameDir + "/BepInEx/config/Extra.cfg"), QByteArray("patch-cfg"));
+        QVERIFY(!QFileInfo::exists(gameDir + "/BepInEx/plugins/.modbox-fomod.json"));
+
+        // Reinstalling the same FOMOD pre-selects HD + Extra Patch automatically!
+        QVERIFY(app.backend.installLocalMod(zipPath));
+        QVERIFY(app.backend.fomodActive());
+        QCOMPARE(app.backend.fomodState().value("stepCount").toInt(), 2);
+        const QVariantList step1Plugins = app.backend.fomodState().value("groups").toList().first().toMap().value("plugins").toList();
+        QCOMPARE(step1Plugins[1].toMap().value("selected").toBool(), true);
+        app.backend.cancelFomodInstall();
+        QVERIFY(!app.backend.fomodActive());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void gdWeaveLoaderAndModsWorkEndToEnd() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("Webfishing");
+        QVERIFY(write(gameDir + "/webfishing.exe", peHeader(0x8664)));
+        const QString prefix = dir.filePath("pfx");
+        QVERIFY(write(prefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+
+        GameEntry game;
+        game.id = "steam-3146520";
+        game.appId = "3146520";
+        game.title = "WEBFISHING";
+        game.installPath = gameDir;
+        game.protonPrefix = prefix;
+        game.isProton = true;
+        GameDiscovery::enrichMetadata(&game);
+        QCOMPARE(game.loaderType, QString("GDWeave"));
+        QVERIFY(game.missingLoader.isEmpty());
+        QVERIFY(game.modsAvailable);
+        QCOMPARE(StoreClient::gdWeavePackage().fullName, QString("NotNet-GDWeave"));
+
+        // Stage GDWeave loader + Thunderstore mod + loose mod.
+        const QString loaderSrc = dir.filePath("loader-src");
+        QVERIFY(write(loaderSrc + "/winmm.dll", "proxy"));
+        QVERIFY(write(loaderSrc + "/GDWeave/core/GDWeave.dll", "core"));
+        const QString modSrc = dir.filePath("lure-src");
+        QVERIFY(write(modSrc + "/GDWeave/mods/Sulayre.Lure/Sulayre.Lure.dll", "lure-dll"));
+        QVERIFY(write(modSrc + "/GDWeave/mods/Sulayre.Lure/manifest.json", "{\"Id\":\"Sulayre.Lure\"}"));
+        const QString looseSrc = dir.filePath("loose-src");
+        QVERIFY(write(looseSrc + "/CoolMod.pck", "pck"));
+        QVERIFY(write(looseSrc + "/manifest.json", "{\"Id\":\"CoolMod\"}"));
+
+        Deployer deployer(dir.filePath("data"));
+        ModEntry hint, installedLoader;
+        hint.id = "NotNet-GDWeave";
+        hint.name = "GDWeave";
+        QString err;
+        QVERIFY2(deployer.installFromPath(game, "Default", loaderSrc, hint, &installedLoader, &err), qPrintable(err));
+        QCOMPARE(StoreClient::loaderFamily(installedLoader), QString("gdweave"));
+        QVERIFY2(deployer.installFromPath(game, "Default", modSrc, ModEntry{}, nullptr, &err), qPrintable(err));
+        QVERIFY2(deployer.installFromPath(game, "Default", looseSrc, ModEntry{}, nullptr, &err), qPrintable(err));
+
+        const DeployResult res = deployer.deployProfile(game, "Default", true);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QVERIFY(QFileInfo(gameDir + "/winmm.dll").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/GDWeave/core/GDWeave.dll").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/GDWeave/mods/Sulayre.Lure/Sulayre.Lure.dll").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/GDWeave/mods/Sulayre.Lure/manifest.json").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/GDWeave/mods/loose-src/CoolMod.pck").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/GDWeave/mods/loose-src/manifest.json").isSymLink());
+        QCOMPARE(GameDiscovery::detectLoaderType(gameDir, "WEBFISHING"), QString("GDWeave"));
+
+        const GameModState state = deployer.loadState(game.id);
+        const ProtonReport report = ProtonBridge::inspect(game, *state.findProfile("Default"), dir.filePath("data"));
+        QVERIFY(report.effectiveOverrides.contains("winmm=n,b"));
+        QVERIFY(report.prefixPatched);
+
+        QVERIFY(deployer.undeploy(game, true).ok);
+        QVERIFY(!QFileInfo::exists(gameDir + "/winmm.dll"));
+        QVERIFY(!QFileInfo::exists(gameDir + "/GDWeave"));
+    }
+
+    void creationEngineRoutesDataAndPreservesUserPluginsTxt() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("SkyrimSE");
+        QVERIFY(write(gameDir + "/SkyrimSE.exe", peHeader(0x8664)));
+        QVERIFY(write(gameDir + "/Data/Skyrim.esm", "master"));
+        const QString prefix = dir.filePath("pfx");
+        const QString pluginsPath = prefix + "/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/plugins.txt";
+        QVERIFY(write(prefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        QVERIFY(write(pluginsPath, "# User comment\r\n*UserOwnMod.esp\r\nDisabledMod.esp\r\n"));
+
+        GameEntry game;
+        game.id = "steam-489830";
+        game.appId = "489830";
+        game.title = "Skyrim Special Edition";
+        game.installPath = gameDir;
+        game.protonPrefix = prefix;
+        game.isProton = true;
+        GameDiscovery::enrichMetadata(&game);
+        QCOMPARE(game.loaderType, QString("CreationEngine"));
+        QVERIFY(game.missingLoader.isEmpty());
+        QVERIFY(game.modsAvailable);
+
+        const QString modA = dir.filePath("mod-a");
+        QVERIFY(write(modA + "/meshes/sword.nif", "mesh"));
+        QVERIFY(write(modA + "/CoolQuest.esp", "esp"));
+        QVERIFY(write(modA + "/skse64_loader.exe", "loader"));
+        const QString modB = dir.filePath("mod-b");
+        QVERIFY(write(modB + "/Data/DisabledMod.esp", "esp2"));
+        QVERIFY(write(modB + "/Data/Extra.esl", "esl"));
+
+        Deployer deployer(dir.filePath("data"));
+        QString err;
+        QVERIFY2(deployer.installFromPath(game, "Default", modA, ModEntry{}, nullptr, &err), qPrintable(err));
+        QVERIFY2(deployer.installFromPath(game, "Default", modB, ModEntry{}, nullptr, &err), qPrintable(err));
+        QVERIFY2(deployer.deployProfile(game, "Default").ok, "deploy CreationEngine failed");
+
+        QVERIFY(QFileInfo(gameDir + "/Data/meshes/sword.nif").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/Data/CoolQuest.esp").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/Data/DisabledMod.esp").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/Data/Extra.esl").isSymLink());
+        QVERIFY(QFileInfo(gameDir + "/skse64_loader.exe").isSymLink());
+
+        const QString deployedPlugins = QString::fromUtf8(read(pluginsPath));
+        QVERIFY2(deployedPlugins.contains("# User comment"), qPrintable(deployedPlugins));
+        QVERIFY2(deployedPlugins.contains("*UserOwnMod.esp"), qPrintable(deployedPlugins));
+        QVERIFY2(deployedPlugins.contains("*DisabledMod.esp"), qPrintable(deployedPlugins));
+        QVERIFY2(deployedPlugins.contains("*Extra.esl"), qPrintable(deployedPlugins));
+        QVERIFY2(deployedPlugins.contains("*CoolQuest.esp"), qPrintable(deployedPlugins));
+        QVERIFY(deployedPlugins.indexOf("*Extra.esl") < deployedPlugins.indexOf("*CoolQuest.esp"));
+
+        // Simulate the game or user adding another plugin line while mods are deployed.
+        QVERIFY(write(pluginsPath, deployedPlugins.toUtf8() + "*AddedByGame.esp\r\n"));
+
+        // Undeploying removes ONLY Modbox's lines and restores DisabledMod.esp while keeping user/game lines!
+        QVERIFY(deployer.undeploy(game).ok);
+        const QString restoredPlugins = QString::fromUtf8(read(pluginsPath));
+        QVERIFY2(restoredPlugins.contains("# User comment"), qPrintable(restoredPlugins));
+        QVERIFY2(restoredPlugins.contains("*UserOwnMod.esp"), qPrintable(restoredPlugins));
+        QVERIFY2(restoredPlugins.contains("*AddedByGame.esp"), qPrintable(restoredPlugins));
+        QVERIFY2(restoredPlugins.contains("\nDisabledMod.esp") || restoredPlugins.startsWith("DisabledMod.esp"), qPrintable(restoredPlugins));
+        QVERIFY(!restoredPlugins.contains("*DisabledMod.esp"));
+        QVERIFY(!restoredPlugins.contains("CoolQuest.esp"));
+        QVERIFY(!restoredPlugins.contains("Extra.esl"));
+
+        // Fallout New Vegas uses plain names (no '*') and removes plugins.txt if Modbox created it from scratch.
+        const QString fnvDir = dir.filePath("FNV");
+        QVERIFY(write(fnvDir + "/Data/FalloutNV.esm", "fnv"));
+        const QString fnvPrefix = dir.filePath("fnv-pfx");
+        QVERIFY(QDir().mkpath(fnvPrefix + "/drive_c/users/steamuser/AppData/Local"));
+        GameEntry fnv;
+        fnv.id = "steam-22380";
+        fnv.appId = "22380";
+        fnv.title = "Fallout New Vegas";
+        fnv.installPath = fnvDir;
+        fnv.protonPrefix = fnvPrefix;
+        GameDiscovery::enrichMetadata(&fnv);
+        QCOMPARE(fnv.loaderType, QString("CreationEngine"));
+        const QString fnvMod = dir.filePath("fnv-mod");
+        QVERIFY(write(fnvMod + "/DesertFix.esp", "esp"));
+        QVERIFY2(deployer.installFromPath(fnv, "Default", fnvMod, ModEntry{}, nullptr, &err), qPrintable(err));
+        QVERIFY(deployer.deployProfile(fnv, "Default").ok);
+        const QString fnvPluginsPath = fnvPrefix + "/drive_c/users/steamuser/AppData/Local/FalloutNV/plugins.txt";
+        const QString fnvText = QString::fromUtf8(read(fnvPluginsPath));
+        QVERIFY2(fnvText.contains("DesertFix.esp") && !fnvText.contains("*DesertFix.esp"), qPrintable(fnvText));
+        QVERIFY(deployer.undeploy(fnv).ok);
+        QVERIFY(!QFileInfo::exists(fnvPluginsPath));
+    }
+
+    void conflictInspectorShowsFilesAndResolvesWinner() {
+        AppWindow app;
+        QVERIFY(app.addGame("OverlapGame", "Generic"));
+        const QString modA = app.dir.filePath("Alpha");
+        const QString modB = app.dir.filePath("Bravo");
+        QVERIFY(write(modA + "/shared.txt", "from-alpha"));
+        QVERIFY(write(modA + "/only-a.txt", "a"));
+        QVERIFY(write(modB + "/shared.txt", "from-bravo"));
+        QVERIFY(write(modB + "/only-b.txt", "b"));
+        QVERIFY(app.backend.installLocalMod(modA));
+        QVERIFY(app.backend.installLocalMod(modB));
+        QVERIFY(app.show());
+
+        const QString gameDir = app.dir.filePath("OverlapGame");
+        QCOMPARE(read(gameDir + "/shared.txt"), QByteArray("from-bravo"));
+
+        const QVariantMap beforeA = app.backend.inspectModConflicts("Alpha");
+        QCOMPARE(beforeA.value("items").toList().size(), 1);
+        QCOMPARE(beforeA.value("items").toList().first().toMap().value("isWinner").toBool(), false);
+        QCOMPARE(beforeA.value("items").toList().first().toMap().value("winnerId").toString(), QString("Bravo"));
+
+        // Open the conflict inspector dialog in QML and resolve in Alpha's favor.
+        QObject *dialog = app.dialog("conflictDialog");
+        QVERIFY(dialog);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "openFor", Q_ARG(QVariant, QString("Alpha"))));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+
+        QVERIFY(app.backend.resolveConflictWinner("Alpha", "Bravo"));
+        QCOMPARE(read(gameDir + "/shared.txt"), QByteArray("from-alpha"));
+
+        const QVariantMap afterA = app.backend.inspectModConflicts("Alpha");
+        QCOMPARE(afterA.value("items").toList().first().toMap().value("isWinner").toBool(), true);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("opened").toBool());
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 };

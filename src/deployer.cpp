@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 
 #include "filelock.h"
+#include "fomod.h"
 #include "gamediscovery.h"
 #include "protonbridge.h"
 
@@ -141,7 +142,8 @@ void unwrap(const QString &folder, const GameEntry &game) {
             around << entry.fileName().toLower();
     }
     static const QSet<QString> known = {"bepinex", "plugins", "patchers", "config", "monomod", "core", "mods", "dlc", "r6", "red4ext", "archive",
-                                        "bin", "engine", "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts", "melonloader", "userlibs", "userdata"};
+                                        "bin", "engine", "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts", "melonloader", "userlibs", "userdata",
+                                        "gdweave", "fomod", "meshes", "textures", "interface", "sound", "skse", "f4se", "sfse"};
     const QString lower = wrapper.toLower();
     // The Witcher 3 tells mods by modName and dlcName folders, and a game's own folder says where to go.
     const bool isNamedMod = game.loaderType == "REDengine" && (lower.startsWith("mod") || lower.startsWith("dlc"));
@@ -152,10 +154,14 @@ void unwrap(const QString &folder, const GameEntry &game) {
     const QDir inner(outer.filePath(wrapper));
     const QFileInfoList inside = inner.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
     const bool isRoot = std::any_of(inside.cbegin(), inside.cend(), [](const QFileInfo &entry) {
-        static const QSet<QString> folders = {"bepinex", "plugins", "patchers", "config", "r6", "red4ext", "archive", "bin", "mods", "ue4ss", "mod", "pak", "melonloader"};
-        static const QSet<QString> files = {"winhttp.dll", "version.dll", "dwmapi.dll", "doorstop_config.ini", "run_bepinex.sh"};
+        static const QSet<QString> folders = {"bepinex", "plugins", "patchers", "config", "r6", "red4ext", "archive", "bin", "mods", "ue4ss", "mod", "pak",
+                                              "melonloader", "gdweave", "data", "meshes", "textures", "scripts", "interface", "skse", "f4se", "sfse"};
+        static const QSet<QString> files = {"winhttp.dll", "version.dll", "dwmapi.dll", "winmm.dll", "doorstop_config.ini", "run_bepinex.sh"};
         const QString name = entry.fileName().toLower();
-        return entry.isDir() ? folders.contains(name) : files.contains(name) || name.endsWith(".pak") || name.endsWith(".asi");
+        return entry.isDir() ? folders.contains(name)
+                             : files.contains(name) || name.endsWith(".pak") || name.endsWith(".asi")
+                                   || name.endsWith(".esp") || name.endsWith(".esm") || name.endsWith(".esl")
+                                   || name.endsWith(".bsa") || name.endsWith(".ba2");
     });
     if (!isRoot)
         return;
@@ -321,7 +327,7 @@ bool hasLinksOf(const QString &gameId, const QJsonObject &record, const QString 
 // drive, so those may lead anywhere.
 QString leadsOutside(const QString &gameRoot, const QString &folder) {
     static const QRegularExpression modFolder(
-        "^(?:mods|plugins|scripts|nativemods|qmods|melonloader|userlibs|userdata|ue4ss(?:/mods)?"
+        "^(?:mods|plugins|scripts|nativemods|qmods|melonloader|userlibs|userdata|gdweave(?:/(?:core|mods|configs))?|data(?:/(?:meshes|textures|scripts|interface|sound|music|skse|f4se|sfse))?|ue4ss(?:/mods)?"
         "|bepinex(?:/(?:plugins|patchers|config|core|monomod))?|reframework(?:/plugins)?|red4ext(?:/plugins)?"
         "|archive/pc/mod|r6/(?:scripts|tweaks)|bin/x64/plugins"
         "|(?:.+/)?(?:~mods|logicmods)|.+/binaries/win64/(?:mods|ue4ss(?:/mods)?))$",
@@ -1138,6 +1144,93 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    // GDWeave itself (winmm.dll + GDWeave/core/...) goes straight to game root.
+    const bool hasGDWeaveFiles = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+        return f.startsWith("GDWeave/", Qt::CaseInsensitive);
+    });
+    if (hasGDWeaveFiles && stagedHas("winmm.dll")) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("gdweave");
+        for (const QString &f : stagedFiles) {
+            if (!isMetadataBoilerplateFile(f))
+                map.insert(f, f);
+        }
+        return map;
+    }
+
+    // GDWeave mods (Webfishing & Godot games): GDWeave/mods/<ModFolder>/...
+    if (game.loaderType == "GDWeave"
+        || std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) { return f.startsWith("GDWeave/mods/", Qt::CaseInsensitive); })) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("gdweave");
+        const bool hasLooseModFiles = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+            return !f.contains('/') && (f.endsWith(".pck", Qt::CaseInsensitive) || f.endsWith(".dll", Qt::CaseInsensitive));
+        });
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f) && !(hasLooseModFiles && f.compare("manifest.json", Qt::CaseInsensitive) == 0))
+                continue;
+            if (f.startsWith("GDWeave/", Qt::CaseInsensitive))
+                map.insert(f, f);
+            else if (f.startsWith("mods/", Qt::CaseInsensitive))
+                map.insert(f, "GDWeave/" + f);
+            else
+                map.insert(f, "GDWeave/mods/" + modId + "/" + f);
+        }
+        return map;
+    }
+
+    // Bethesda Creation Engine (Skyrim SE, Fallout 4, New Vegas, Oblivion, Starfield):
+    // route loose Data assets & plugins (.esp/.esm/.esl/.bsa/.ba2) into Data/, while script extenders stay at root.
+    if (game.loaderType == "CreationEngine") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("creation_engine");
+        static const QSet<QString> dataFolders = {
+            "meshes", "textures", "scripts", "interface", "sound", "music", "strings", "seq", "grass",
+            "lodsettings", "shadersfx", "materials", "vis", "video", "skse", "f4se", "nvse", "obse", "sfse",
+            "netscriptframework", "source", "calientetools", "bodyslide", "nemesis_engine",
+            "pandora_behaviour_engine", "distantlod", "edit scripts", "lightplacer", "particlelights",
+        };
+        auto isScriptExtenderRootFile = [](const QString &f) {
+            if (f.contains('/'))
+                return false;
+            const QString lower = f.toLower();
+            return lower.startsWith("skse") || lower.startsWith("f4se") || lower.startsWith("nvse")
+                   || lower.startsWith("obse") || lower.startsWith("sfse")
+                   || lower == "bink2w64.dll" || lower.startsWith("d3dx9_") || lower == "d3d11.dll" || lower == "dxgi.dll";
+        };
+        const bool hasRootPlugin = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+            if (f.contains('/'))
+                return false;
+            const QString lower = f.toLower();
+            return lower.endsWith(".esp") || lower.endsWith(".esm") || lower.endsWith(".esl")
+                   || lower.endsWith(".bsa") || lower.endsWith(".ba2");
+        });
+        auto isDataAsset = [&](const QString &f) {
+            const QString lower = f.toLower();
+            if (lower.endsWith(".esp") || lower.endsWith(".esm") || lower.endsWith(".esl")
+                || lower.endsWith(".bsa") || lower.endsWith(".ba2")) {
+                return true;
+            }
+            if (hasRootPlugin && !f.contains('/') && lower.endsWith(".ini") && !isScriptExtenderRootFile(f))
+                return true;
+            const QString top = lower.section('/', 0, 0);
+            return f.contains('/') && dataFolders.contains(top);
+        };
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f) || f.startsWith("fomod/", Qt::CaseInsensitive))
+                continue;
+            if (f.startsWith("Data/", Qt::CaseInsensitive))
+                map.insert(f, "Data/" + f.mid(5));
+            else if (isScriptExtenderRootFile(f))
+                map.insert(f, f);
+            else if (isDataAsset(f))
+                map.insert(f, "Data/" + f);
+            else
+                map.insert(f, f);
+        }
+        return map;
+    }
+
     // UE4SS itself: the proxy DLL goes next to the shipping exe, with ue4ss/ beside it.
     if (stagedHas("ue4ss/UE4SS.dll") && stagedHas("dwmapi.dll") && !unrealWin64.isEmpty()) {
         if (detectedKindOut)
@@ -1363,7 +1456,7 @@ bool Deployer::installFromPath(const GameEntry &game,
     // Unpack to one side first: a broken download can't damage a copy that works, and other
     // changes to the game don't have to wait for it.
     QDir().mkpath(m_dataRoot + "/staging");
-    for (const QFileInfo &old : QDir(m_dataRoot + "/staging").entryInfoList({".incoming-*"}, QDir::Dirs | QDir::Hidden)) {
+    for (const QFileInfo &old : QDir(m_dataRoot + "/staging").entryInfoList({".incoming-*", ".fomod-*"}, QDir::Dirs | QDir::Hidden)) {
         if (old.lastModified().daysTo(QDateTime::currentDateTime()) > 1)
             QDir(old.absoluteFilePath()).removeRecursively(); // from an install that was cut short
     }
@@ -1389,6 +1482,22 @@ bool Deployer::installFromPath(const GameEntry &game,
         if (!QFile::copy(localPath, unpacked + "/" + srcInfo.fileName()))
             return fail(tr("Couldn't copy %1.").arg(srcInfo.fileName()));
     }
+    // If the archive or directory is a FOMOD installer (non-interactive path such as CLI or pack import),
+    // assemble it with default selections so fomod/ and conflicting option folders never land in the game.
+    QString fomodRoot;
+    if (!FomodInstaller::findModuleConfig(unpacked, &fomodRoot).isEmpty()) {
+        FomodConfig fomodCfg;
+        if (!FomodInstaller::parse(unpacked, &fomodCfg, error))
+            return false;
+        const QString assembled = incoming.filePath("assembled");
+        if (!FomodInstaller::assemble(fomodCfg, FomodInstaller::defaultSelections(fomodCfg), assembled, error))
+            return false;
+        QDir(unpacked).removeRecursively();
+        if (!QDir().rename(assembled, unpacked))
+            return fail(tr("Couldn't prepare the FOMOD mod files."));
+        unwrap(unpacked, game);
+    }
+
     // BepInEx's start script for Linux games, for people who start the game from Steam.
     if (const QString script = unpacked + "/run_bepinex.sh"; QFileInfo(script).isFile())
         QFile::setPermissions(script, QFile::permissions(script) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
@@ -1615,6 +1724,39 @@ bool Deployer::moveModPriority(const QString &gameId, const QString &profileName
         const qsizetype idx = mod - p->mods.begin(), target = idx + delta;
         if (target >= 0 && target < p->mods.size()) {
             p->mods.swapItemsAt(idx, target);
+            for (int i = 0; i < p->mods.size(); ++i)
+                p->mods[i].priority = (i + 1) * 10;
+            recomputeConflicts(p);
+        }
+        return true;
+    }, error);
+}
+
+bool Deployer::setModAfter(const QString &gameId, const QString &profileName, const QString &modId, const QString &afterModId, QString *error) const {
+    return updateState(gameId, [&](GameModState &state) {
+        ProfileEntry *p = profileToChange(state, profileName, error);
+        if (!p)
+            return false;
+        std::sort(p->mods.begin(), p->mods.end(), [](const ModEntry &a, const ModEntry &b) {
+            return a.priority < b.priority;
+        });
+        auto findIdx = [&](const QString &id) -> qsizetype {
+            for (qsizetype i = 0; i < p->mods.size(); ++i) {
+                if (p->mods[i].id == id)
+                    return i;
+            }
+            return -1;
+        };
+        const qsizetype from = findIdx(modId);
+        const qsizetype after = findIdx(afterModId);
+        if (from < 0 || after < 0) {
+            if (error)
+                *error = tr("%1 isn't in this pack.").arg(from < 0 ? modId : afterModId);
+            return false;
+        }
+        if (from < after) {
+            const ModEntry moving = p->mods.takeAt(from);
+            p->mods.insert(after, moving);
             for (int i = 0; i < p->mods.size(); ++i)
                 p->mods[i].priority = (i + 1) * 10;
             recomputeConflicts(p);
@@ -1928,6 +2070,13 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
             removeEmptyParents(fullPath, folder);
     }
 
+    // Revert only Modbox's own lines in Creation Engine plugins.txt, preserving anything the user or game wrote.
+    if (const QString pluginsPath = record.value("pluginsTxtPath").toString(); !pluginsPath.isEmpty()) {
+        QString pluginsErr;
+        if (!revertCreationEnginePlugins(record, &pluginsErr))
+            failed << QFileInfo(pluginsPath).fileName();
+    }
+
     // Put the originals back. The backup folder itself says which, so even a deploy that died
     // before finishing its record gets undone.
     QStringList originals, kept;
@@ -2059,6 +2208,218 @@ QString Deployer::linkBalatroMods(const GameEntry &game, const QStringList &file
     record->insert("outside", links);
     record->insert("outsideFolders", folders);
     return {};
+}
+
+QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut) {
+    QString profileFolder;
+    bool usesAsterisk = true;
+
+    const QString domain = game.nexusDomain.toLower();
+    const QDir dataDir(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, "Data"));
+    if (game.appId == "489830" || domain == "skyrimspecialedition" || QFileInfo::exists(game.installPath + "/SkyrimSE.exe")) {
+        profileFolder = QStringLiteral("Skyrim Special Edition");
+        usesAsterisk = true;
+    } else if (game.appId == "72850" || domain == "skyrim" || QFileInfo::exists(game.installPath + "/TESV.exe")) {
+        profileFolder = QStringLiteral("Skyrim");
+        usesAsterisk = false;
+    } else if (game.appId == "377160" || domain == "fallout4" || dataDir.exists("Fallout4.esm")) {
+        profileFolder = QStringLiteral("Fallout4");
+        usesAsterisk = true;
+    } else if (game.appId == "1716740" || domain == "starfield" || dataDir.exists("Starfield.esm")) {
+        profileFolder = QStringLiteral("Starfield");
+        usesAsterisk = true;
+    } else if (game.appId == "22380" || domain == "newvegas" || dataDir.exists("FalloutNV.esm")) {
+        profileFolder = QStringLiteral("FalloutNV");
+        usesAsterisk = false;
+    } else if (game.appId == "22300" || game.appId == "22370" || domain == "fallout3" || dataDir.exists("Fallout3.esm")) {
+        profileFolder = QStringLiteral("Fallout3");
+        usesAsterisk = false;
+    } else if (game.appId == "22330" || domain == "oblivion" || dataDir.exists("Oblivion.esm")) {
+        profileFolder = QStringLiteral("Oblivion");
+        usesAsterisk = false;
+    } else if (dataDir.exists("Skyrim.esm")) {
+        profileFolder = QStringLiteral("Skyrim Special Edition");
+        usesAsterisk = true;
+    }
+
+    if (usesAsteriskOut)
+        *usesAsteriskOut = usesAsterisk;
+    if (profileFolder.isEmpty() || game.protonPrefix.isEmpty())
+        return {};
+    return game.protonPrefix + "/"
+           + resolveCaseInsensitivePath(game.protonPrefix, "drive_c/users/steamuser/AppData/Local/" + profileFolder + "/plugins.txt");
+}
+
+Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &game, const QList<ModEntry> &enabledMods) {
+    PluginsTxtPlan plan;
+    if (game.loaderType != "CreationEngine")
+        return plan;
+    bool usesAsterisk = true;
+    plan.path = creationEnginePluginsTxt(game, &usesAsterisk);
+    if (plan.path.isEmpty())
+        return plan;
+
+    static const QSet<QString> stockMasters = {
+        "skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm",
+        "fallout4.esm", "dlcrobot.esm", "dlcworkshop01.esm", "dlccoast.esm", "dlcworkshop02.esm", "dlcworkshop03.esm", "dlcnukaworld.esm",
+        "starfield.esm", "falloutnv.esm", "fallout3.esm", "oblivion.esm",
+    };
+
+    QStringList esms, esls, esps;
+    QSet<QString> seen;
+    for (const ModEntry &mod : enabledMods) {
+        for (const QString &rel : mod.files) {
+            if (!rel.startsWith("Data/", Qt::CaseInsensitive))
+                continue;
+            const QString rest = rel.mid(5);
+            if (rest.contains('/'))
+                continue; // Plugins live directly in Data/
+            const QString lower = rest.toLower();
+            if (stockMasters.contains(lower) || seen.contains(lower))
+                continue;
+            if (lower.endsWith(".esm")) {
+                seen.insert(lower);
+                esms << rest;
+            } else if (lower.endsWith(".esl")) {
+                seen.insert(lower);
+                esls << rest;
+            } else if (lower.endsWith(".esp")) {
+                seen.insert(lower);
+                esps << rest;
+            }
+        }
+    }
+    const QStringList modPlugins = esms + esls + esps;
+    if (modPlugins.isEmpty())
+        return plan;
+
+    QStringList lines;
+    QHash<QString, int> indexByPlugin; // bare lowercase plugin name -> index in lines
+    const bool existedBefore = QFileInfo::exists(plan.path);
+    plan.created = !existedBefore;
+    if (existedBefore) {
+        QFile in(plan.path);
+        if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            QString text = QString::fromUtf8(in.readAll());
+            text.replace("\r\n", "\n");
+            const QStringList rawLines = text.split('\n');
+            for (int i = 0; i < rawLines.size(); ++i) {
+                if (i == rawLines.size() - 1 && rawLines[i].isEmpty())
+                    continue; // trailing newline
+                const QString line = rawLines[i];
+                const QString trimmed = line.trimmed();
+                if (!trimmed.isEmpty() && !trimmed.startsWith('#')) {
+                    const QString bare = trimmed.startsWith('*') ? trimmed.mid(1) : trimmed;
+                    indexByPlugin.insert(bare.toLower(), lines.size());
+                }
+                lines << line;
+            }
+        }
+    } else {
+        lines << QStringLiteral("# Generated by Modbox");
+    }
+
+    for (const QString &plugin : modPlugins) {
+        const QString wanted = usesAsterisk ? ("*" + plugin) : plugin;
+        const QString key = plugin.toLower();
+        if (indexByPlugin.contains(key)) {
+            const int idx = indexByPlugin.value(key);
+            const QString prev = lines[idx].trimmed();
+            if (prev.compare(wanted, Qt::CaseInsensitive) != 0) {
+                // User had the plugin listed as disabled (without '*'): enable it and record the previous line.
+                lines[idx] = wanted;
+                plan.entries.append(QJsonObject{{"line", wanted}, {"previous", prev}});
+                plan.hasChanges = true;
+            }
+        } else {
+            lines << wanted;
+            indexByPlugin.insert(key, lines.size() - 1);
+            plan.entries.append(QJsonObject{{"line", wanted}, {"previous", QString()}});
+            plan.hasChanges = true;
+        }
+    }
+
+    if (plan.hasChanges)
+        plan.payload = (lines.join("\r\n") + "\r\n").toUtf8();
+    return plan;
+}
+
+bool Deployer::applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *error) {
+    if (!plan.hasChanges || plan.path.isEmpty())
+        return true;
+    QDir().mkpath(QFileInfo(plan.path).absolutePath());
+    QSaveFile out(plan.path);
+    out.setDirectWriteFallback(false);
+    if (out.open(QIODevice::WriteOnly) && out.write(plan.payload) == plan.payload.size() && out.commit())
+        return true;
+    if (error)
+        *error = tr("Couldn't update %1: %2").arg(QFileInfo(plan.path).fileName(), out.errorString());
+    return false;
+}
+
+bool Deployer::revertCreationEnginePlugins(const QJsonObject &record, QString *error) {
+    const QString pluginsPath = record.value("pluginsTxtPath").toString();
+    if (pluginsPath.isEmpty() || !QFileInfo::exists(pluginsPath))
+        return true;
+
+    QFile in(pluginsPath);
+    if (!in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (error)
+            *error = tr("Couldn't open %1.").arg(pluginsPath);
+        return false;
+    }
+    QString text = QString::fromUtf8(in.readAll());
+    in.close();
+    text.replace("\r\n", "\n");
+
+    QStringList lines = text.split('\n');
+    if (!lines.isEmpty() && lines.last().isEmpty())
+        lines.removeLast();
+
+    QHash<QString, QString> previousByLine; // exact line Modbox wrote (lowercase) -> previous line ("" = remove)
+    for (const QJsonValue &v : record.value("pluginsTxtEntries").toArray()) {
+        const QJsonObject e = v.toObject();
+        const QString line = e.value("line").toString().trimmed();
+        if (!line.isEmpty())
+            previousByLine.insert(line.toLower(), e.value("previous").toString());
+    }
+
+    QStringList kept;
+    bool changed = false;
+    for (const QString &line : std::as_const(lines)) {
+        const QString key = line.trimmed().toLower();
+        if (previousByLine.contains(key)) {
+            const QString prev = previousByLine.take(key);
+            if (!prev.isEmpty())
+                kept << prev;
+            changed = true;
+        } else {
+            kept << line;
+        }
+    }
+
+    const bool hasNonComment = std::any_of(kept.cbegin(), kept.cend(), [](const QString &l) {
+        const QString t = l.trimmed();
+        return !t.isEmpty() && !t.startsWith('#');
+    });
+    if (record.value("pluginsTxtCreated").toBool() && !hasNonComment) {
+        if (QFile::remove(pluginsPath) || !QFileInfo::exists(pluginsPath))
+            return true;
+        if (error)
+            *error = tr("Couldn't remove %1.").arg(pluginsPath);
+        return false;
+    }
+    if (!changed)
+        return true;
+
+    QSaveFile out(pluginsPath);
+    out.setDirectWriteFallback(false);
+    const QByteArray payload = kept.isEmpty() ? QByteArray() : (kept.join("\r\n") + "\r\n").toUtf8();
+    if (out.open(QIODevice::WriteOnly) && out.write(payload) == payload.size() && out.commit())
+        return true;
+    if (error)
+        *error = tr("Couldn't restore %1: %2").arg(QFileInfo(pluginsPath).fileName(), out.errorString());
+    return false;
 }
 
 DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profileName, bool autoPatchProton) const {
@@ -2202,6 +2563,14 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         if (const QString problem = linkBalatroMods(game, plan.keys(), &record, &notices); !problem.isEmpty())
             return finish(false, problem);
     }
+    const PluginsTxtPlan pluginsPlan = (game.loaderType == "CreationEngine" && !game.protonPrefix.isEmpty())
+                                           ? planCreationEnginePlugins(game, enabledMods)
+                                           : PluginsTxtPlan{};
+    if (pluginsPlan.hasChanges) {
+        record.insert("pluginsTxtPath", pluginsPlan.path);
+        record.insert("pluginsTxtCreated", pluginsPlan.created);
+        record.insert("pluginsTxtEntries", pluginsPlan.entries);
+    }
 
     // The record goes first. If anything below is cut short, undeploy() knows what to take back.
     QString recordError;
@@ -2229,6 +2598,11 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         QDir().mkpath(QFileInfo(path).absolutePath());
         if (failure.isEmpty() && !QFileInfo(path).isSymLink() && !QFile::link(target, path))
             failure = tr("Couldn't put %1 in the game. Check that you can write in the game's folder.").arg(path);
+    }
+    if (failure.isEmpty() && pluginsPlan.hasChanges) {
+        QString pluginsErr;
+        if (!applyCreationEnginePlugins(pluginsPlan, &pluginsErr))
+            notices << pluginsErr;
     }
     if (!failure.isEmpty()) {
         const DeployResult undone = restoreGame(game, false);

@@ -17,6 +17,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QHostAddress>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -497,13 +498,15 @@ bool Backend::loaderReady(const GameEntry &game) const {
         return inPack || (QFileInfo(g->installPath + "/run_bepinex.sh").isFile() && QDir(g->installPath + "/BepInEx/core").exists());
     }
 
-    if (g->loaderType == "BepInEx" || g->loaderType == "MelonLoader" || g->loaderType == "Lovely") {
+    if (g->loaderType == "BepInEx" || g->loaderType == "MelonLoader" || g->loaderType == "Lovely" || g->loaderType == "GDWeave") {
         // While mods are paused, any pack that has the loader counts.
         const bool installed = hasLoaderInProfile()
                                || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
                                    && QDir(g->installPath + "/BepInEx/core").exists())
                                || (g->loaderType == "MelonLoader" && QFileInfo(g->installPath + "/version.dll").isFile()
-                                   && QDir(g->installPath + "/MelonLoader").exists());
+                                   && QDir(g->installPath + "/MelonLoader").exists())
+                               || (g->loaderType == "GDWeave" && QFileInfo(g->installPath + "/winmm.dll").isFile()
+                                   && QDir(g->installPath + "/GDWeave/core").exists());
         // A loader that Proton ignores is not set up.
         return installed && protonOk;
     }
@@ -529,6 +532,9 @@ bool Backend::loaderReady(const GameEntry &game) const {
     if (g->loaderType == "UnrealPak") {
         const QString paks = Deployer::findUnrealPaksDir(g->installPath);
         return !paks.isEmpty() && QDir(g->installPath + "/" + paks + "/~mods").exists();
+    }
+    if (g->loaderType == "CreationEngine") {
+        return QDir(g->installPath + "/" + Deployer::resolveCaseInsensitivePath(g->installPath, "Data")).exists();
     }
     return false;
 }
@@ -649,6 +655,24 @@ QString Backend::addedMessage(const GameEntry &game, const QString &profile, con
 
 bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error) {
     const GameEntry game = wanted; // wanted may live in the list that is refreshed below
+    const QFileInfo fi(path);
+    const bool maybeFomod = (fi.isDir() && !FomodInstaller::findModuleConfig(path).isEmpty())
+                            || (fi.isFile() && FomodInstaller::archiveHasFomod(path));
+    if (maybeFomod) {
+        if (m_fomod) {
+            const QString msg = tr("Finish the open mod options first.");
+            setStatus(msg, true);
+            if (error)
+                *error = msg;
+            if (remove)
+                QFile::remove(path);
+            return false;
+        }
+        if (startFomodWizard(game, profile, path, hint, remove, error))
+            return true;
+        if (m_statusError)
+            return false;
+    }
     findPrefix(game.id);
     const GameModState before = m_deployer.loadState(game.id);
     const ProfileEntry *pack = before.findProfile(profile);
@@ -692,6 +716,10 @@ QString Backend::modSetupSummary() const {
         return tr("Installs the BepInEx version this game needs and configures Proton so mods load automatically.");
     if (g->loaderType == "MelonLoader")
         return tr("Installs MelonLoader and configures Proton so mods load automatically.");
+    if (g->loaderType == "GDWeave")
+        return tr("Installs GDWeave and configures Proton so mods load automatically.");
+    if (g->loaderType == "CreationEngine")
+        return tr("Routes mod files into Data/ and keeps plugins.txt updated automatically.");
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
     if (g->loaderType == "REDengine")
@@ -718,6 +746,8 @@ QVariantList Backend::mods() const {
         if (k == "unreal_pak") return QStringLiteral("Unreal .pak");
         if (k == "bepinex") return QStringLiteral("BepInEx");
         if (k == "melonloader") return QStringLiteral("MelonLoader");
+        if (k == "gdweave") return QStringLiteral("GDWeave");
+        if (k == "creation_engine") return QStringLiteral("Creation Engine");
         if (k == "ue4ss") return QStringLiteral("UE4SS");
         if (k == "asi_dll") return QStringLiteral("DLL / ASI");
         if (k == "recomp") return QStringLiteral("Recomp");
@@ -950,7 +980,7 @@ void Backend::clearStatus() {
 
 // Which loader a game's packs bring. The game folder can't tell: the loader's files come and go with the packs.
 QString Backend::loaderTypeIn(const GameModState &state, const QString &current) {
-    if (current != "BepInEx" && current != "MelonLoader" && current != "Generic")
+    if (current != "BepInEx" && current != "MelonLoader" && current != "GDWeave" && current != "Generic")
         return current;
     const auto brings = [](const ProfileEntry &pack) {
         QSet<QString> types;
@@ -958,6 +988,8 @@ QString Backend::loaderTypeIn(const GameModState &state, const QString &current)
             const QString family = m.enabled ? StoreClient::loaderFamily(m) : QString();
             if (family == "melonloader")
                 types.insert(QStringLiteral("MelonLoader"));
+            else if (family == "gdweave")
+                types.insert(QStringLiteral("GDWeave"));
             else if (family == "bepinex")
                 types.insert(QStringLiteral("BepInEx"));
         }
@@ -1870,11 +1902,12 @@ void Backend::runOneClickSetup() {
 // doesn't know that community yet. Where mod files go depends on it.
 void Backend::adoptLoaderType(const QList<StorePackage> &packages) {
     const GameEntry *g = gameById(m_setup.gameId);
-    if (g->loaderType != "BepInEx" && g->loaderType != "MelonLoader" && g->loaderType != "Generic")
+    if (g->loaderType != "BepInEx" && g->loaderType != "MelonLoader" && g->loaderType != "GDWeave" && g->loaderType != "Generic")
         return;
     for (const StorePackage &pkg : packages) {
         const QString family = StoreClient::loaderFamily(pkg.fullName);
         const QString type = family == "melonloader" ? QStringLiteral("MelonLoader")
+                             : family == "gdweave"   ? QStringLiteral("GDWeave")
                              : family == "bepinex"   ? QStringLiteral("BepInEx")
                                                      : QString();
         if (type.isEmpty() || type == g->loaderType)
@@ -1899,7 +1932,9 @@ void Backend::installSetupPackages(QList<StorePackage> packages) {
     g = gameById(m_setup.gameId);
     const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
     const bool melon = g->loaderType == "MelonLoader";
-    if (packages.isEmpty() && (melon || g->loaderType == "BepInEx")) {
+    if (packages.isEmpty() && g->loaderType == "GDWeave") {
+        packages = {StoreClient::gdWeavePackage()};
+    } else if (packages.isEmpty() && (melon || g->loaderType == "BepInEx")) {
         packages = {melon ? StoreClient::melonLoaderFor(unity) : StoreClient::bepInExFor(unity)};
         if (packages.first().fullName.isEmpty()) {
             failSetup(tr("Modbox has no mod loader that fits this version of %1.").arg(g->title));
@@ -2590,4 +2625,431 @@ void Backend::toggleLanShare() {
     if (QClipboard *cb = QGuiApplication::clipboard())
         cb->setText(url);
     setStatus(tr("Sharing this pack. The link is copied: %1").arg(url));
+}
+
+QVariantMap Backend::inspectModConflicts(const QString &modId) const {
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!p)
+        return {};
+
+    QList<const ModEntry *> enabled;
+    const ModEntry *target = nullptr;
+    for (const ModEntry &m : p->mods) {
+        if (!m.enabled || m.id.startsWith(Deployer::packSettingsPrefix()))
+            continue;
+        enabled.append(&m);
+        if (m.id == modId)
+            target = &m;
+    }
+    if (!target)
+        return {};
+
+    std::sort(enabled.begin(), enabled.end(), [](const ModEntry *a, const ModEntry *b) {
+        return a->priority < b->priority;
+    });
+
+    // Preserve priority order: last mod in list for each file path is the winner.
+    QHash<QString, QList<const ModEntry *>> ownersByPath;
+    for (const ModEntry *m : enabled) {
+        for (const QString &f : m->files)
+            ownersByPath[f.toLower()].append(m);
+    }
+
+    QVariantList items;
+    int winCount = 0;
+    int loseCount = 0;
+    QSet<QString> seenPaths;
+    for (const QString &f : target->conflicts) {
+        const QString key = f.toLower();
+        if (seenPaths.contains(key))
+            continue;
+        seenPaths.insert(key);
+        const QList<const ModEntry *> owners = ownersByPath.value(key);
+        if (owners.size() < 2)
+            continue;
+        const ModEntry *winner = owners.last();
+        const bool isWinner = (winner->id == target->id);
+        if (isWinner)
+            ++winCount;
+        else
+            ++loseCount;
+
+        QVariantList others;
+        for (const ModEntry *o : owners) {
+            if (o->id == target->id)
+                continue;
+            others.append(QVariantMap{
+                {"id", o->id},
+                {"name", o->name},
+                {"wins", o->id == winner->id},
+            });
+        }
+        items.append(QVariantMap{
+            {"path", f},
+            {"winnerId", winner->id},
+            {"winnerName", winner->name},
+            {"isWinner", isWinner},
+            {"others", others},
+        });
+    }
+
+    return QVariantMap{
+        {"modId", target->id},
+        {"modName", target->name},
+        {"winCount", winCount},
+        {"loseCount", loseCount},
+        {"items", items},
+    };
+}
+
+bool Backend::resolveConflictWinner(const QString &winnerModId, const QString &loserModId) {
+    const GameEntry *g = selectedGame();
+    if (!g || winnerModId.isEmpty() || loserModId.isEmpty() || winnerModId == loserModId)
+        return false;
+    const GameEntry game = *g;
+    QString winnerName = winnerModId;
+    QString loserName = loserModId;
+    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : p->mods) {
+            if (m.id == winnerModId)
+                winnerName = m.name;
+            else if (m.id == loserModId)
+                loserName = m.name;
+        }
+    }
+    QString err;
+    if (!m_deployer.setModAfter(game.id, m_currentState.activeProfile, winnerModId, loserModId, &err)) {
+        setStatus(err, true);
+        return false;
+    }
+    const DeployResult res = deploy(game, m_currentState.activeProfile, m_autoPatchProton);
+    reloadCurrentGameState();
+    if (!res.ok) {
+        setStatus(res.message, true);
+        return false;
+    }
+    setStatus(tr("%1 now takes priority over %2.").arg(winnerName, loserName));
+    return true;
+}
+
+bool Backend::startFomodWizard(const GameEntry &game,
+                               const QString &profile,
+                               const QString &path,
+                               const ModEntry &hint,
+                               bool remove,
+                               QString *error) {
+    auto session = std::make_unique<FomodSession>();
+    session->game = game;
+    session->profile = profile;
+    session->hint = hint;
+    session->sourcePath = path;
+    session->removeSource = remove;
+
+    QDir().mkpath(m_deployer.dataRoot() + "/staging");
+    session->tempDir = std::make_unique<QTemporaryDir>(m_deployer.dataRoot() + "/staging/.fomod-XXXXXX");
+    if (!session->tempDir->isValid()) {
+        const QString msg = tr("Couldn't prepare a temporary folder for the mod options.");
+        setStatus(msg, true);
+        if (error)
+            *error = msg;
+        if (remove)
+            QFile::remove(path);
+        return false;
+    }
+
+    QString extractDir;
+    const QFileInfo fi(path);
+    if (fi.isDir()) {
+        extractDir = path;
+    } else {
+        extractDir = session->tempDir->filePath("src");
+        QString err;
+        if (!Deployer::extractArchive(path, extractDir, &err)) {
+            setStatus(err, true);
+            if (error)
+                *error = err;
+            if (remove)
+                QFile::remove(path);
+            return false;
+        }
+    }
+
+    QString err;
+    if (!FomodInstaller::parse(extractDir, &session->config, &err)) {
+        setStatus(err, true);
+        if (error)
+            *error = err;
+        if (remove)
+            QFile::remove(path);
+        return false;
+    }
+
+    // If the FOMOD has no interactive steps, fall back to automatic assembly in Deployer::installFromPath.
+    if (session->config.steps.isEmpty())
+        return false;
+
+    // Look up prior FOMOD choices if updating/reinstalling the same mod.
+    const QString baseName = hint.name.isEmpty() ? fi.completeBaseName() : hint.name;
+    const QString modId = hint.id.isEmpty() ? Deployer::sanitizeModId(baseName) : Deployer::sanitizeModId(hint.id);
+    QJsonObject savedChoices;
+    const GameModState state = m_deployer.loadState(game.id);
+    if (const ProfileEntry *p = state.findProfile(profile)) {
+        for (const ModEntry &m : p->mods) {
+            if (m.id == modId) {
+                QFile saved(m.stagingPath + "/.modbox-fomod.json");
+                if (saved.open(QIODevice::ReadOnly))
+                    savedChoices = QJsonDocument::fromJson(saved.readAll()).object();
+                break;
+            }
+        }
+    }
+    session->selections = savedChoices.isEmpty()
+                              ? FomodInstaller::defaultSelections(session->config)
+                              : FomodInstaller::applySavedChoices(session->config, savedChoices);
+    session->visibleStepCursor = 0;
+
+    const QString displayName = !session->config.moduleName.isEmpty() ? session->config.moduleName : baseName;
+    m_fomod = std::move(session);
+    emit fomodChanged();
+    setStatus(tr("Choose options for %1.").arg(displayName));
+    return true;
+}
+
+QVariantMap Backend::fomodState() const {
+    if (!m_fomod)
+        return {};
+    const FomodConfig &cfg = m_fomod->config;
+    const QList<int> vis = FomodInstaller::visibleSteps(cfg, m_fomod->selections);
+    if (vis.isEmpty()) {
+        return QVariantMap{
+            {"moduleName", cfg.moduleName},
+            {"moduleImage", FomodInstaller::resolveImagePath(cfg, cfg.moduleImage)},
+            {"gameTitle", m_fomod->game.title},
+            {"stepIndex", 0},
+            {"stepCount", 0},
+            {"stepName", QString()},
+            {"canGoBack", false},
+            {"canGoNext", true},
+            {"isLastStep", true},
+            {"validationError", QString()},
+            {"groups", QVariantList{}},
+        };
+    }
+
+    const int cursor = std::clamp(m_fomod->visibleStepCursor, 0, static_cast<int>(vis.size()) - 1);
+    const int stepIdx = vis[cursor];
+    const FomodStep &step = cfg.steps[stepIdx];
+    const QList<QSet<int>> &stepSel = m_fomod->selections[stepIdx];
+
+    auto groupHint = [](const QString &type) {
+        if (type.compare("SelectExactlyOne", Qt::CaseInsensitive) == 0)
+            return tr("Pick one");
+        if (type.compare("SelectAtMostOne", Qt::CaseInsensitive) == 0)
+            return tr("Pick up to one");
+        if (type.compare("SelectAtLeastOne", Qt::CaseInsensitive) == 0)
+            return tr("Pick at least one");
+        if (type.compare("SelectAll", Qt::CaseInsensitive) == 0)
+            return tr("All included");
+        return tr("Optional");
+    };
+
+    QVariantList groupsList;
+    for (int g = 0; g < step.groups.size(); ++g) {
+        const FomodGroup &group = step.groups[g];
+        const QSet<int> chosen = g < stepSel.size() ? stepSel[g] : QSet<int>{};
+        QVariantList pluginsList;
+        for (int p = 0; p < group.plugins.size(); ++p) {
+            const FomodPlugin &pl = group.plugins[p];
+            const bool isReq = group.type.compare("SelectAll", Qt::CaseInsensitive) == 0
+                               || pl.type.compare("Required", Qt::CaseInsensitive) == 0;
+            const bool isRec = pl.type.compare("Recommended", Qt::CaseInsensitive) == 0;
+            pluginsList.append(QVariantMap{
+                {"index", p},
+                {"name", pl.name},
+                {"description", pl.description},
+                {"imagePath", FomodInstaller::resolveImagePath(cfg, pl.imagePath)},
+                {"selected", chosen.contains(p)},
+                {"required", isReq},
+                {"recommended", isRec},
+            });
+        }
+        groupsList.append(QVariantMap{
+            {"index", g},
+            {"name", group.name},
+            {"type", group.type},
+            {"typeHint", groupHint(group.type)},
+            {"plugins", pluginsList},
+        });
+    }
+
+    QString validationError;
+    const bool valid = FomodInstaller::isStepValid(step, stepSel, &validationError);
+    return QVariantMap{
+        {"moduleName", cfg.moduleName.isEmpty() ? QFileInfo(m_fomod->sourcePath).completeBaseName() : cfg.moduleName},
+        {"moduleImage", FomodInstaller::resolveImagePath(cfg, cfg.moduleImage)},
+        {"gameTitle", m_fomod->game.title},
+        {"stepIndex", cursor},
+        {"stepCount", vis.size()},
+        {"stepName", step.name},
+        {"canGoBack", cursor > 0},
+        {"canGoNext", valid},
+        {"isLastStep", cursor >= vis.size() - 1},
+        {"validationError", validationError},
+        {"groups", groupsList},
+    };
+}
+
+void Backend::setFomodOption(int groupIndex, int pluginIndex, bool selected) {
+    if (!m_fomod)
+        return;
+    const QList<int> vis = FomodInstaller::visibleSteps(m_fomod->config, m_fomod->selections);
+    if (vis.isEmpty())
+        return;
+    const int cursor = std::clamp(m_fomod->visibleStepCursor, 0, static_cast<int>(vis.size()) - 1);
+    const int stepIdx = vis[cursor];
+    const FomodStep &step = m_fomod->config.steps[stepIdx];
+    if (groupIndex < 0 || groupIndex >= step.groups.size())
+        return;
+    const FomodGroup &group = step.groups[groupIndex];
+    if (pluginIndex < 0 || pluginIndex >= group.plugins.size())
+        return;
+
+    QSet<int> &chosen = m_fomod->selections[stepIdx][groupIndex];
+    const QString &gt = group.type;
+    if (gt.compare("SelectAll", Qt::CaseInsensitive) == 0) {
+        for (int i = 0; i < group.plugins.size(); ++i)
+            chosen.insert(i);
+    } else if (gt.compare("SelectExactlyOne", Qt::CaseInsensitive) == 0) {
+        chosen.clear();
+        chosen.insert(pluginIndex);
+    } else if (gt.compare("SelectAtMostOne", Qt::CaseInsensitive) == 0) {
+        chosen.clear();
+        if (selected)
+            chosen.insert(pluginIndex);
+    } else {
+        const bool isRequired = group.plugins[pluginIndex].type.compare("Required", Qt::CaseInsensitive) == 0;
+        if (selected || isRequired)
+            chosen.insert(pluginIndex);
+        else
+            chosen.remove(pluginIndex);
+    }
+
+    const QList<int> afterVis = FomodInstaller::visibleSteps(m_fomod->config, m_fomod->selections);
+    if (!afterVis.isEmpty())
+        m_fomod->visibleStepCursor = std::clamp(m_fomod->visibleStepCursor, 0, static_cast<int>(afterVis.size()) - 1);
+    emit fomodChanged();
+}
+
+void Backend::fomodNext() {
+    if (!m_fomod)
+        return;
+    const QList<int> vis = FomodInstaller::visibleSteps(m_fomod->config, m_fomod->selections);
+    if (vis.isEmpty())
+        return;
+    const int cursor = std::clamp(m_fomod->visibleStepCursor, 0, static_cast<int>(vis.size()) - 1);
+    if (!FomodInstaller::isStepValid(m_fomod->config.steps[vis[cursor]], m_fomod->selections[vis[cursor]]))
+        return;
+    if (cursor + 1 < vis.size()) {
+        m_fomod->visibleStepCursor = cursor + 1;
+        emit fomodChanged();
+    }
+}
+
+void Backend::fomodBack() {
+    if (!m_fomod || m_fomod->visibleStepCursor <= 0)
+        return;
+    --m_fomod->visibleStepCursor;
+    emit fomodChanged();
+}
+
+void Backend::confirmFomodInstall() {
+    if (!m_fomod)
+        return;
+    const QList<int> vis = FomodInstaller::visibleSteps(m_fomod->config, m_fomod->selections);
+    for (int s : vis) {
+        QString reason;
+        if (!FomodInstaller::isStepValid(m_fomod->config.steps[s], m_fomod->selections[s], &reason)) {
+            setStatus(reason, true);
+            return;
+        }
+    }
+
+    std::unique_ptr<FomodSession> session = std::move(m_fomod);
+    emit fomodChanged();
+
+    const QString assembled = session->tempDir->filePath("assembled");
+    QString err;
+    if (!FomodInstaller::assemble(session->config, session->selections, assembled, &err)) {
+        if (session->removeSource)
+            QFile::remove(session->sourcePath);
+        setStatus(err, true);
+        return;
+    }
+
+    const QFileInfo srcFi(session->sourcePath);
+    ModEntry hint = session->hint;
+    const QString fallbackName = srcFi.completeBaseName();
+    if (hint.id.isEmpty())
+        hint.id = Deployer::sanitizeModId(hint.name.isEmpty() ? fallbackName : hint.name);
+    if (hint.name.isEmpty())
+        hint.name = !session->config.moduleName.isEmpty() ? session->config.moduleName : fallbackName;
+    if (hint.author.isEmpty() && !session->config.moduleAuthor.isEmpty())
+        hint.author = session->config.moduleAuthor;
+    if (hint.version.isEmpty() && !session->config.moduleVersion.isEmpty())
+        hint.version = session->config.moduleVersion;
+    if (hint.description.isEmpty() && !session->config.moduleDescription.isEmpty())
+        hint.description = session->config.moduleDescription;
+    if (srcFi.isFile() && hint.sha256.isEmpty())
+        hint.sha256 = Deployer::sha256File(session->sourcePath);
+
+    const GameEntry game = session->game;
+    const QString profile = session->profile;
+    findPrefix(game.id);
+    const GameModState before = m_deployer.loadState(game.id);
+    const ProfileEntry *pack = before.findProfile(profile);
+    const bool isUpdate = pack && std::any_of(pack->mods.cbegin(), pack->mods.cend(), [&](const ModEntry &m) {
+        return !hint.version.isEmpty() && m.id == hint.id && m.version != hint.version;
+    });
+
+    ModEntry installed;
+    bool ok = m_deployer.installFromPath(game, profile, assembled, hint, &installed, &err);
+    if (ok) {
+        // Remember choices inside the staging folder (hidden file, excluded from deployment) for future updates.
+        const QJsonObject choices = FomodInstaller::serializeChoices(session->config, session->selections);
+        QSaveFile saved(installed.stagingPath + "/.modbox-fomod.json");
+        saved.setDirectWriteFallback(false);
+        if (saved.open(QIODevice::WriteOnly)) {
+            saved.write(QJsonDocument(choices).toJson(QJsonDocument::Compact));
+            saved.commit();
+        }
+    }
+    if (session->removeSource)
+        QFile::remove(session->sourcePath);
+
+    if (ok && inUse(game.id, profile)) {
+        const GameEntry now = gameById(game.id) ? *gameById(game.id) : game;
+        const DeployResult res = deploy(now, profile, m_autoPatchProton);
+        ok = res.ok;
+        err = res.message;
+    }
+    refreshGame(game.id);
+    reloadCurrentGameState();
+    emit storeChanged();
+    if (ok)
+        setStatus(isUpdate ? tr("Updated %1 to version %2.").arg(installed.name, installed.version) : addedMessage(game, profile, installed.name));
+    else
+        setStatus(err, true);
+}
+
+void Backend::cancelFomodInstall() {
+    if (!m_fomod)
+        return;
+    std::unique_ptr<FomodSession> session = std::move(m_fomod);
+    const QString name = !session->config.moduleName.isEmpty()
+                             ? session->config.moduleName
+                             : QFileInfo(session->sourcePath).completeBaseName();
+    if (session->removeSource)
+        QFile::remove(session->sourcePath);
+    emit fomodChanged();
+    setStatus(tr("Cancelled adding %1.").arg(name));
 }

@@ -8,7 +8,7 @@ Item {
     signal openInstallDialog()
     signal openBrowseTab()
 
-    readonly property bool asking: question.opened
+    readonly property bool asking: question.opened || conflictDialog.opened
     readonly property bool keysInList: modList.activeFocus
     readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
     readonly property bool unsupported: backend.setupStep === "unsupported"
@@ -64,6 +64,11 @@ Item {
         property bool fromList: false
         onAboutToShow: fromList = page.keysInList
         onClosed: if (fromList) modList.forceActiveFocus()
+    }
+
+    ConflictDialog {
+        id: conflictDialog
+        objectName: "conflictDialog"
     }
 
     FittingPage {
@@ -270,14 +275,17 @@ Item {
                                     color: theme.readable(modRow.modelData.enabled ? theme.foreground : theme.secondaryText, modRow.surface)
                                 }
                                 BadgePill {
+                                    objectName: "conflictBadge"
                                     Layout.fillWidth: true
                                     Layout.maximumWidth: implicitWidth
                                     visible: modRow.clashes
+                                    clickable: true
                                     text: modRow.modelData.conflictSummary
                                           ? qsTr("Overlaps: %1").arg(modRow.modelData.conflictSummary) : qsTr("Overlaps another mod")
-                                    hint: text + "\n" + qsTr("They change the same files. The one further down the list wins.")
+                                    hint: text + "\n" + qsTr("Click to inspect overlapping files and pick which mod wins.")
                                     pillColor: theme.colors.yellow
                                     textColor: theme.textOn(pillColor)
+                                    onClicked: conflictDialog.openFor(modRow.modelData.id)
                                 }
                                 Item { Layout.fillWidth: true; Layout.maximumWidth: 1 }
                             }

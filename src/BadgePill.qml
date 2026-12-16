@@ -8,15 +8,24 @@ Rectangle {
     property color surface: theme.background // What it lies on
     property color pillColor: Qt.tint(surface, Qt.alpha(theme.foreground, 0.09))
     property color textColor: theme.readable(theme.secondaryText, pillColor)
+    property bool clickable: false
+    signal clicked()
 
     implicitWidth: Math.max(Math.ceil(label.implicitWidth) + 16, 28)
     implicitHeight: 22
     radius: Math.min(11, theme.radius)
-    color: pillColor
-    Accessible.role: Accessible.StaticText
+    color: clickable && hover.hovered ? Qt.tint(pillColor, Qt.alpha(theme.foreground, 0.14)) : pillColor
+    Accessible.role: clickable ? Accessible.Button : Accessible.StaticText
     Accessible.name: hint || text
 
-    HoverHandler { id: hover }
+    HoverHandler {
+        id: hover
+        cursorShape: pill.clickable ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
+    TapHandler {
+        enabled: pill.clickable
+        onTapped: pill.clicked()
+    }
     ToolTip.visible: hint !== "" && hover.hovered
     ToolTip.text: hint
 

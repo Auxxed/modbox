@@ -84,6 +84,7 @@ public:
     // Mod toggles, removal, priority ordering, and conflict analysis.
     bool setModEnabled(const QString &gameId, const QString &profileName, const QString &modId, bool enabled, QString *error = nullptr) const;
     bool moveModPriority(const QString &gameId, const QString &profileName, const QString &modId, int delta, QString *error = nullptr) const;
+    bool setModAfter(const QString &gameId, const QString &profileName, const QString &modId, const QString &afterModId, QString *error = nullptr) const;
     bool removeMod(const QString &gameId, const QString &profileName, const QString &modId, QString *error = nullptr) const;
 
     static void recomputeConflicts(ProfileEntry *profile);
@@ -155,6 +156,18 @@ private:
 
     static QString balatroMods(const GameEntry &game);
     QString linkBalatroMods(const GameEntry &game, const QStringList &files, QJsonObject *record, QStringList *notices) const;
+
+    static QString creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut = nullptr);
+    struct PluginsTxtPlan {
+        QString path;
+        bool created = false;
+        QJsonArray entries; // [{ "line": "*Mod.esp", "previous": "" }]
+        QByteArray payload;
+        bool hasChanges = false;
+    };
+    static PluginsTxtPlan planCreationEnginePlugins(const GameEntry &game, const QList<ModEntry> &enabledMods);
+    static bool applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *error);
+    static bool revertCreationEnginePlugins(const QJsonObject &record, QString *error);
 
     // Deletes staged mod folders that no profile and no deployed game uses any more.
     void releaseStaging(const QString &gameId, const QStringList &folders) const;

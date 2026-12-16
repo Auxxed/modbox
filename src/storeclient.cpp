@@ -223,6 +223,8 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
     };
     if (has(QLatin1StringView("version.dll")) && has(QLatin1StringView("MelonLoader/")))
         return QStringLiteral("melonloader");
+    if (has(QLatin1StringView("winmm.dll")) && has(QLatin1StringView("GDWeave/")))
+        return QStringLiteral("gdweave");
     if ((has(QLatin1StringView("winhttp.dll")) || has(QLatin1StringView("libdoorstop.so"))) && has(QLatin1StringView("BepInEx/core/")))
         return QStringLiteral("bepinex");
     return {};
@@ -230,7 +232,7 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
 
 bool StoreClient::isSupportedLoader(const QString &family) {
     return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss"
-        || family == "melonloader";
+        || family == "melonloader" || family == "gdweave";
 }
 
 QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {
@@ -316,6 +318,18 @@ StorePackage StoreClient::melonLoaderFor(const UnityBuild &build) {
     pkg.latestVersion = QStringLiteral("0.7.3");
     pkg.downloadUrl = QStringLiteral("https://thunderstore.io/package/download/LavaGang/MelonLoader/%1/").arg(pkg.latestVersion);
     return installable(pkg, build);
+}
+
+StorePackage StoreClient::gdWeavePackage() {
+    StorePackage pkg;
+    pkg.owner = QStringLiteral("NotNet");
+    pkg.name = QStringLiteral("GDWeave");
+    pkg.fullName = QStringLiteral("NotNet-GDWeave");
+    pkg.source = QStringLiteral("url");
+    pkg.description = QStringLiteral("Godot mod loader installed by Modbox");
+    pkg.latestVersion = QStringLiteral("2.0.14");
+    pkg.downloadUrl = QStringLiteral("https://github.com/NotNite/GDWeave/releases/download/v%1/GDWeave.zip").arg(pkg.latestVersion);
+    return pkg;
 }
 
 StorePackage StoreClient::installable(const StorePackage &pkg, const UnityBuild &build) {

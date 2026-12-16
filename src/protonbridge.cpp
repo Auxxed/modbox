@@ -292,6 +292,8 @@ QStringList ProtonBridge::detectDllOverridesFromFiles(const QStringList &relativ
             found.insert(known.value(base));
         if (rel.contains("BepInEx/", Qt::CaseInsensitive) || base == "doorstop_config.ini")
             found.insert(QStringLiteral("winhttp=n,b"));
+        if (rel.contains("GDWeave/", Qt::CaseInsensitive))
+            found.insert(QStringLiteral("winmm=n,b"));
         if (rel.contains("ue4ss", Qt::CaseInsensitive) || base == "ue4ss-settings.ini")
             found.insert(QStringLiteral("dwmapi=n,b"));
     }
@@ -301,6 +303,8 @@ QStringList ProtonBridge::detectDllOverridesFromFiles(const QStringList &relativ
             found.insert(QStringLiteral("winhttp=n,b"));
         else if (loaderType == "MelonLoader")
             found.insert(QStringLiteral("version=n,b"));
+        else if (loaderType == "GDWeave")
+            found.insert(QStringLiteral("winmm=n,b"));
         else if (loaderType == "UE4SS")
             found.insert(QStringLiteral("dwmapi=n,b"));
         else if (loaderType == "Lovely") {
@@ -445,6 +449,8 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
             hasOnDiskLoader = ownLoader("winmm.dll") || ownLoader("version.dll");
         } else if (game.loaderType == "MelonLoader") {
             hasOnDiskLoader = ownLoader("version.dll") && QFileInfo(game.installPath + "/MelonLoader").isDir();
+        } else if (game.loaderType == "GDWeave") {
+            hasOnDiskLoader = ownLoader("winmm.dll") && QFileInfo(game.installPath + "/GDWeave").isDir();
         } else if (game.loaderType == "UE4SS") {
             hasOnDiskLoader = ownLoader("dwmapi.dll");
             const QStringList folders = QDir(game.installPath).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
