@@ -187,6 +187,11 @@ signals:
 
 private:
     const GameEntry *selectedGame() const;
+    const GameEntry *gameById(const QString &gameId) const;
+    static void applyState(GameEntry *game, const GameModState &state);
+    void selectRow(const QString &gameId);
+    void refreshGame(const QString &gameId);
+    bool isShown(const QString &source, const QString &community) const;
     QList<GameEntry> filteredGames() const;
     void reloadCurrentGameState();
     void reloadConfigs();
@@ -232,17 +237,29 @@ private:
     QString m_settingsPath;
 
     bool m_busy = false;
-    bool m_pendingAutoSetup = false;
     QString m_statusMessage;
     bool m_statusError = false;
 
-    void finishThunderstoreAutoSetup(const QList<StorePackage> &packages);
-    void markSetupCompleted(const QString &gameId);
+    // One 1-click setup at a time, tied to the game it was started for: the user may look at
+    // another game while the loader downloads.
+    struct SetupRun {
+        QString gameId;
+        QString profile;
+        QString catalogSlug;   // Set while waiting for that Thunderstore community's catalog
+        QStringList installed;
+    };
+    SetupRun m_setup;
+    void installSetupPackages(const QList<StorePackage> &packages);
+    void failSetup(const QString &message);
+    void finishSetup();
+    static bool profileHasLoader(const ProfileEntry &profile);
 
     struct QueuedDownload {
         GameEntry game;
         QString profileName;
         StorePackage pkg;
+        bool isSetup = false;
     };
     QList<QueuedDownload> m_downloadQueue;
+    bool m_downloading = false;
 };

@@ -256,6 +256,9 @@ bool PackSync::importUniversalBundle(const GameEntry &game,
     const QJsonArray modsArr = manifest.value("mods").toArray();
     for (const QJsonValue &v : modsArr) {
         ModEntry mod = ModEntry::fromJson(v.toObject());
+        // The id names a folder inside the pack; one like "../../.ssh" would pull in the user's own files.
+        if (mod.id != Deployer::sanitizeModId(mod.id))
+            continue;
         if (isZip && QDir(temp.filePath("staged/" + mod.id)).exists()) {
             QString installErr;
             if (deployer.installFromPath(game, profileName, temp.filePath("staged/" + mod.id), mod, nullptr, &installErr)) {

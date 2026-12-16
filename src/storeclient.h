@@ -6,6 +6,7 @@
 #include <QString>
 #include <QVariantList>
 
+#include "gamediscovery.h"
 #include "models.h"
 
 struct ThunderstoreCommunity {
@@ -38,9 +39,21 @@ public:
     static QList<StorePackage> resolveDependencies(const QList<StorePackage> &catalog,
                                                    const QString &targetFullName);
 
-    // Automatically identify the core mod loader / framework packages for ANY Thunderstore
-    // community by analyzing what mods in that community depend on most.
+    // Which mod loader a package is: "bepinex", "lovely", "steamodded", "ue4ss", a loader Modbox
+    // cannot install yet ("melonloader", "gdweave", "northstar", "hell2modding"), or "" for a mod.
+    static QString loaderFamily(const QString &fullName);
+    static bool isSupportedLoader(const QString &family);
+
+    // The loader packages mods in this community are built on, dependencies first. Picks one
+    // loader by how many mods depend on it; empty when the community needs none.
     static QList<StorePackage> detectCoreLoaderPackages(const QList<StorePackage> &catalog);
+
+    // The official BepInEx build for a Unity game outside Thunderstore. An empty fullName means
+    // no build fits.
+    static StorePackage bepInExFor(const UnityBuild &build);
+
+    // Swaps packages that only work inside other mod managers for the real thing.
+    static StorePackage installable(const StorePackage &pkg);
 
     // Parse "Namespace-Name-1.2.3" dependency string into "Namespace-Name".
     static QString stripVersionFromDepString(const QString &depString);

@@ -476,6 +476,52 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    const QString unrealPaks = findUnrealPaksDir(game.installPath);
+    const QString unrealWin64 = findUnrealWin64Dir(game.installPath);
+    auto stagedHas = [&](const QString &path) { return stagedFiles.contains(path, Qt::CaseInsensitive); };
+
+    // BepInEx's own release zip: its DLL has to sit next to the game's exe to load at all.
+    if (stagedHas("winhttp.dll") && stagedHas("doorstop_config.ini")) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("bepinex");
+        for (const QString &f : stagedFiles) {
+            if (!isMetadataBoilerplateFile(f) && f.compare("changelog.txt", Qt::CaseInsensitive) != 0)
+                map.insert(f, f);
+        }
+        return map;
+    }
+
+    // UE4SS itself: the proxy DLL goes next to the shipping exe, with ue4ss/ beside it.
+    if (stagedHas("ue4ss/UE4SS.dll") && stagedHas("dwmapi.dll") && !unrealWin64.isEmpty()) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("ue4ss");
+        for (const QString &f : stagedFiles) {
+            if (!isMetadataBoilerplateFile(f))
+                map.insert(f, unrealWin64 + "/" + f);
+        }
+        return map;
+    }
+
+    // Thunderstore's Unreal layout: mod/ is a UE4SS mod, pak/ holds blueprint paks, cfg/ configs.
+    const bool thunderstoreUnreal = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+        return f.startsWith("mod/", Qt::CaseInsensitive) || f.startsWith("pak/", Qt::CaseInsensitive);
+    });
+    if (thunderstoreUnreal && !unrealWin64.isEmpty() && !unrealPaks.isEmpty()) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("ue4ss");
+        const QString project = unrealPaks.left(unrealPaks.size() - QStringLiteral("/Content/Paks").size());
+        for (const QString &f : stagedFiles) {
+            const QString rest = f.mid(4);
+            if (f.startsWith("mod/", Qt::CaseInsensitive))
+                map.insert(f, unrealWin64 + "/ue4ss/Mods/" + modId + "/" + rest);
+            else if (f.startsWith("pak/", Qt::CaseInsensitive))
+                map.insert(f, unrealPaks + "/LogicMods/" + modId + "/" + rest);
+            else if (f.startsWith("cfg/", Qt::CaseInsensitive))
+                map.insert(f, project + "/Config/" + rest);
+        }
+        return map;
+    }
+
     // Check for Unreal .pak / .utoc / .ucas files.
     bool hasPak = false;
     bool hasUe4ssLua = false;
@@ -494,9 +540,6 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (lower.endsWith(".asi"))
             hasAsi = true;
     }
-
-    const QString unrealPaks = findUnrealPaksDir(game.installPath);
-    const QString unrealWin64 = findUnrealWin64Dir(game.installPath);
 
     if (hasPak && !unrealPaks.isEmpty()) {
         if (detectedKindOut)
@@ -593,6 +636,24 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
                 map.insert(f, f);
             else
                 map.insert(f, "mods/" + modId + "/" + f);
+        }
+        return map;
+    }
+
+    // Witcher 3 downloads are bare modName/ and dlcName/ folders that belong in mods/ and dlc/.
+    if (game.loaderType == "REDengine" && QDir(game.installPath + "/content").exists()) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("root");
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f))
+                continue;
+            const QString top = f.section('/', 0, 0).toLower();
+            if (f.contains('/') && top.startsWith("mod") && top != "mods")
+                map.insert(f, "mods/" + f);
+            else if (f.contains('/') && top.startsWith("dlc") && top != "dlc")
+                map.insert(f, "dlc/" + f);
+            else
+                map.insert(f, f);
         }
         return map;
     }

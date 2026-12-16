@@ -20,8 +20,9 @@ public:
     // Format WINEDLLOVERRIDES string from normalized entries like "winhttp=n,b".
     static QString formatWineDllOverrides(const QStringList &overrides);
 
-    // Atomically write/update [Software\\Wine\\DllOverrides] inside user.reg with
-    // reversible Modbox markers so reverting to Vanilla leaves untouched user keys intact.
+    // Atomically write/update [Software\\Wine\\DllOverrides] inside user.reg. What was there
+    // before is kept in modbox-overrides.json next to it, because Wine drops comments whenever
+    // it rewrites the registry, so reverting to Vanilla puts the user's own keys back.
     static bool patchUserReg(const QString &userRegPath, const QStringList &overrides, QString *error = nullptr);
     static bool unpatchUserReg(const QString &userRegPath, QString *error = nullptr);
     static bool isUserRegPatched(const QString &userRegPath, const QStringList &expectedOverrides);

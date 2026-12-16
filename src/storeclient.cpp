@@ -179,74 +179,98 @@ QList<StorePackage> StoreClient::resolveDependencies(const QList<StorePackage> &
     return ordered;
 }
 
+QString StoreClient::loaderFamily(const QString &fullName) {
+    const QString name = fullName.mid(fullName.indexOf('-') + 1).toLower();
+    // Plugins and helpers carry the loader's name too, so only its own packages count.
+    if (name.startsWith("bepinexpack") || name == "bepinex")
+        return QStringLiteral("bepinex");
+    if (name == "unreal_shimloader" || name == "ue4ss" || name == "re-ue4ss")
+        return QStringLiteral("ue4ss");
+    static const QSet<QString> exact = {"lovely", "steamodded", "melonloader", "gdweave", "northstar", "hell2modding"};
+    return exact.contains(name) ? name : QString();
+}
+
+bool StoreClient::isSupportedLoader(const QString &family) {
+    return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss";
+}
+
 QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {
-    QHash<QString, StorePackage> byKey;
-    QHash<QString, int> dependentCount;
+    QHash<QString, int> dependents;
     for (const StorePackage &p : catalog) {
-        if (p.deprecated || isModManagerPackage(p))
+        QSet<QString> seen;
+        for (const QString &dep : p.dependencies)
+            seen.insert(stripVersionFromDepString(dep).toLower());
+        for (const QString &key : std::as_const(seen))
+            ++dependents[key];
+    }
+
+    const StorePackage *loader = nullptr;
+    const StorePackage *steamodded = nullptr;
+    for (const StorePackage &p : catalog) {
+        const QString family = p.deprecated ? QString() : loaderFamily(p.fullName);
+        if (family.isEmpty())
             continue;
-        byKey.insert(p.fullName.toLower(), p);
-    }
-
-    for (const StorePackage &p : byKey) {
-        QSet<QString> seenInPkg;
-        for (const QString &dep : p.dependencies) {
-            const QString key = stripVersionFromDepString(dep).toLower();
-            if (byKey.contains(key) && !seenInPkg.contains(key)) {
-                seenInPkg.insert(key);
-                dependentCount[key] = dependentCount.value(key, 0) + 1;
-            }
+        if (family == "steamodded") {
+            steamodded = &p;
+            continue;
         }
+        const auto rank = [&](const StorePackage &c) {
+            return std::make_pair(dependents.value(c.fullName.toLower()), c.downloads);
+        };
+        if (!loader || rank(p) > rank(*loader))
+            loader = &p;
     }
+    if (!loader)
+        return {};
 
-    auto looksLikeLoader = [](const StorePackage &p) {
-        const QString lower = (p.fullName + " " + p.description).toLower();
-        return lower.contains("bepinex") || lower.contains("lovely") || lower.contains("steamodded")
-            || lower.contains("shimloader") || lower.contains("ue4ss") || lower.contains("melonloader")
-            || lower.contains("modding framework") || lower.contains("mod loader") || lower.contains("modloader");
-    };
-
-    struct Candidate {
-        QString key;
-        int depCount = 0;
-        int downloads = 0;
-        bool isLoader = false;
-    };
-    QList<Candidate> ranked;
-    for (auto it = byKey.begin(); it != byKey.end(); ++it) {
-        const int dc = dependentCount.value(it.key(), 0);
-        const bool loader = looksLikeLoader(it.value());
-        if (dc > 0 || loader)
-            ranked.append({it.key(), dc, it.value().downloads, loader});
-    }
-
-    std::sort(ranked.begin(), ranked.end(), [](const Candidate &a, const Candidate &b) {
-        if (a.isLoader != b.isLoader)
-            return a.isLoader;
-        if (a.depCount != b.depCount)
-            return a.depCount > b.depCount;
-        return a.downloads > b.downloads;
-    });
-
-    // Pick top 1-2 core loaders/frameworks and expand their dependency chains in order.
-    QList<StorePackage> result;
-    QSet<QString> added;
-    const int maxCore = std::min<int>(ranked.size(), 2);
-    for (int i = 0; i < maxCore; ++i) {
-        // Only add a second package if it's genuinely a core framework (not a random mod).
-        if (i > 0 && !ranked[i].isLoader)
-            break;
-        if (i > 0 && ranked[i].depCount < std::max(2, ranked[0].depCount / 6))
-            break;
-        for (const StorePackage &pkg : resolveDependencies(catalog, ranked[i].key)) {
-            const QString k = pkg.fullName.toLower();
-            if (!added.contains(k)) {
-                added.insert(k);
+    QList<StorePackage> result = resolveDependencies(catalog, loader->fullName);
+    // Lovely only injects; nearly every Balatro mod also needs the Steamodded framework.
+    if (steamodded && loaderFamily(loader->fullName) == "lovely") {
+        for (const StorePackage &pkg : resolveDependencies(catalog, steamodded->fullName)) {
+            const bool known = std::any_of(result.cbegin(), result.cend(), [&](const StorePackage &r) {
+                return r.fullName == pkg.fullName;
+            });
+            if (!known)
                 result.append(pkg);
-            }
         }
     }
     return result;
+}
+
+StorePackage StoreClient::bepInExFor(const UnityBuild &build) {
+    StorePackage pkg;
+    if (!build.isUnity || build.nativeLinux || (build.il2cpp && build.is32Bit))
+        return pkg;
+    pkg.owner = QStringLiteral("BepInEx");
+    pkg.source = QStringLiteral("url");
+    pkg.description = QStringLiteral("Unity mod loader installed by Modbox");
+    if (build.il2cpp) {
+        pkg.name = QStringLiteral("BepInExPack_IL2CPP");
+        pkg.latestVersion = QStringLiteral("6.0.788");
+        pkg.downloadUrl = QStringLiteral("https://thunderstore.io/package/download/BepInEx/BepInExPack_IL2CPP/%1/").arg(pkg.latestVersion);
+    } else {
+        pkg.name = QStringLiteral("BepInExPack");
+        pkg.latestVersion = QStringLiteral("5.4.23.6");
+        pkg.downloadUrl = QStringLiteral("https://github.com/BepInEx/BepInEx/releases/download/v%1/BepInEx_win_%2_%1.zip")
+                              .arg(pkg.latestVersion, build.is32Bit ? QStringLiteral("x86") : QStringLiteral("x64"));
+    }
+    pkg.fullName = pkg.owner + "-" + pkg.name;
+    return pkg;
+}
+
+StorePackage StoreClient::installable(const StorePackage &pkg) {
+    if (pkg.fullName.compare("Thunderstore-unreal_shimloader", Qt::CaseInsensitive) != 0)
+        return pkg;
+    // The shim needs launch arguments only r2modman passes; its README sends everyone else to
+    // UE4SS itself. The name stays, so mods that depend on it still find it installed.
+    StorePackage ue4ss = pkg;
+    ue4ss.name = QStringLiteral("UE4SS");
+    ue4ss.owner = QStringLiteral("UE4SS-RE");
+    ue4ss.latestVersion = QStringLiteral("4.0.0");
+    ue4ss.source = QStringLiteral("url");
+    ue4ss.description = QStringLiteral("Unreal Engine mod loader installed by Modbox");
+    ue4ss.downloadUrl = QStringLiteral("https://github.com/UE4SS-RE/RE-UE4SS/releases/download/v%1/UE4SS_v%1.zip").arg(ue4ss.latestVersion);
+    return ue4ss;
 }
 
 QList<StorePackage> StoreClient::filterAndSort(const QList<StorePackage> &catalog,

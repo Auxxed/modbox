@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -56,8 +58,110 @@ QString regModeForShort(const QString &shortMode) {
     return shortMode;
 }
 
+// Earlier versions marked their lines with comments; still stripped when found.
 const QString kMarkerBegin = QStringLiteral("; --- modbox-dll-overrides-begin ---");
 const QString kMarkerEnd = QStringLiteral("; --- modbox-dll-overrides-end ---");
+
+QString overrideRecordPath(const QString &userRegPath) {
+    return QFileInfo(userRegPath).absolutePath() + "/modbox-overrides.json";
+}
+
+QJsonObject readOverrideRecord(const QString &userRegPath) {
+    QFile f(overrideRecordPath(userRegPath));
+    return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+}
+
+bool writeAtomically(const QString &path, const QByteArray &contents, QString *error) {
+    QSaveFile out(path);
+    out.setDirectWriteFallback(false);
+    if (out.open(QIODevice::WriteOnly) && out.write(contents) == contents.size() && out.commit())
+        return true;
+    if (error)
+        *error = QStringLiteral("Cannot save %1: %2").arg(QFileInfo(path).fileName(), out.errorString());
+    return false;
+}
+
+// user.reg as lines (read as Latin-1, so every byte survives the round trip), with the range of the DllOverrides section's values.
+struct OverrideSection {
+    QStringList lines;
+    int begin = -1;
+    int end = -1;
+
+    explicit OverrideSection(const QString &text) : lines(text.split('\n')) {
+        for (int i = 0; i < lines.size(); ++i) {
+            if (begin < 0) {
+                if (lines[i].startsWith(QStringLiteral("[Software\\\\Wine\\\\DllOverrides]"), Qt::CaseInsensitive))
+                    begin = end = i + 1;
+            } else if (lines[i].startsWith('[')) {
+                break;
+            } else if (!lines[i].trimmed().isEmpty()) {
+                end = i + 1;
+            }
+        }
+    }
+
+    int find(const QString &dll) const {
+        const QString key = QStringLiteral("\"%1\"=").arg(dll);
+        for (int i = begin; begin >= 0 && i < end; ++i) {
+            if (lines[i].startsWith(key, Qt::CaseInsensitive))
+                return i;
+        }
+        return -1;
+    }
+
+    QString value(const QString &dll) const {
+        const int i = find(dll);
+        return i < 0 ? QString() : lines[i].mid(dll.size() + 3).trimmed();
+    }
+
+    void set(const QString &dll, const QString &quotedValue) {
+        const QString line = QStringLiteral("\"%1\"=%2").arg(dll, quotedValue);
+        const int i = find(dll);
+        if (i >= 0) {
+            lines[i] = line;
+            return;
+        }
+        if (begin < 0) {
+            while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+                lines.removeLast();
+            lines << QString() << QStringLiteral("[Software\\\\Wine\\\\DllOverrides] 1700000000") << QString();
+            begin = end = lines.size() - 1;
+        }
+        lines.insert(end++, line);
+    }
+
+    void remove(const QString &dll) {
+        const int i = find(dll);
+        if (i >= 0) {
+            lines.removeAt(i);
+            --end;
+        }
+    }
+};
+
+// Puts back what patchUserReg replaced. Keys changed since then belong to the user and stay.
+QString revertedText(QString text, const QJsonObject &record) {
+    const int beginIdx = text.indexOf(kMarkerBegin);
+    const int endIdx = beginIdx < 0 ? -1 : text.indexOf(kMarkerEnd, beginIdx);
+    if (endIdx >= 0) {
+        int afterEnd = endIdx + kMarkerEnd.size();
+        if (afterEnd < text.size() && text[afterEnd] == '\n')
+            ++afterEnd;
+        text.remove(beginIdx, afterEnd - beginIdx);
+    }
+    OverrideSection section(text);
+    for (auto it = record.begin(); it != record.end(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        if (section.value(it.key()) != entry.value("set").toString())
+            continue;
+        const QString previous = entry.value("previous").toString();
+        if (previous.isEmpty())
+            section.remove(it.key());
+        else
+            section.set(it.key(), previous);
+    }
+    return section.lines.join('\n');
+}
 
 } // namespace
 
@@ -103,123 +207,69 @@ QString ProtonBridge::formatWineDllOverrides(const QStringList &overrides) {
 
 bool ProtonBridge::patchUserReg(const QString &userRegPath, const QStringList &overrides, QString *error) {
     QFile file(userRegPath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         if (error)
             *error = QStringLiteral("Cannot open Proton user.reg: ") + userRegPath;
         return false;
     }
-    QString text = QString::fromUtf8(file.readAll());
+    const QString original = QString::fromLatin1(file.readAll());
     file.close();
 
-    // Strip any prior Modbox-managed block cleanly before inserting fresh entries.
-    const int beginIdx = text.indexOf(kMarkerBegin);
-    if (beginIdx >= 0) {
-        const int endIdx = text.indexOf(kMarkerEnd, beginIdx);
-        if (endIdx >= 0) {
-            int afterEnd = endIdx + kMarkerEnd.size();
-            if (afterEnd < text.size() && text[afterEnd] == '\n')
-                ++afterEnd;
-            text.remove(beginIdx, afterEnd - beginIdx);
-        }
-    }
-
-    QStringList blockLines;
-    blockLines << kMarkerBegin;
+    // Start from the user's own keys, so an override that is no longer needed goes away.
+    OverrideSection section(revertedText(original, readOverrideRecord(userRegPath)));
+    QJsonObject record;
     for (const QString &ov : overrides) {
         const QString norm = normalizeOverride(ov);
         const int eq = norm.indexOf('=');
         if (eq <= 0)
             continue;
         const QString dll = norm.left(eq);
-        const QString mode = regModeForShort(norm.mid(eq + 1));
-        blockLines << QStringLiteral("\"%1\"=\"%2\"").arg(dll, mode);
-    }
-    blockLines << kMarkerEnd;
-    const QString block = blockLines.join('\n') + '\n';
-
-    static const QRegularExpression sectionRe(QStringLiteral(R"(^\[Software\\\\Wine\\\\DllOverrides\][^\n]*\n)"),
-                                              QRegularExpression::MultilineOption);
-    const QRegularExpressionMatch m = sectionRe.match(text);
-    if (m.hasMatch()) {
-        text.insert(m.capturedEnd(), block);
-    } else {
-        if (!text.endsWith('\n'))
-            text.append('\n');
-        text.append("\n[Software\\\\Wine\\\\DllOverrides] 1700000000\n");
-        text.append(block);
+        const QString wanted = QStringLiteral("\"%1\"").arg(regModeForShort(norm.mid(eq + 1)));
+        const QString previous = section.value(dll);
+        if (previous == wanted)
+            continue;
+        record.insert(dll, QJsonObject{{"set", wanted}, {"previous", previous}});
+        section.set(dll, wanted);
     }
 
-    QSaveFile out(userRegPath);
-    out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        if (error)
-            *error = QStringLiteral("Cannot save Proton user.reg: ") + out.errorString();
+    // The record goes first: a crash in between must not lose the user's own value.
+    if (!writeAtomically(overrideRecordPath(userRegPath), QJsonDocument(record).toJson(), error))
         return false;
-    }
-    out.write(text.toUtf8());
-    if (!out.commit()) {
-        if (error)
-            *error = QStringLiteral("Atomic commit failed for user.reg: ") + out.errorString();
-        return false;
-    }
-    return true;
+    const QString patched = section.lines.join('\n');
+    return patched == original || writeAtomically(userRegPath, patched.toLatin1(), error);
 }
 
 bool ProtonBridge::unpatchUserReg(const QString &userRegPath, QString *error) {
     QFile file(userRegPath);
     if (!file.exists())
         return true;
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         if (error)
             *error = QStringLiteral("Cannot open Proton user.reg: ") + userRegPath;
         return false;
     }
-    QString text = QString::fromUtf8(file.readAll());
+    const QString original = QString::fromLatin1(file.readAll());
     file.close();
 
-    const int beginIdx = text.indexOf(kMarkerBegin);
-    if (beginIdx < 0)
-        return true;
-    const int endIdx = text.indexOf(kMarkerEnd, beginIdx);
-    if (endIdx < 0)
-        return true;
-    int afterEnd = endIdx + kMarkerEnd.size();
-    if (afterEnd < text.size() && text[afterEnd] == '\n')
-        ++afterEnd;
-    text.remove(beginIdx, afterEnd - beginIdx);
-
-    QSaveFile out(userRegPath);
-    out.setDirectWriteFallback(false);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        if (error)
-            *error = QStringLiteral("Cannot save Proton user.reg: ") + out.errorString();
+    const QString reverted = revertedText(original, readOverrideRecord(userRegPath));
+    if (reverted != original && !writeAtomically(userRegPath, reverted.toLatin1(), error))
         return false;
-    }
-    out.write(text.toUtf8());
-    return out.commit();
+    QFile::remove(overrideRecordPath(userRegPath));
+    return true;
 }
 
 bool ProtonBridge::isUserRegPatched(const QString &userRegPath, const QStringList &expectedOverrides) {
     QFile file(userRegPath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    if (expectedOverrides.isEmpty() || !file.open(QIODevice::ReadOnly))
         return false;
-    const QString text = QString::fromUtf8(file.readAll());
-    const int beginIdx = text.indexOf(kMarkerBegin);
-    const int endIdx = text.indexOf(kMarkerEnd, beginIdx >= 0 ? beginIdx : 0);
-    if (beginIdx < 0 || endIdx < 0)
-        return false;
-    const QString section = text.mid(beginIdx, endIdx - beginIdx);
+    const OverrideSection section(QString::fromLatin1(file.readAll()));
     for (const QString &ov : expectedOverrides) {
         const QString norm = normalizeOverride(ov);
         const int eq = norm.indexOf('=');
-        if (eq <= 0)
-            continue;
-        const QString expectedLine = QStringLiteral("\"%1\"=\"%2\"")
-                                         .arg(norm.left(eq), regModeForShort(norm.mid(eq + 1)));
-        if (!section.contains(expectedLine))
+        if (eq > 0 && section.value(norm.left(eq)) != QStringLiteral("\"%1\"").arg(regModeForShort(norm.mid(eq + 1))))
             return false;
     }
-    return !expectedOverrides.isEmpty();
+    return true;
 }
 
 bool ProtonBridge::writeLaunchWrapper(const QString &wrapperPath,

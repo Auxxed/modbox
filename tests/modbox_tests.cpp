@@ -16,6 +16,8 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -30,6 +32,36 @@
 #include "translator.h"
 
 namespace {
+
+// The first bytes of a Windows program: enough for its 32/64-bit header.
+QByteArray peHeader(quint16 machine) {
+    QByteArray head(128, '\0');
+    head.replace(0, 2, "MZ");
+    head[60] = 64;
+    head.replace(64, 4, QByteArray("PE\0\0", 4));
+    head[68] = char(machine & 0xff);
+    head[69] = char(machine >> 8);
+    return head;
+}
+
+StorePackage package(const QString &fullName, const QStringList &dependencies = {}, int downloads = 0) {
+    StorePackage p;
+    p.fullName = fullName;
+    p.name = fullName.section('-', 1);
+    p.owner = fullName.section('-', 0, 0);
+    p.latestVersion = "1.0.0";
+    p.downloadUrl = "https://example.invalid/" + fullName;
+    p.dependencies = dependencies;
+    p.downloads = downloads;
+    return p;
+}
+
+QStringList names(const QList<StorePackage> &packages) {
+    QStringList out;
+    for (const StorePackage &p : packages)
+        out << p.fullName;
+    return out;
+}
 
 bool write(const QString &path, const QByteArray &contents) {
     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -401,6 +433,278 @@ private slots:
         QCOMPARE(comms.size(), 1);
         QCOMPARE(comms[0].identifier, QString("palworld"));
         QCOMPARE(nextLink, QString("https://thunderstore.io/next"));
+    }
+
+    void registryOverridesSurviveWineRewritingTheFile() {
+        QTemporaryDir dir;
+        const QString userReg = dir.filePath("pfx/user.reg");
+        const QByteArray before = "WINE REGISTRY Version 2\n\n"
+                                  "[Software\\\\Wine\\\\DllOverrides] 1700000000\n#time=1dd\n"
+                                  "\"existing\"=\"native\"\n\"winhttp\"=\"builtin\"\n\n"
+                                  "[Software\\\\Wine\\\\Other] 1\n\"name\"=\"caf\xe9\"\n";
+        QVERIFY(write(userReg, before));
+        auto contents = [&] {
+            QFile f(userReg);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+
+        const QStringList wanted{"winhttp=n,b", "dwmapi=n,b"};
+        QVERIFY(ProtonBridge::patchUserReg(userReg, wanted));
+        QVERIFY(ProtonBridge::isUserRegPatched(userReg, wanted));
+        QVERIFY(!contents().contains(";"));
+        QVERIFY(!contents().contains("\"winhttp\"=\"builtin\""));
+
+        // Wine drops comments and sorts keys; the overrides still count as wired.
+        QByteArray rewritten = contents();
+        rewritten.replace("#time=1dd\n", "#time=2ee\n\"aaa\"=\"native\"\n");
+        QVERIFY(write(userReg, rewritten));
+        QVERIFY(ProtonBridge::isUserRegPatched(userReg, wanted));
+        QVERIFY(ProtonBridge::patchUserReg(userReg, wanted));
+        QCOMPARE(contents().count("\"winhttp\""), 1);
+
+        // Reverting restores the user's own value, byte for byte elsewhere.
+        QVERIFY(ProtonBridge::unpatchUserReg(userReg));
+        QByteArray expected = before;
+        expected.replace("#time=1dd\n", "#time=2ee\n\"aaa\"=\"native\"\n");
+        QCOMPARE(contents(), expected);
+    }
+
+    void findsTheFolderAndBuildAUnityGameRunsFrom() {
+        QTemporaryDir dir;
+        const QString nested = dir.filePath("PlateUp");
+        QVERIFY(write(nested + "/PlateUp/PlateUp.exe", peHeader(0x8664)));
+        QVERIFY(write(nested + "/PlateUp/PlateUp_Data/Managed/Assembly-CSharp.dll", "x"));
+        QVERIFY(write(nested + "/Redist/vcredist.exe", "x"));
+        QCOMPARE(GameDiscovery::resolveGameRoot(nested), nested + "/PlateUp");
+        QCOMPARE(GameDiscovery::resolveGameRoot(nested + "/PlateUp"), nested + "/PlateUp");
+        const UnityBuild mono = GameDiscovery::inspectUnity(nested + "/PlateUp");
+        QVERIFY(mono.isUnity && !mono.il2cpp && !mono.is32Bit && !mono.nativeLinux);
+        QVERIFY(StoreClient::bepInExFor(mono).downloadUrl.endsWith("BepInEx_win_x64_5.4.23.6.zip"));
+
+        const QString old = dir.filePath("old");
+        QVERIFY(write(old + "/Old.exe", peHeader(0x014c)));
+        QVERIFY(write(old + "/Old_Data/mainData", "x"));
+        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(old)).downloadUrl.endsWith("BepInEx_win_x86_5.4.23.6.zip"));
+
+        const QString il2cpp = dir.filePath("il2cpp");
+        QVERIFY(write(il2cpp + "/Game.exe", peHeader(0x8664)));
+        QVERIFY(write(il2cpp + "/GameAssembly.dll", "x"));
+        QVERIFY(write(il2cpp + "/Game_Data/il2cpp_data/x", "x"));
+        QCOMPARE(StoreClient::bepInExFor(GameDiscovery::inspectUnity(il2cpp)).fullName, QString("BepInEx-BepInExPack_IL2CPP"));
+
+        // A Linux build can still be called .exe, and Windows loaders do nothing in it.
+        const QString native = dir.filePath("native");
+        QVERIFY(write(native + "/Game.exe", QByteArray("\x7f" "ELF\x02", 5)));
+        QVERIFY(write(native + "/Game_Data/x", "x"));
+        QVERIFY(GameDiscovery::inspectUnity(native).nativeLinux);
+        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).fullName.isEmpty());
+
+        // An Unreal game without an exe on top is already the right folder.
+        QVERIFY(QDir().mkpath(dir.filePath("ue/ProjectX/Content/Paks")));
+        QVERIFY(write(dir.filePath("ue/steam/helper.exe"), "x"));
+        QCOMPARE(GameDiscovery::resolveGameRoot(dir.filePath("ue")), dir.filePath("ue"));
+
+        // Two folders with programs: no way to tell, so the path stays.
+        QVERIFY(write(dir.filePath("two/a/a.exe"), "x"));
+        QVERIFY(write(dir.filePath("two/b/b.exe"), "x"));
+        QCOMPARE(GameDiscovery::resolveGameRoot(dir.filePath("two")), dir.filePath("two"));
+    }
+
+    void picksOneLoaderPerCommunity() {
+        // Helpers named after the loader and the abandoned pack must not come along.
+        StorePackage oldPack = package("BepInEx-BepInExPack_Silksong", {}, 900);
+        oldPack.deprecated = true;
+        QCOMPARE(names(StoreClient::detectCoreLoaderPackages(
+                     {oldPack, package("silksong_modding-BepInExPack_Silksong", {}, 10),
+                      package("j-BepInExConfigurationManager", {"BepInEx-BepInExPack_Silksong-1.0.0"}, 800),
+                      package("a-Mod", {"silksong_modding-BepInExPack_Silksong-1.0.0", "j-BepInExConfigurationManager-1.0.0"})})),
+                 QStringList{"silksong_modding-BepInExPack_Silksong"});
+        QCOMPARE(names(StoreClient::detectCoreLoaderPackages(
+                     {package("Steamodded-Steamodded"), package("Thunderstore-lovely"),
+                      package("a-Joker", {"Thunderstore-lovely-1.0.0", "Steamodded-Steamodded-1.0.0"})})),
+                 (QStringList{"Thunderstore-lovely", "Steamodded-Steamodded"}));
+        // Recomps load mods themselves: a popular text library is not a loader.
+        QVERIFY(StoreClient::detectCoreLoaderPackages({package("x-Text_API"), package("a-Mod", {"x-Text_API-1.0.0"})}).isEmpty());
+        QVERIFY(!StoreClient::isSupportedLoader(StoreClient::loaderFamily("LavaGang-MelonLoader")));
+
+        const StorePackage ue4ss = StoreClient::installable(package("Thunderstore-unreal_shimloader"));
+        QCOMPARE(ue4ss.fullName, QString("Thunderstore-unreal_shimloader"));
+        QVERIFY(ue4ss.downloadUrl.startsWith("https://github.com/UE4SS-RE/RE-UE4SS/releases/"));
+    }
+
+    void putsLoaderFilesWhereGamesLoadThem() {
+        QTemporaryDir dir;
+        Deployer deployer(dir.filePath("data"));
+        auto deployed = [&](const GameEntry &game, const QString &id) {
+            ModEntry hint, installed;
+            hint.id = id;
+            QString err;
+            if (!deployer.installFromPath(game, "Default", dir.filePath(id), hint, &installed, &err))
+                qWarning() << err;
+            return installed.files;
+        };
+
+        GameEntry unity;
+        unity.id = "unity";
+        unity.installPath = dir.filePath("unity");
+        unity.loaderType = "BepInEx";
+        QVERIFY(QDir().mkpath(unity.installPath));
+        QVERIFY(write(dir.filePath("BepInEx-BepInExPack/winhttp.dll"), "x"));
+        QVERIFY(write(dir.filePath("BepInEx-BepInExPack/doorstop_config.ini"), "x"));
+        QVERIFY(write(dir.filePath("BepInEx-BepInExPack/BepInEx/core/BepInEx.dll"), "x"));
+        QCOMPARE(deployed(unity, "BepInEx-BepInExPack"),
+                 (QStringList{"BepInEx/core/BepInEx.dll", "doorstop_config.ini", "winhttp.dll"}));
+
+        GameEntry unreal;
+        unreal.id = "unreal";
+        unreal.installPath = dir.filePath("unreal");
+        unreal.loaderType = "UnrealPak";
+        QVERIFY(QDir().mkpath(unreal.installPath + "/Pal/Content/Paks"));
+        QVERIFY(QDir().mkpath(unreal.installPath + "/Pal/Binaries/Win64"));
+        QVERIFY(write(dir.filePath("ue4ss/dwmapi.dll"), "x"));
+        QVERIFY(write(dir.filePath("ue4ss/ue4ss/UE4SS.dll"), "x"));
+        QVERIFY(write(dir.filePath("ue4ss/ue4ss/Mods/Keybinds/Scripts/main.lua"), "x"));
+        QCOMPARE(deployed(unreal, "ue4ss"),
+                 (QStringList{"Pal/Binaries/Win64/dwmapi.dll", "Pal/Binaries/Win64/ue4ss/Mods/Keybinds/Scripts/main.lua",
+                              "Pal/Binaries/Win64/ue4ss/UE4SS.dll"}));
+        QVERIFY(write(dir.filePath("a-PalPod/mod/enabled.txt"), ""));
+        QVERIFY(write(dir.filePath("a-PalPod/mod/scripts/main.lua"), "x"));
+        QVERIFY(write(dir.filePath("a-PalPod/pak/PalPod.pak"), "x"));
+        QVERIFY(write(dir.filePath("a-PalPod/Sources/x.uasset"), "x"));
+        QCOMPARE(deployed(unreal, "a-PalPod"),
+                 (QStringList{"Pal/Binaries/Win64/ue4ss/Mods/a-PalPod/enabled.txt",
+                              "Pal/Binaries/Win64/ue4ss/Mods/a-PalPod/scripts/main.lua",
+                              "Pal/Content/Paks/LogicMods/a-PalPod/PalPod.pak"}));
+
+        GameEntry witcher;
+        witcher.id = "witcher";
+        witcher.installPath = dir.filePath("witcher");
+        witcher.loaderType = "REDengine";
+        QVERIFY(QDir().mkpath(witcher.installPath + "/content"));
+        QVERIFY(write(dir.filePath("w/modFriendlyHUD/content/blob0.bundle"), "x"));
+        QCOMPARE(deployed(witcher, "w"), QStringList{"mods/modFriendlyHUD/content/blob0.bundle"});
+    }
+
+    // Serves files for the downloads and Thunderstore's cached catalog, so setup runs end to end offline.
+    void oneClickSetupOnlyReportsWhatHappened() {
+        QTemporaryDir dir;
+        const QString games = dir.filePath("games");
+        for (const QString name : {"Alpha", "Beta", "Zulu"}) {
+            QVERIFY(write(games + "/" + name + "/" + name + ".exe", peHeader(0x8664)));
+            QVERIFY(write(games + "/" + name + "/" + name + "_Data/Managed/x.dll", "x"));
+        }
+        const QString pack = dir.filePath("pack");
+        QVERIFY(write(pack + "/BepInExPack/winhttp.dll", "x"));
+        QVERIFY(write(pack + "/BepInExPack/BepInEx/core/BepInEx.dll", "x"));
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("pack.zip"), "-C", pack, "BepInExPack"}), 0);
+        QFile zip(dir.filePath("pack.zip"));
+        QVERIFY(zip.open(QIODevice::ReadOnly));
+        const QByteArray zipBytes = zip.readAll();
+
+        // A web server that answers /ok with the pack and everything else with 404, after a moment.
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &zipBytes] {
+                const bool ok = socket->readAll().startsWith("GET /ok");
+                const QByteArray body = ok ? zipBytes : QByteArray("no");
+                QTimer::singleShot(200, socket, [socket, ok, body] {
+                    socket->write(QByteArray("HTTP/1.1 ") + (ok ? "200 OK" : "404 Not Found") + "\r\nContent-Length: "
+                                  + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            });
+        });
+        auto catalog = [&](const QString &slug, const QByteArray &path) {
+            return write(dir.filePath("data/cache/thunderstore-" + slug + ".json"),
+                         "[{\"name\":\"BepInExPack\",\"full_name\":\"BepInEx-BepInExPack\",\"owner\":\"BepInEx\",\"versions\":"
+                         "[{\"version_number\":\"5.4.1\",\"dependencies\":[],\"download_url\":\"http://127.0.0.1:"
+                             + QByteArray::number(server.serverPort()) + path + "\"}]}]");
+        };
+        QVERIFY(catalog("good", "/ok"));
+        QVERIFY(catalog("bad", "/missing"));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", games + "/Alpha", "BepInEx", "", "alpha", ""));
+        QVERIFY(backend.addCustomGame("Beta", games + "/Beta", "BepInEx", "bad", "beta", ""));
+        QVERIFY(backend.addCustomGame("Zulu", games + "/Zulu", "BepInEx", "good", "zulu", ""));
+
+        // Switching games while the loader downloads: it still goes to the game it was meant for.
+        backend.selectGameById("custom-zulu");
+        QVERIFY(!backend.modSetupReady());
+        backend.runOneClickSetup();
+        QVERIFY(backend.busy());
+        backend.selectGameById("custom-alpha");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.selectedGameId(), QString("custom-alpha"));
+        QVERIFY(!backend.modSetupReady());
+        QVERIFY(QFileInfo::exists(games + "/Zulu/winhttp.dll"));
+        QVERIFY(!QFileInfo::exists(games + "/Alpha/winhttp.dll"));
+        // No Proton prefix here, so it must say so instead of claiming the mods will load.
+        QVERIFY(backend.statusError());
+        QVERIFY2(backend.statusMessage().contains("Proton prefix"), qPrintable(backend.statusMessage()));
+        backend.selectGameById("custom-zulu");
+        QVERIFY(backend.modSetupReady());
+
+        // A failed download stays a failure and leaves the setup button there to retry.
+        backend.selectGameById("custom-beta");
+        backend.runOneClickSetup();
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY(backend.statusError());
+        QVERIFY2(backend.statusMessage().startsWith("Download failed"), qPrintable(backend.statusMessage()));
+        QVERIFY(!backend.modSetupReady());
+
+        // Playing the original game takes every mod file out; setup still counts as done.
+        backend.selectGameById("custom-zulu");
+        backend.launchOriginalGame();
+        QCOMPARE(backend.activeProfile(), QString("Vanilla"));
+        QVERIFY(!QFileInfo::exists(games + "/Zulu/winhttp.dll"));
+        QVERIFY(backend.modSetupReady());
+
+        // Removing the loader brings the button back.
+        backend.selectProfile("Default");
+        QVERIFY(backend.modSetupReady());
+        backend.removeMod("BepInEx-BepInExPack");
+        QVERIFY(!backend.modSetupReady());
+    }
+
+    void importedPacksCannotReachOutsideThemselves() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("private/key"), "secret"));
+        QVERIFY(write(dir.filePath("pack/modbox-pack.json"),
+                      "{\"profile\":\"Evil\",\"mods\":[{\"id\":\"../../../../../../../.." + dir.filePath("private").toUtf8()
+                          + "\",\"name\":\"x\"}]}"));
+        QVERIFY(QDir().mkpath(dir.filePath("pack/staged")));
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("evil.modbox.zip"), "-C", dir.filePath("pack"), "."}), 0);
+
+        GameEntry game;
+        game.id = "g";
+        game.installPath = dir.filePath("game");
+        QVERIFY(QDir().mkpath(game.installPath));
+        Deployer deployer(dir.filePath("data"));
+        QString summary, err;
+        QVERIFY(PackSync::importUniversalBundle(game, "", dir.filePath("evil.modbox.zip"), deployer, &summary, &err));
+        QVERIFY(deployer.loadState("g").findProfile("Evil")->mods.isEmpty());
+        QVERIFY(QDir(deployer.stagingRoot("g")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+    }
+
+    void setupLeavesUnsupportedGamesAlone() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Online");
+        QVERIFY(write(game + "/Online.exe", peHeader(0x8664)));
+        QVERIFY(write(game + "/Online_Data/Managed/x.dll", "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Online", game, "BepInEx", "", "", ""));
+        QVERIFY(!backend.currentGame().value("modsAvailable").toBool());
+        backend.runOneClickSetup();
+        QVERIFY(!backend.busy());
+        QVERIFY(backend.statusError());
+        QCOMPARE(QDir(game).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
     }
 
     void configEditorParsesAndSavesPreservingComments() {

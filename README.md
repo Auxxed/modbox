@@ -4,16 +4,19 @@
 
 **Catch-all, Omarchy-native mod manager** written in **C++17 / Qt 6 / QML** — built to replace sluggish Electron mod managers and unify Steam/Proton, Omakade, Heroic, Lutris, Thunderstore, Nexus Mods, and static recompilations (`gta-sa-ps2-recompiled`, `Zelda64Recomp`, etc.) in one single fast binary + Omarchy bar plugin.
 
+> **Early version (0.1).** One-click setup covers BepInEx (Unity), Lovely + Steamodded (Balatro) and UE4SS (Unreal). Games whose mods need MelonLoader, GDWeave, Northstar or Hell2Modding are recognised but can't be set up yet.
+
 ## What makes Modbox different
 
-* **Truly Omarchy-native**: Single C++17 / Qt Quick binary that follows your Omarchy theme (dark & light) and Hyprland window rounding live via the Hyprland event socket, speaks Omarchy's configured language (`en`, `da`, `ar` RTL), and launches in well under half a second.
+* **1-click mod setup**: Pick a game and press `S`. Modbox works out which loader it needs (from Thunderstore's dependencies, or from the game's own files: Mono or IL2CPP, 32- or 64-bit), downloads it, puts it where the game loads it and wires the Proton prefix. If something is missing, it says what.
+* **Truly Omarchy-native**: Single C++17 / Qt Quick binary that follows your Omarchy theme (dark & light) and Hyprland window rounding live via the Hyprland event socket, follows Omarchy's configured language (English, with partial Danish and Arabic), and launches in well under half a second.
 * **Universal game discovery**: Automatically detects games across **Steam** (`libraryfolders.vdf` + `appmanifest_*.acf` + `compatdata`), **Omakade** (`library.sqlite3`), **Heroic**, **Lutris**, and any **custom or static recompilation folder**. Automatically infers loader/engine (`BepInEx`, `UE4SS`, `UnrealPak`, `REDengine`, `ASI/DLL`, `Recomp`).
 * **Non-destructive symlink deployment**: Mods are staged in isolation (`~/.local/share/modbox/staging/`) and deployed via priority-ordered symlinks with **Linux case-insensitive path matching**, conflict detection, automatic vanilla file backups, and one-click clean **Vanilla** restoration.
-* **Zero-friction Proton wiring**: Automatically detects required DLL injectors (`winhttp`, `dwmapi`, `version`, `dinput8`, `dsound`, `bink2w64`, etc.), generates `WINEDLLOVERRIDES` and `modbox-launch.sh`, and can **atomically patch & cleanly revert `compatdata/<appid>/pfx/user.reg`** so mods work on launch without manually editing Steam Launch Options.
+* **Zero-friction Proton wiring**: Automatically detects required DLL injectors (`winhttp`, `dwmapi`, `version`, `dinput8`, `dsound`, `bink2w64`, etc.), generates `WINEDLLOVERRIDES` and `modbox-launch.sh`, and **patches `compatdata/<appid>/pfx/user.reg` atomically, keeping a record of what was there so it can be put back**, so mods work on launch without manually editing Steam Launch Options.
 * **Thunderstore + Nexus + Local / URL**: Built-in Thunderstore v1 catalog browser with **recursive dependency resolution**, Nexus Mods v1 support (with locally stored personal API key), and local `.zip` / `.7z` / `.rar` / `.pak` / `.dll` / `.asi` / folder / URL installs.
 * **Structured `.cfg` / `.ini` config editor**: Edit BepInEx and mod configs with live switches and fields while preserving comments via atomic `QSaveFile` saves.
 * **Universal Friend Packs + r2modman/Gale Codes + LAN Wi-Fi Share**:
-  * Import & export **r2modman / Gale profile codes** (`#r2modman` / Thunderstore `legacyprofile`).
+  * Export **r2modman / Gale profile codes** (`#r2modman` / Thunderstore `legacyprofile`). Importing a code creates the pack but doesn't download its mods yet.
   * Export self-contained **`.modbox.zip` bundles** that include local/recomp mods, configs, and Proton DLL overrides — not just Thunderstore packages.
   * Spin up an ephemeral **LAN Wi-Fi HTTP share** in one click so friends or your Steam Deck/HTPC can pull the exact pack directly.
 * **Headless CLI + Omarchy Bar Widget (`auxxed.modbox`)**: Drive everything from scripts, `couch-command`, or the bundled Omarchy bar profile switcher plugin.
@@ -22,13 +25,13 @@
 
 | Key | Action |
 | --- | --- |
-| `1` – `4` | Switch tabs (`Mods`, `Browse`, `Config & Proton`, `Packs & Sync`) |
+| `1` – `3` | Switch tabs (`My Mods`, `Get Mods`, `Share & Settings`) |
 | `↑` / `↓` | Select game |
 | `Space` | Toggle selected mod enabled/disabled |
-| `D` | Deploy active profile |
-| `L` | Deploy active profile and launch game |
+| `S` | Run 1-click mod setup |
+| `L` | Apply mods and launch game |
 | `A` | Add custom or static recompilation game folder |
-| `N` | New / clone profile |
+| `N` | New mod pack |
 | `I` | Install local archive, file, or URL |
 | `R` | Rescan installed games |
 | `/` | Filter games |

@@ -54,7 +54,7 @@ ApplicationWindow {
     Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: backend.selectAdjacentGame(-1) }
     Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: backend.selectAdjacentGame(1) }
     Shortcut { sequence: "Space"; enabled: !win.typing && win.mode === 0; onActivated: modsPage.toggleCurrentMod() }
-    Shortcut { sequence: "S"; enabled: !win.typing && backend.games.length > 0 && !backend.busy; onActivated: backend.runOneClickSetup() }
+    Shortcut { sequence: "S"; enabled: !win.typing && Boolean(backend.currentGame.modsAvailable) && !backend.busy; onActivated: backend.runOneClickSetup() }
     Shortcut { sequence: "L"; enabled: !win.typing; onActivated: backend.launchCurrentGame() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.rescanGames() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addGameDialog.open() }

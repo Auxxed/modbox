@@ -41,53 +41,61 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             });
 
     connect(&m_store, &StoreClient::catalogReady, this,
-            [this](const QString &source, const QString &, const QList<StorePackage> &packages) {
-                m_storeLoading = false;
-                m_storeUnavailable = false;
-                m_storeUnavailableReason.clear();
-                m_rawCatalog = packages;
-                m_storeStatus = tr("%1 mods available on %2").arg(packages.size()).arg(source);
-                emit storeChanged();
-                if (m_pendingAutoSetup && source == "thunderstore") {
-                    m_pendingAutoSetup = false;
-                    finishThunderstoreAutoSetup(packages);
+            [this](const QString &source, const QString &community, const QList<StorePackage> &packages) {
+                if (isShown(source, community)) {
+                    m_storeLoading = false;
+                    m_storeUnavailable = false;
+                    m_storeUnavailableReason.clear();
+                    m_rawCatalog = packages;
+                    m_storeStatus = tr("%1 mods available on %2").arg(packages.size()).arg(source);
+                    emit storeChanged();
+                }
+                if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
+                    && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0) {
+                    m_setup.catalogSlug.clear();
+                    installSetupPackages(StoreClient::detectCoreLoaderPackages(packages));
                 }
             });
 
     connect(&m_store, &StoreClient::catalogUnavailable, this,
-            [this](const QString &, const QString &, const QString &reason) {
-                m_storeLoading = false;
-                m_storeUnavailable = true;
-                m_storeUnavailableReason = reason;
-                m_rawCatalog.clear();
-                m_storeStatus.clear();
-                emit storeChanged();
-                if (m_pendingAutoSetup) {
-                    m_pendingAutoSetup = false;
-                    setBusy(false);
-                    setStatus(reason, true);
+            [this](const QString &source, const QString &community, const QString &reason) {
+                if (isShown(source, community)) {
+                    m_storeLoading = false;
+                    m_storeUnavailable = true;
+                    m_storeUnavailableReason = reason;
+                    m_rawCatalog.clear();
+                    m_storeStatus.clear();
+                    emit storeChanged();
                 }
+                if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
+                    && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0)
+                    failSetup(reason);
             });
 
-    connect(&m_store, &StoreClient::catalogError, this, [this](const QString &, const QString &message) {
+    connect(&m_store, &StoreClient::catalogError, this, [this](const QString &source, const QString &message) {
         m_storeLoading = false;
         m_storeUnavailable = true;
         m_storeUnavailableReason = message;
         m_rawCatalog.clear();
         m_storeStatus.clear();
         emit storeChanged();
-        if (m_pendingAutoSetup) {
-            m_pendingAutoSetup = false;
-            setBusy(false);
-            setStatus(message, true);
-        }
+        if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty())
+            failSetup(message);
     });
 
     connect(&m_store, &StoreClient::downloadFinished, this, [this](const QString &destPath, const QVariantMap &ctx) {
         const QString kind = ctx.value("kind").toString();
         if (kind == "store_pkg") {
-            const GameEntry *g = selectedGame();
-            GameEntry targetGame = g ? *g : GameEntry();
+            m_downloading = false;
+            const GameEntry *g = gameById(ctx.value("gameId").toString());
+            const bool isSetup = ctx.value("isSetup").toBool();
+            if (!g) {
+                if (isSetup)
+                    failSetup(tr("That game is no longer in the list."));
+                processDownloadQueue();
+                return;
+            }
+            const GameEntry targetGame = *g;
             const QString prof = ctx.value("profile").toString();
             ModEntry hint;
             hint.id = ctx.value("fullName").toString();
@@ -100,55 +108,40 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             hint.dependencies = ctx.value("dependencies").toStringList();
 
             QString err;
-            if (m_deployer.installFromPath(targetGame, prof, destPath, hint, nullptr, &err)) {
-                m_deployer.deployProfile(targetGame, prof, m_autoPatchProton);
-                if (ctx.value("isSetup").toBool())
-                    markSetupCompleted(targetGame.id);
+            bool ok = m_deployer.installFromPath(targetGame, prof, destPath, hint, nullptr, &err);
+            if (ok) {
+                const DeployResult res = m_deployer.deployProfile(targetGame, prof, isSetup || m_autoPatchProton);
+                ok = res.ok;
+                err = res.message;
+            }
+            refreshGame(targetGame.id);
+            reloadCurrentGameState();
+            emit storeChanged();
+            if (isSetup) {
+                if (ok)
+                    m_setup.installed << hint.name;
+                else
+                    failSetup(err);
+            } else if (ok) {
                 setStatus(tr("Added and enabled %1 — ready to play!").arg(hint.name));
-                reloadCurrentGameState();
-                emit storeChanged();
             } else {
                 setStatus(err, true);
             }
             processDownloadQueue();
-        } else if (kind == "setup_bepinex") {
-            const GameEntry *g = selectedGame();
-            if (!g) {
-                setBusy(false);
-                return;
-            }
-            ModEntry hint;
-            hint.id = QStringLiteral("BepInEx-BepInEx");
-            hint.name = QStringLiteral("BepInEx");
-            hint.author = QStringLiteral("BepInEx");
-            hint.version = QStringLiteral("5.4.23.2");
-            hint.source = QStringLiteral("url");
-            hint.sourceRef = ctx.value("url").toString();
-            hint.description = QStringLiteral("Unity mod loader installed automatically by Modbox");
-
-            QString err;
-            if (m_deployer.installFromPath(*g, m_currentState.activeProfile, destPath, hint, nullptr, &err)) {
-                m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
-                markSetupCompleted(g->id);
-                reloadCurrentGameState();
-                setStatus(tr("BepInEx installed & Proton configured — %1 is ready for mods!").arg(g->title));
-            } else {
-                setStatus(err, true);
-            }
-            setBusy(false);
         } else if (kind == "url_mod") {
-            const GameEntry *g = selectedGame();
+            const GameEntry *g = gameById(ctx.value("gameId").toString());
             if (!g) {
                 setBusy(false);
                 return;
             }
+            const QString prof = ctx.value("profile").toString();
             QString err;
             ModEntry installed;
             ModEntry hint;
             hint.source = QStringLiteral("url");
             hint.sourceRef = ctx.value("url").toString();
-            if (m_deployer.installFromPath(*g, m_currentState.activeProfile, destPath, hint, &installed, &err)) {
-                m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+            if (m_deployer.installFromPath(*g, prof, destPath, hint, &installed, &err)) {
+                m_deployer.deployProfile(*g, prof, m_autoPatchProton);
                 setStatus(tr("Added and enabled %1 — ready to play!").arg(installed.name));
                 reloadCurrentGameState();
             } else {
@@ -156,7 +149,7 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             }
             setBusy(false);
         } else if (kind == "bundle_pull") {
-            const GameEntry *g = selectedGame();
+            const GameEntry *g = gameById(ctx.value("gameId").toString());
             if (!g) {
                 setBusy(false);
                 return;
@@ -173,7 +166,13 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
     });
 
     connect(&m_store, &StoreClient::downloadError, this, [this](const QString &, const QString &message, const QVariantMap &ctx) {
-        setStatus(tr("Download failed: %1").arg(message), true);
+        const QString text = tr("Download failed: %1").arg(message);
+        if (ctx.value("kind").toString() == "store_pkg")
+            m_downloading = false;
+        if (ctx.value("isSetup").toBool())
+            failSetup(text);
+        else
+            setStatus(text, true);
         if (ctx.value("kind").toString() == "store_pkg")
             processDownloadQueue();
         else
@@ -249,6 +248,41 @@ const GameEntry *Backend::selectedGame() const {
             return &g;
     }
     return nullptr;
+}
+
+const GameEntry *Backend::gameById(const QString &gameId) const {
+    for (const GameEntry &g : m_allGames) {
+        if (g.id == gameId)
+            return &g;
+    }
+    return nullptr;
+}
+
+// The list sorts games with mods first, so installing one moves rows: find the game again by id.
+void Backend::selectRow(const QString &gameId) {
+    const QList<GameEntry> list = filteredGames();
+    for (int i = 0; i < list.size(); ++i) {
+        if (list[i].id == gameId) {
+            m_selectedGameIndex = i;
+            return;
+        }
+    }
+}
+
+void Backend::refreshGame(const QString &gameId) {
+    const QString selected = selectedGameId();
+    for (GameEntry &entry : m_allGames) {
+        if (entry.id == gameId)
+            applyState(&entry, m_deployer.loadState(gameId));
+    }
+    selectRow(selected);
+}
+
+// A slow reply for a game the user has since left must not fill this game's mod list.
+bool Backend::isShown(const QString &source, const QString &community) const {
+    const GameEntry *g = selectedGame();
+    const QString shown = !g ? QString() : source == "nexus" ? g->nexusDomain : g->thunderstoreSlug;
+    return source == m_storeSource && community.compare(shown, Qt::CaseInsensitive) == 0;
 }
 
 QVariantList Backend::games() const {
@@ -336,30 +370,36 @@ bool Backend::needsDeploy() const {
     return m_currentState.needsDeploy();
 }
 
+bool Backend::profileHasLoader(const ProfileEntry &profile) {
+    return std::any_of(profile.mods.cbegin(), profile.mods.cend(), [](const ModEntry &m) {
+        return m.enabled && !StoreClient::loaderFamily(m.id).isEmpty();
+    });
+}
+
 bool Backend::modSetupReady() const {
     const GameEntry *g = selectedGame();
-    if (!g)
+    if (!g || !g->modsAvailable)
         return true;
-    if (!g->modsAvailable)
-        return true;
+
+    if (g->loaderType == "BepInEx" || g->loaderType == "Lovely") {
+        // While mods are paused, any pack that has the loader counts.
+        const bool vanilla = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0;
+        const bool installed = std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(),
+                                           [&](const ProfileEntry &p) {
+                                               return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p);
+                                           })
+                               || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
+                                   && QDir(g->installPath + "/BepInEx/core").exists());
+        // A loader that Proton ignores is not set up.
+        return installed && (vanilla || !m_protonReport.prefixExists || m_protonReport.effectiveOverrides.isEmpty()
+                             || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired);
+    }
+
     if (m_currentState.setupCompleted)
         return true;
-    // Also treat as ready if a core loader/framework is already installed and deployed.
-    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
-        for (const ModEntry &m : p->mods) {
-            if (!m.enabled)
-                continue;
-            const QString lower = (m.id + " " + m.name).toLower();
-            if (lower.contains("bepinex") || lower.contains("lovely") || lower.contains("steamodded")
-                || lower.contains("shimloader") || lower.contains("ue4ss")) {
-                return true;
-            }
-        }
-    }
     if (g->loaderType == "UnrealPak") {
         const QString paks = Deployer::findUnrealPaksDir(g->installPath);
-        if (!paks.isEmpty() && QDir(g->installPath + "/" + paks + "/~mods").exists())
-            return true;
+        return !paks.isEmpty() && QDir(g->installPath + "/" + paks + "/~mods").exists();
     }
     return false;
 }
@@ -368,18 +408,17 @@ QString Backend::modSetupSummary() const {
     const GameEntry *g = selectedGame();
     if (!g)
         return {};
-    if (!g->thunderstoreSlug.isEmpty()) {
-        if (g->loaderType == "Lovely")
-            return tr("Installs Lovely + Steamodded, wires Proton, and links your Mods folder in one click.");
+    if (g->loaderType == "Lovely")
+        return tr("Installs Lovely + Steamodded, wires Proton, and links your Mods folder in one click.");
+    if (!g->thunderstoreSlug.isEmpty())
         return tr("Automatically installs this game's required mod loader & dependencies and sets up Proton in one click.");
-    }
     if (g->loaderType == "BepInEx")
-        return tr("Downloads BepInEx, installs it cleanly, and configures Proton so mods load automatically.");
+        return tr("Installs the BepInEx version this game needs and configures Proton so mods load automatically.");
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
-        return tr("Creates the Unreal ~mods folder and configures Proton so any downloaded .pak mod works immediately.");
+        return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
     if (g->loaderType == "REDengine")
-        return tr("Prepares the game's mods folder and Proton settings so downloaded mods work out of the box.");
-    return tr("Prepares the mods folder and Linux/Proton settings so any dropped mod works automatically.");
+        return tr("Creates the game's mods folder, so downloaded mods work when you drop them here.");
+    return tr("This game has no standard mod loader. Modbox links the mods you drop here straight into the game folder.");
 }
 
 QVariantList Backend::mods() const {
@@ -567,55 +606,48 @@ void Backend::clearStatus() {
     emit statusChanged();
 }
 
+void Backend::applyState(GameEntry *g, const GameModState &st) {
+    g->activeProfile = st.activeProfile;
+    g->deployedProfile = st.deployedProfile;
+    if (!st.thunderstoreSlugOverride.isEmpty()) {
+        g->thunderstoreSlug = st.thunderstoreSlugOverride;
+        g->modsAvailable = true;
+        g->modHubLabel = g->nexusDomain.isEmpty() ? QStringLiteral("1-click mods") : QStringLiteral("1-click mods + Nexus");
+    }
+    if (!st.nexusDomainOverride.isEmpty()) {
+        g->nexusDomain = st.nexusDomainOverride;
+        g->modsAvailable = true;
+        if (g->thunderstoreSlug.isEmpty())
+            g->modHubLabel = QStringLiteral("Nexus Mods");
+    }
+    if (!st.loaderTypeOverride.isEmpty())
+        g->loaderType = st.loaderTypeOverride;
+    if (!st.customLaunchCommand.isEmpty())
+        g->customLaunchCommand = st.customLaunchCommand;
+    if (const ProfileEntry *p = st.findProfile(st.activeProfile)) {
+        g->totalModCount = p->mods.size();
+        g->enabledModCount = 0;
+        g->conflictCount = 0;
+        for (const ModEntry &m : p->mods) {
+            if (m.enabled)
+                ++g->enabledModCount;
+            if (!m.conflicts.isEmpty())
+                ++g->conflictCount;
+        }
+        if (g->totalModCount > 0)
+            g->modsAvailable = true;
+    }
+}
+
 void Backend::rescanGames() {
     const QString prevId = selectedGame() ? selectedGame()->id : QString();
     m_allGames = GameDiscovery::discoverAll(m_paths);
 
-    for (GameEntry &g : m_allGames) {
-        const GameModState st = m_deployer.loadState(g.id);
-        g.activeProfile = st.activeProfile;
-        g.deployedProfile = st.deployedProfile;
-        if (!st.thunderstoreSlugOverride.isEmpty()) {
-            g.thunderstoreSlug = st.thunderstoreSlugOverride;
-            g.modsAvailable = true;
-            g.modHubLabel = g.nexusDomain.isEmpty() ? QStringLiteral("1-click mods") : QStringLiteral("1-click mods + Nexus");
-        }
-        if (!st.nexusDomainOverride.isEmpty()) {
-            g.nexusDomain = st.nexusDomainOverride;
-            g.modsAvailable = true;
-            if (g.thunderstoreSlug.isEmpty())
-                g.modHubLabel = QStringLiteral("Nexus Mods");
-        }
-        if (!st.loaderTypeOverride.isEmpty())
-            g.loaderType = st.loaderTypeOverride;
-        if (!st.customLaunchCommand.isEmpty())
-            g.customLaunchCommand = st.customLaunchCommand;
-        if (const ProfileEntry *p = st.findProfile(st.activeProfile)) {
-            g.totalModCount = p->mods.size();
-            int enabled = 0, conflicts = 0;
-            for (const ModEntry &m : p->mods) {
-                if (m.enabled)
-                    ++enabled;
-                if (!m.conflicts.isEmpty())
-                    ++conflicts;
-            }
-            g.enabledModCount = enabled;
-            g.conflictCount = conflicts;
-            if (g.totalModCount > 0)
-                g.modsAvailable = true;
-        }
-    }
+    for (GameEntry &g : m_allGames)
+        applyState(&g, m_deployer.loadState(g.id));
 
-    const QList<GameEntry> list = filteredGames();
-    m_selectedGameIndex = list.isEmpty() ? -1 : 0;
-    if (!prevId.isEmpty()) {
-        for (int i = 0; i < list.size(); ++i) {
-            if (list[i].id == prevId) {
-                m_selectedGameIndex = i;
-                break;
-            }
-        }
-    }
+    m_selectedGameIndex = filteredGames().isEmpty() ? -1 : 0;
+    selectRow(prevId);
 
     reloadCurrentGameState();
     emit gamesChanged();
@@ -634,37 +666,10 @@ void Backend::reloadCurrentGameState() {
         return;
     }
 
-    m_currentState = m_deployer.loadState(g->id);
+    const QString gameId = g->id;
+    refreshGame(gameId);
+    m_currentState = m_deployer.loadState(gameId);
     const ProfileEntry *active = m_currentState.findProfile(m_currentState.activeProfile);
-
-    // Keep cached counts on m_allGames up to date for the sidebar.
-    for (GameEntry &entry : m_allGames) {
-        if (entry.id == g->id) {
-            entry.activeProfile = m_currentState.activeProfile;
-            entry.deployedProfile = m_currentState.deployedProfile;
-            if (!m_currentState.thunderstoreSlugOverride.isEmpty())
-                entry.thunderstoreSlug = m_currentState.thunderstoreSlugOverride;
-            if (!m_currentState.nexusDomainOverride.isEmpty())
-                entry.nexusDomain = m_currentState.nexusDomainOverride;
-            if (!m_currentState.loaderTypeOverride.isEmpty())
-                entry.loaderType = m_currentState.loaderTypeOverride;
-            if (!m_currentState.customLaunchCommand.isEmpty())
-                entry.customLaunchCommand = m_currentState.customLaunchCommand;
-            if (active) {
-                entry.totalModCount = active->mods.size();
-                int enabled = 0, conflicts = 0;
-                for (const ModEntry &m : active->mods) {
-                    if (m.enabled)
-                        ++enabled;
-                    if (!m.conflicts.isEmpty())
-                        ++conflicts;
-                }
-                entry.enabledModCount = enabled;
-                entry.conflictCount = conflicts;
-            }
-            break;
-        }
-    }
 
     m_protonReport = ProtonBridge::inspect(*selectedGame(),
                                            active ? *active : ProfileEntry{},
@@ -888,7 +893,7 @@ void Backend::installLocalMod(const QString &localPathOrUrl) {
         setStatus(tr("Downloading mod..."));
         const QString fileName = QFileInfo(QUrl(input).path()).fileName();
         const QString dest = m_deployer.dataRoot() + "/downloads/" + (fileName.isEmpty() ? QStringLiteral("download.zip") : fileName);
-        m_store.downloadToFile(input, dest, {{"kind", "url_mod"}, {"url", input}});
+        m_store.downloadToFile(input, dest, {{"kind", "url_mod"}, {"url", input}, {"gameId", g->id}, {"profile", m_currentState.activeProfile}});
         return;
     }
 
@@ -948,6 +953,7 @@ void Backend::launchOriginalGame() {
     if (!g)
         return;
     m_deployer.setActiveProfile(g->id, QStringLiteral("Vanilla"));
+    reloadCurrentGameState(); // launchCurrentGame deploys the profile held in memory
     launchCurrentGame();
 }
 
@@ -1062,7 +1068,7 @@ void Backend::handleNxmLink(const QString &nxmUrl) {
 
     auto locker = std::make_shared<QEventLoopLocker>();
     QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, domain, modId, fileId, locker]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, domain, modId, fileId, locker, gameId = selectedGameId(), profile = m_currentState.activeProfile]() {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             setBusy(false);
@@ -1078,7 +1084,7 @@ void Backend::handleNxmLink(const QString &nxmUrl) {
         const QString dlUrl = arr.first().toObject().value("URI").toString();
         const QString dest = m_deployer.dataRoot() + "/downloads/nexus-" + domain + "-" + modId + "-" + fileId + ".zip";
         setStatus(tr("Downloading Nexus mod #%1...").arg(modId));
-        m_store.downloadToFile(dlUrl, dest, {{"kind", "url_mod"}, {"url", dlUrl}});
+        m_store.downloadToFile(dlUrl, dest, {{"kind", "url_mod"}, {"url", dlUrl}, {"gameId", gameId}, {"profile", profile}});
     });
 }
 
@@ -1121,114 +1127,133 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
         setStatus(tr("Added and enabled %1 mods — ready to play!").arg(installedCount));
 }
 
-void Backend::markSetupCompleted(const QString &gameId) {
-    GameModState st = m_deployer.loadState(gameId);
-    st.setupCompleted = true;
-    m_deployer.saveState(st);
-}
-
-void Backend::finishThunderstoreAutoSetup(const QList<StorePackage> &packages) {
-    const GameEntry *g = selectedGame();
-    if (!g) {
-        setBusy(false);
-        return;
-    }
-    const QList<StorePackage> core = StoreClient::detectCoreLoaderPackages(packages);
-    if (core.isEmpty()) {
-        // No special loader package needed for this community — prepare folders & Proton and finish.
-        QDir().mkpath(g->installPath + "/mods");
-        m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
-        markSetupCompleted(g->id);
-        reloadCurrentGameState();
-        setBusy(false);
-        setStatus(tr("%1 is ready for mods!").arg(g->title));
-        return;
-    }
-
-    QSet<QString> alreadyInstalled;
-    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
-        for (const ModEntry &m : p->mods)
-            alreadyInstalled.insert(m.id.toLower());
-    }
-
-    int queued = 0;
-    QStringList names;
-    for (const StorePackage &pkg : core) {
-        names << pkg.name;
-        if (alreadyInstalled.contains(pkg.fullName.toLower()))
-            continue;
-        m_downloadQueue.append({*g, m_currentState.activeProfile, pkg});
-        ++queued;
-    }
-
-    markSetupCompleted(g->id);
-    if (queued == 0) {
-        m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
-        reloadCurrentGameState();
-        setBusy(false);
-        setStatus(tr("Setup already complete (%1) — ready to play!").arg(names.join(", ")));
-        return;
-    }
-
-    setBusy(true);
-    setStatus(tr("Installing core setup: %1...").arg(names.join(" + ")));
-    processDownloadQueue();
-}
-
 void Backend::runOneClickSetup() {
     const GameEntry *g = selectedGame();
-    if (!g)
+    if (!g || m_busy || !m_setup.gameId.isEmpty())
         return;
-
+    // Never put a mod loader into an online game: anti-cheat bans for it.
+    if (!g->modsAvailable) {
+        setStatus(tr("%1 has no mod support Modbox can set up.").arg(g->title), true);
+        return;
+    }
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
         m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
         reloadCurrentGameState();
+        g = selectedGame();
     }
 
-    // 1. Thunderstore games: auto-detect core loader/framework packages from the community dependency graph.
+    m_setup = {g->id, m_currentState.activeProfile, {}, {}};
+    setBusy(true);
+
+    const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
+    if (g->loaderType == "BepInEx" && unity.nativeLinux) {
+        failSetup(tr("%1 is running its Linux version, which these mods can't load into. In Steam, open "
+                     "Properties > Compatibility, force Proton, let it update, then run setup again.").arg(g->title));
+        return;
+    }
+    if ((g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
+        && Deployer::findUnrealPaksDir(g->installPath).isEmpty()) {
+        failSetup(tr("Couldn't find the Paks folder in %1, so there is nowhere to put mods.").arg(g->installPath));
+        return;
+    }
+
     if (!g->thunderstoreSlug.isEmpty()) {
-        if (!m_rawCatalog.isEmpty() && m_storeSource == "thunderstore") {
-            finishThunderstoreAutoSetup(m_rawCatalog);
-        } else {
-            m_pendingAutoSetup = true;
-            m_storeSource = QStringLiteral("thunderstore");
-            setBusy(true);
-            setStatus(tr("Checking required mod loaders for %1...").arg(g->title));
-            m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, false);
+        setStatus(tr("Checking required mod loaders for %1...").arg(g->title));
+        m_setup.catalogSlug = g->thunderstoreSlug;
+        m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, false);
+    } else if (g->loaderType == "BepInEx") {
+        const StorePackage loader = StoreClient::bepInExFor(unity);
+        if (loader.fullName.isEmpty())
+            failSetup(tr("Modbox has no mod loader that fits this version of %1.").arg(g->title));
+        else
+            installSetupPackages({loader});
+    } else {
+        finishSetup();
+    }
+}
+
+void Backend::installSetupPackages(const QList<StorePackage> &packages) {
+    const GameEntry *g = gameById(m_setup.gameId);
+    if (!g) {
+        failSetup(tr("That game is no longer in the list."));
+        return;
+    }
+    for (const StorePackage &pkg : packages) {
+        const QString family = StoreClient::loaderFamily(pkg.fullName);
+        if (!family.isEmpty() && !StoreClient::isSupportedLoader(family)) {
+            failSetup(tr("%1 mods need %2, which Modbox can't install yet.").arg(g->title, pkg.name));
+            return;
         }
-        return;
     }
 
-    // 2. Unity / BepInEx games without a Thunderstore community: fetch official BepInEx x64 directly.
-    if (g->loaderType == "BepInEx") {
-        setBusy(true);
-        setStatus(tr("Downloading BepInEx mod loader for %1...").arg(g->title));
-        const QString url = QStringLiteral("https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip");
-        const QString dest = m_deployer.dataRoot() + "/downloads/BepInEx_win_x64_5.4.23.2.zip";
-        m_store.downloadToFile(url, dest, {{"kind", "setup_bepinex"}, {"url", url}});
+    const GameModState state = m_deployer.loadState(g->id);
+    const ProfileEntry *profile = state.findProfile(m_setup.profile);
+    for (const StorePackage &listed : packages) {
+        const StorePackage pkg = StoreClient::installable(listed);
+        const ModEntry *have = nullptr;
+        if (profile) {
+            for (const ModEntry &m : profile->mods) {
+                if (m.id.compare(pkg.fullName, Qt::CaseInsensitive) == 0)
+                    have = &m;
+            }
+        }
+        if (have && !have->enabled)
+            m_deployer.setModEnabled(g->id, m_setup.profile, have->id, true);
+        if (have && have->version == pkg.latestVersion && QDir(have->stagingPath).exists())
+            m_setup.installed << pkg.name;
+        else
+            m_downloadQueue.append({*g, m_setup.profile, pkg, true});
+    }
+    processDownloadQueue();
+}
+
+void Backend::failSetup(const QString &message) {
+    m_downloadQueue.removeIf([](const QueuedDownload &job) { return job.isSetup; });
+    m_setup = {};
+    setBusy(m_downloading || !m_downloadQueue.isEmpty());
+    setStatus(message, true);
+}
+
+void Backend::finishSetup() {
+    const SetupRun run = m_setup;
+    const GameEntry *found = gameById(run.gameId);
+    if (!found) {
+        failSetup(tr("That game is no longer in the list."));
         return;
     }
+    const GameEntry game = *found;
+    const bool unreal = game.loaderType == "UnrealPak" || game.loaderType == "UE4SS";
+    if (unreal)
+        QDir().mkpath(game.installPath + "/" + Deployer::findUnrealPaksDir(game.installPath) + "/~mods");
+    else if (game.loaderType == "REDengine")
+        QDir().mkpath(game.installPath + (QDir(game.installPath + "/archive/pc").exists() ? "/archive/pc/mod" : "/mods"));
 
-    // 3. UnrealPak / UE4SS: create <Project>/Content/Paks/~mods and prepare Proton.
-    if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS") {
-        const QString paks = Deployer::findUnrealPaksDir(g->installPath);
-        if (!paks.isEmpty())
-            QDir().mkpath(g->installPath + "/" + paks + "/~mods");
-        m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
-        markSetupCompleted(g->id);
-        reloadCurrentGameState();
-        setStatus(tr("%1 is set up! Drop any .pak mod onto Modbox and click Play.").arg(g->title));
+    const DeployResult res = m_deployer.deployProfile(game, run.profile, true);
+    if (!res.ok) {
+        failSetup(res.message);
         return;
     }
+    GameModState state = m_deployer.loadState(game.id);
+    state.setupCompleted = true;
+    m_deployer.saveState(state);
 
-    // 4. REDengine (Witcher 3 / Cyberpunk 2077) & Generic / ASI / Recomp.
-    QDir().mkpath(g->installPath + "/mods");
-    if (g->loaderType == "REDengine" && QDir(g->installPath + "/archive/pc").exists())
-        QDir().mkpath(g->installPath + "/archive/pc/mod");
-    m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
-    markSetupCompleted(g->id);
+    m_setup = {};
+    setBusy(false);
+    refreshGame(game.id);
     reloadCurrentGameState();
-    setStatus(tr("%1 is ready for mods! Drop any downloaded mod file onto Modbox.").arg(g->title));
+
+    const ProfileEntry *profile = state.findProfile(run.profile);
+    const ProtonReport proton = ProtonBridge::inspect(game, profile ? *profile : ProfileEntry{}, m_deployer.dataRoot());
+    const QString loaders = run.installed.join(" + ");
+    if (!loaders.isEmpty() && !proton.effectiveOverrides.isEmpty() && !proton.prefixPatched && !proton.steamLaunchWired)
+        setStatus(tr("%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup "
+                     "again, or copy the launch option from Share & Settings into your launcher.").arg(loaders, game.title), true);
+    else if (!loaders.isEmpty())
+        setStatus(tr("%1 is set up with %2. Add mods, then click Play with Mods.").arg(game.title, loaders));
+    else if (unreal || game.loaderType == "REDengine" || game.loaderType == "Recomp")
+        setStatus(tr("%1 is ready for mods! Drop any downloaded mod file onto Modbox.").arg(game.title));
+    else
+        setStatus(tr("%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.").arg(game.title));
 }
 
 void Backend::installStorePackage(const QString &fullName) {
@@ -1258,7 +1283,7 @@ void Backend::installStorePackage(const QString &fullName) {
             && alreadyInstalled.contains(pkg.fullName.toLower())) {
             continue;
         }
-        m_downloadQueue.append({*g, m_currentState.activeProfile, pkg});
+        m_downloadQueue.append({*g, m_currentState.activeProfile, StoreClient::installable(pkg)});
         ++queued;
     }
     if (queued > 0) {
@@ -1269,10 +1294,16 @@ void Backend::installStorePackage(const QString &fullName) {
 }
 
 void Backend::processDownloadQueue() {
+    if (m_downloading)
+        return;
     if (m_downloadQueue.isEmpty()) {
-        setBusy(false);
+        if (!m_setup.gameId.isEmpty() && m_setup.catalogSlug.isEmpty())
+            finishSetup();
+        else
+            setBusy(!m_setup.gameId.isEmpty());
         return;
     }
+    m_downloading = true;
     const QueuedDownload job = m_downloadQueue.takeFirst();
     const QString dest = m_deployer.dataRoot() + "/downloads/" + Deployer::sanitizeModId(job.pkg.fullName + "-" + job.pkg.latestVersion) + ".zip";
     const QVariantMap ctx = {
@@ -1285,6 +1316,8 @@ void Backend::processDownloadQueue() {
         {"description", job.pkg.description},
         {"source", job.pkg.source},
         {"dependencies", job.pkg.dependencies},
+        {"gameId", job.game.id},
+        {"isSetup", job.isSetup},
     };
     setStatus(tr("Downloading %1 %2...").arg(job.pkg.name, job.pkg.latestVersion));
     m_store.downloadToFile(job.pkg.downloadUrl, dest, ctx);
@@ -1382,7 +1415,7 @@ void Backend::importUniversalPack(const QString &bundlePathOrUrl, const QString 
         setBusy(true);
         setStatus(tr("Pulling universal pack from LAN/URL..."));
         const QString dest = m_deployer.dataRoot() + "/downloads/pulled-pack.modbox.zip";
-        m_store.downloadToFile(input, dest, {{"kind", "bundle_pull"}, {"profile", targetProfileName}});
+        m_store.downloadToFile(input, dest, {{"kind", "bundle_pull"}, {"profile", targetProfileName}, {"gameId", g->id}});
         return;
     }
 

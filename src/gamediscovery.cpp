@@ -13,6 +13,7 @@
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QUuid>
+#include <QtEndian>
 
 namespace {
 
@@ -164,12 +165,15 @@ QString parseLutrisYamlField(const QString &yamlPath, const QString &fieldName) 
     QFile f(yamlPath);
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
-    const QRegularExpression re(QStringLiteral("^\\s*%1:\\s*(.+)$").arg(QRegularExpression::escape(fieldName)),
+    // YAML wraps long values: lines indented deeper than the key continue it.
+    const QRegularExpression re(QStringLiteral("^([ \\t]*)%1:[ \\t]*(\\S.*(?:\\n\\1[ \\t]+\\S.*)*)$")
+                                    .arg(QRegularExpression::escape(fieldName)),
                                 QRegularExpression::MultilineOption);
     const QRegularExpressionMatch m = re.match(QString::fromUtf8(f.readAll()));
     if (!m.hasMatch())
         return {};
-    QString val = m.captured(1).trimmed();
+    static const QRegularExpression foldRe(QStringLiteral("\\s*\\n\\s*"));
+    QString val = m.captured(2).trimmed().replace(foldRe, QStringLiteral(" "));
     if ((val.startsWith('\'') && val.endsWith('\'')) || (val.startsWith('"') && val.endsWith('"')))
         val = val.mid(1, val.size() - 2);
     return val;
@@ -179,6 +183,11 @@ QString resolveGameRootFromExeDir(const QString &exeDir) {
     QDir d(exeDir);
     if (!d.exists())
         return exeDir;
+    // Unreal's shipping exe is at <root>/<Project>/Binaries/Win64.
+    const QString unrealRoot = QDir::cleanPath(d.absoluteFilePath("../../.."));
+    if (d.dirName().startsWith("Win") && QDir::cleanPath(d.absoluteFilePath("..")).endsWith("/Binaries")
+        && d.exists("../../Content/Paks"))
+        return unrealRoot;
     // Walk up past Binaries/Win64 or bin/x64 or platform/steam if parent contains Engine/ or Content/Paks.
     QDir probe = d;
     for (int depth = 0; depth < 3; ++depth) {
@@ -242,6 +251,12 @@ QList<GameEntry> scanSteamShortcutsVdf(const QString &steamRoot, const QStringLi
         const QStringList names = extractAll("appname");
         const QStringList dirs = extractAll("startdir");
         const QStringList exes = extractAll("exe");
+        // Steam keeps a shortcut's Proton prefix under its 32-bit id, stored as 0x02 appid\0 <int32>.
+        QList<quint32> ids;
+        const QByteArray idKey("\x02" "appid\0", 7);
+        const QByteArray lowered = raw.toLower();
+        for (qsizetype at = lowered.indexOf(idKey); at >= 0 && at + 11 <= raw.size(); at = lowered.indexOf(idKey, at + 11))
+            ids << qFromLittleEndian<quint32>(raw.constData() + at + 7);
         const int count = std::min(names.size(), std::min(dirs.size(), exes.size()));
         for (int i = 0; i < count; ++i) {
             QString title = names[i].trimmed();
@@ -263,7 +278,8 @@ QList<GameEntry> scanSteamShortcutsVdf(const QString &steamRoot, const QStringLi
             g.installPath = installDir;
             g.executable = exe;
             g.isProton = exe.endsWith(".exe", Qt::CaseInsensitive);
-            Q_UNUSED(libraries);
+            if (g.isProton && ids.size() == names.size())
+                g.protonPrefix = findProtonPrefix(libraries, QString::number(ids[i]));
             GameDiscovery::enrichMetadata(&g);
             results.append(g);
         }
@@ -405,9 +421,73 @@ QString GameDiscovery::detectLoaderType(const QString &installPath, const QStrin
     return QStringLiteral("Generic");
 }
 
+QString GameDiscovery::resolveGameRoot(const QString &installPath) {
+    auto hasExe = [](const QString &path) {
+        return !QDir(path).entryList({"*.exe"}, QDir::Files).isEmpty();
+    };
+    // Unreal and Unity folders are recognisable even when the exe sits deeper.
+    auto looksLikeGame = [&](const QString &path) {
+        const QDir dir(path);
+        if (hasExe(path) || dir.exists("Engine") || !dir.entryList({"*_Data"}, QDir::Dirs).isEmpty())
+            return true;
+        const QStringList subs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        return std::any_of(subs.cbegin(), subs.cend(), [&](const QString &sub) { return dir.exists(sub + "/Content/Paks"); });
+    };
+    QString root = installPath;
+    for (int depth = 0; depth < 2; ++depth) {
+        if (looksLikeGame(root))
+            return root;
+        QStringList candidates;
+        for (const QString &sub : QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString lower = sub.toLower();
+            if (lower.contains("redist") || lower == "support" || lower == "directx" || lower == "engine"
+                || lower == "bin" || lower == "binaries")
+                continue;
+            if (hasExe(root + "/" + sub))
+                candidates << sub;
+        }
+        // More than one folder with programs in it is ambiguous, so leave the path alone.
+        if (candidates.size() != 1)
+            return root;
+        root += "/" + candidates.first();
+    }
+    return root;
+}
+
+UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
+    UnityBuild build;
+    const QDir root(gameRoot);
+    for (const QString &dataDir : root.entryList({"*_Data"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString base = dataDir.left(dataDir.size() - 5);
+        for (const QString &name : {base + ".exe", base + ".x86_64", base + ".x86", base}) {
+            QFile exe(root.filePath(name));
+            if (!QFileInfo(exe).isFile() || !exe.open(QIODevice::ReadOnly))
+                continue;
+            build.isUnity = true;
+            const QByteArray head = exe.read(4096);
+            if (head.startsWith("\x7f" "ELF")) {
+                // Native Linux builds can still be named .exe, so trust the header.
+                build.nativeLinux = true;
+                build.is32Bit = head.size() > 4 && head[4] == 1;
+            } else if (head.startsWith("MZ") && head.size() >= 64) {
+                const quint32 pe = qFromLittleEndian<quint32>(head.constData() + 60);
+                if (pe + 6 <= quint32(head.size()) && head.mid(pe, 4) == QByteArray("PE\0\0", 4))
+                    build.is32Bit = qFromLittleEndian<quint16>(head.constData() + pe + 4) == 0x014c;
+            }
+            build.il2cpp = QDir(root.filePath(dataDir + "/il2cpp_data")).exists()
+                           || root.exists("GameAssembly.dll") || root.exists("GameAssembly.so");
+            return build;
+        }
+    }
+    return build;
+}
+
 void GameDiscovery::enrichMetadata(GameEntry *game) {
     if (!game)
         return;
+
+    if (game->loaderType != "SwitchMod" && game->loaderType != "Emulator" && game->loaderType != "Recomp")
+        game->installPath = resolveGameRoot(game->installPath);
 
     const auto &byId = knownBySteamAppId();
     const auto &byTitle = knownByNormalizedTitle();
