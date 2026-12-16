@@ -87,7 +87,11 @@ Item {
                 visible: backend.storeSource === "nexus"
                 text: qsTr("Back")
                 Material.roundedScale: theme.radius
-                onClicked: backend.storeSource = "thunderstore"
+                onClicked: {
+                    backend.storeSource = "thunderstore"
+                    if (page.hasDirectStore)
+                        backend.refreshStore(false)
+                }
             }
 
             TextField {

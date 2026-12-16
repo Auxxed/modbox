@@ -77,7 +77,7 @@ signals:
     void communitiesReady(const QList<ThunderstoreCommunity> &communities);
     void catalogReady(const QString &source, const QString &community, const QList<StorePackage> &packages);
     void catalogUnavailable(const QString &source, const QString &community, const QString &reason);
-    void catalogError(const QString &source, const QString &message);
+    void catalogError(const QString &source, const QString &community, const QString &message);
     void downloadFinished(const QString &destPath, const QVariantMap &context);
     void downloadError(const QString &url, const QString &message, const QVariantMap &context);
 

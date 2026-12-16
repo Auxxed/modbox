@@ -16,7 +16,7 @@
 * **Thunderstore + Nexus + Local / URL**: Built-in Thunderstore v1 catalog browser with **recursive dependency resolution**, Nexus Mods v1 support (with locally stored personal API key), and local `.zip` / `.7z` / `.rar` / `.pak` / `.dll` / `.asi` / folder / URL installs.
 * **Structured `.cfg` / `.ini` config editor**: Edit BepInEx and mod configs with live switches and fields while preserving comments via atomic `QSaveFile` saves.
 * **Universal Friend Packs + r2modman/Gale Codes + LAN Wi-Fi Share**:
-  * Export **r2modman / Gale profile codes** (`#r2modman` / Thunderstore `legacyprofile`). Importing a code creates the pack but doesn't download its mods yet.
+  * Export and import **r2modman / Gale profile codes** (`#r2modman` / Thunderstore `legacyprofile`) and `.r2z` packs, automatically downloading listed mods, applying enabled/disabled states, restoring bundled configs, and deploying.
   * Export self-contained **`.modbox.zip` bundles** that include local/recomp mods, configs, and Proton DLL overrides — not just Thunderstore packages.
   * Spin up an ephemeral **LAN Wi-Fi HTTP share** in one click so friends or your Steam Deck/HTPC can pull the exact pack directly.
 * **Headless CLI + Omarchy Bar Widget (`auxxed.modbox`)**: Drive everything from scripts, `couch-command`, or the bundled Omarchy bar profile switcher plugin.

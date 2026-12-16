@@ -21,6 +21,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include "backend.h"
@@ -774,6 +775,275 @@ private slots:
         QVERIFY(!backend.busy());
         QVERIFY(backend.statusError());
         QCOMPARE(QDir(game).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
+    }
+
+    void staleCatalogErrorDoesNotWipeSelectedGame() {
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 1));
+        const auto restoreProxy = qScopeGuard([] { QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy); });
+
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"),
+                      "[{\"name\":\"AlphaMod\",\"full_name\":\"Me-AlphaMod\",\"owner\":\"Me\",\"versions\":"
+                      "[{\"version_number\":\"1.0.0\",\"dependencies\":[],\"download_url\":\"http://127.0.0.1:1/x\"}]}]"));
+        QVERIFY(QDir().mkpath(dir.filePath("games/Alpha")));
+        QVERIFY(QDir().mkpath(dir.filePath("games/Beta")));
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("games/Alpha"), "BepInEx", "alpha", "", ""));
+        QVERIFY(backend.addCustomGame("Beta", dir.filePath("games/Beta"), "BepInEx", "beta", "", ""));
+
+        // Start a network fetch for Beta (which will fail asynchronously via the closed proxy),
+        // then immediately switch to Alpha and display its cached catalog.
+        backend.selectGameById("custom-beta");
+        backend.refreshStore(true);
+        backend.selectGameById("custom-alpha");
+        backend.refreshStore(false);
+        QCOMPARE(backend.storePackages().size(), 1);
+
+        // Drain the event loop so Beta's catalogError fires; Alpha's catalog must remain intact.
+        QTest::qWait(250);
+        QCOMPARE(backend.selectedGameId(), QString("custom-alpha"));
+        QCOMPARE(backend.storePackages().size(), 1);
+        QCOMPARE(backend.storePackages().first().toMap().value("name").toString(), QString("AlphaMod"));
+        QVERIFY(!backend.storeUnavailable());
+        QVERIFY(!backend.storeLoading());
+    }
+
+    void r2ModmanImportDownloadsModsRestoresConfigsAndHonorsEnabledFlags() {
+        QTemporaryDir dir;
+        const QString alphaDir = dir.filePath("games/Alpha");
+        const QString betaDir = dir.filePath("games/Beta");
+        QVERIFY(QDir().mkpath(alphaDir));
+        QVERIFY(QDir().mkpath(betaDir));
+
+        // Build two tiny mod zips served from a local HTTP server.
+        QVERIFY(write(dir.filePath("srcA/plugins/ModA.dll"), "MOD_A"));
+        QVERIFY(write(dir.filePath("srcB/plugins/ModB.dll"), "MOD_B"));
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("modA.zip"), "-C", dir.filePath("srcA"), "."}), 0);
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("modB.zip"), "-C", dir.filePath("srcB"), "."}), 0);
+        QFile fA(dir.filePath("modA.zip")), fB(dir.filePath("modB.zip"));
+        QVERIFY(fA.open(QIODevice::ReadOnly) && fB.open(QIODevice::ReadOnly));
+        const QByteArray bytesA = fA.readAll();
+        const QByteArray bytesB = fB.readAll();
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &bytesA, &bytesB] {
+                const QByteArray req = socket->readAll();
+                const QByteArray body = req.startsWith("GET /modA") ? bytesA : bytesB;
+                QTimer::singleShot(50, socket, [socket, body] {
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size())
+                                  + "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            });
+        });
+
+        const QByteArray baseUrl = "http://127.0.0.1:" + QByteArray::number(server.serverPort());
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"),
+                      "[{\"name\":\"ModA\",\"full_name\":\"Dev-ModA\",\"owner\":\"Dev\",\"versions\":[{\"version_number\":\"1.0.0\",\"dependencies\":[],\"download_url\":\""
+                          + baseUrl + "/modA.zip\"}]},"
+                          "{\"name\":\"ModB\",\"full_name\":\"Dev-ModB\",\"owner\":\"Dev\",\"versions\":[{\"version_number\":\"2.1.0\",\"dependencies\":[],\"download_url\":\""
+                          + baseUrl + "/modB.zip\"}]}]"));
+
+        // Build an .r2z payload with quoted profile name, one enabled mod, one disabled mod, and a bundled config.
+        QVERIFY(write(dir.filePath("r2src/export.r2x"),
+                      "profileName: \"Friends Pack\"\n"
+                      "mods:\n"
+                      "  - name: Dev-ModA\n"
+                      "    version:\n"
+                      "      major: 1\n"
+                      "      minor: 0\n"
+                      "      patch: 0\n"
+                      "    enabled: true\n"
+                      "  - name: Dev-ModB\n"
+                      "    version:\n"
+                      "      major: 2\n"
+                      "      minor: 1\n"
+                      "      patch: 0\n"
+                      "    enabled: false\n"));
+        QVERIFY(write(dir.filePath("r2src/config/dev.moda.cfg"), "[General]\nEnabled = true\n"));
+        QCOMPARE(QProcess::execute("bsdtar", {"-acf", dir.filePath("pack.r2z"), "-C", dir.filePath("r2src"), "."}), 0);
+        QFile r2File(dir.filePath("pack.r2z"));
+        QVERIFY(r2File.open(QIODevice::ReadOnly));
+        const QString payload = QStringLiteral("#r2modman\n") + QString::fromLatin1(r2File.readAll().toBase64());
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", alphaDir, "BepInEx", "alpha", "", ""));
+        QVERIFY(backend.addCustomGame("Beta", betaDir, "BepInEx", "", "", ""));
+
+        backend.selectGameById("custom-alpha");
+        backend.importR2ModmanCode(payload);
+        QVERIFY(backend.busy());
+        // Switch away mid-import: mods and configs must still land in Alpha, never Beta.
+        backend.selectGameById("custom-beta");
+        QTRY_VERIFY(!backend.busy());
+
+        QVERIFY(QFileInfo::exists(alphaDir + "/BepInEx/plugins/ModA.dll"));
+        QVERIFY(!QFileInfo::exists(alphaDir + "/BepInEx/plugins/ModB.dll"));
+        QVERIFY(QFileInfo::exists(alphaDir + "/BepInEx/config/dev.moda.cfg"));
+        QVERIFY(!QFileInfo::exists(betaDir + "/BepInEx/plugins/ModA.dll"));
+
+        Deployer checkDeployer(dir.filePath("data"));
+        const GameModState st = checkDeployer.loadState("custom-alpha");
+        QCOMPARE(st.activeProfile, QString("Friends Pack"));
+        const ProfileEntry *prof = st.findProfile("Friends Pack");
+        QVERIFY(prof);
+        QCOMPARE(prof->mods.size(), 2);
+        QVERIFY(prof->mods[0].enabled);
+        QVERIFY(!prof->mods[1].enabled);
+    }
+
+    void deployRevertsProtonOverridesWhenLastInjectorIsDisabled() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("game");
+        const QString pfx = dir.filePath("pfx");
+        const QString userReg = pfx + "/user.reg";
+        QVERIFY(QDir().mkpath(gameDir));
+        QVERIFY(write(userReg,
+                      "WINE REGISTRY Version 2\n\n"
+                      "[Software\\\\Wine\\\\DllOverrides] 1700000000\n"
+                      "\"existing\"=\"native\"\n"));
+
+        GameEntry game;
+        game.id = "custom-proton-revert";
+        game.title = "Proton Revert Test";
+        game.installPath = gameDir;
+        game.protonPrefix = pfx;
+        game.isProton = true;
+        game.loaderType = "BepInEx";
+
+        const QString loaderSrc = dir.filePath("loader");
+        QVERIFY(write(loaderSrc + "/winhttp.dll", "DLL"));
+        QVERIFY(write(loaderSrc + "/doorstop_config.ini", "enabled=true\n"));
+        QVERIFY(write(loaderSrc + "/BepInEx/core/BepInEx.dll", "CORE"));
+
+        Deployer deployer(dir.filePath("data"));
+        ModEntry hint;
+        hint.id = "BepInEx-BepInExPack";
+        QVERIFY(deployer.installFromPath(game, "Default", loaderSrc, hint));
+        QVERIFY(deployer.deployProfile(game, "Default", true).ok);
+        QVERIFY(ProtonBridge::isUserRegPatched(userReg, {"winhttp=n,b"}));
+
+        // Disabling the last DLL-injecting mod and redeploying must revert Modbox's override
+        // while keeping the user's pre-existing override intact.
+        QVERIFY(deployer.setModEnabled(game.id, "Default", "BepInEx-BepInExPack", false));
+        QVERIFY(deployer.deployProfile(game, "Default", true).ok);
+        QVERIFY(!ProtonBridge::isUserRegPatched(userReg, {"winhttp=n,b"}));
+        QFile f(userReg);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString regText = QString::fromUtf8(f.readAll());
+        QVERIFY(regText.contains("\"existing\"=\"native\""));
+        QVERIFY(!regText.contains("\"winhttp\"=\"native,builtin\""));
+    }
+
+    void steamShortcutsVdfPreservesPerEntryAppIdWhenFieldsMissing() {
+        QTemporaryDir dir;
+        const QString steam = dir.filePath("steam");
+        const QString game0 = dir.filePath("games/NoIdGame");
+        const QString game1 = dir.filePath("games/WithIdGame");
+        QVERIFY(QDir().mkpath(game0));
+        QVERIFY(QDir().mkpath(game1));
+        QVERIFY(write(game0 + "/NoId.exe", "MZ"));
+        QVERIFY(write(game1 + "/WithId.exe", "MZ"));
+        const quint32 appId1 = 3001234567U;
+        const QString pfx1 = steam + "/steamapps/compatdata/" + QString::number(appId1) + "/pfx";
+        QVERIFY(QDir().mkpath(pfx1));
+        QVERIFY(write(pfx1 + "/user.reg", "WINE REGISTRY Version 2\n"));
+        QVERIFY(write(steam + "/steamapps/libraryfolders.vdf",
+                      "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"" + steam.toUtf8() + "\"\n\t}\n}\n"));
+
+        // Construct binary shortcuts.vdf: entry "0" has no appid; entry "1" has appid + nested tags map.
+        QByteArray vdf;
+        auto addStr = [&](const QByteArray &k, const QByteArray &v) {
+            vdf.append('\x01').append(k).append('\x00').append(v).append('\x00');
+        };
+        vdf.append('\x00').append("shortcuts").append('\x00');
+        vdf.append('\x00').append("0").append('\x00');
+        addStr("AppName", "NoIdGame");
+        addStr("Exe", "\"" + (game0 + "/NoId.exe").toUtf8() + "\"");
+        addStr("StartDir", "\"" + game0.toUtf8() + "\"");
+        vdf.append('\x08');
+        vdf.append('\x00').append("1").append('\x00');
+        vdf.append('\x02').append("appid").append('\x00');
+        char idBytes[4];
+        qToLittleEndian(appId1, idBytes);
+        vdf.append(idBytes, 4);
+        addStr("AppName", "WithIdGame");
+        addStr("Exe", "\"" + (game1 + "/WithId.exe").toUtf8() + "\"");
+        addStr("StartDir", "\"" + game1.toUtf8() + "\"");
+        vdf.append('\x00').append("tags").append('\x00');
+        addStr("0", "favorite");
+        vdf.append('\x08');
+        vdf.append('\x08');
+        vdf.append('\x08');
+        vdf.append('\x08');
+        QVERIFY(write(steam + "/userdata/12345/config/shortcuts.vdf", vdf));
+
+        const QList<GameEntry> games = GameDiscovery::scanSteam(steam);
+        QCOMPARE(games.size(), 2);
+        bool sawWithId = false;
+        for (const GameEntry &g : games) {
+            if (g.title == "WithIdGame") {
+                sawWithId = true;
+                QCOMPARE(g.protonPrefix, pfx1);
+            }
+        }
+        QVERIFY(sawWithId);
+    }
+
+    void universalBundleRestoresConfigsAndUe4ssChecksReadiness() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("bepinex-game");
+        QVERIFY(write(gameDir + "/BepInEx/config/custom.cfg", "[Main]\nScale = 2.5\n"));
+
+        GameEntry game;
+        game.id = "custom-cfgtest";
+        game.title = "Cfg Test";
+        game.installPath = gameDir;
+        game.loaderType = "BepInEx";
+
+        const QString modDir = dir.filePath("mod1");
+        QVERIFY(write(modDir + "/plugins/TestMod.dll", "DLL"));
+
+        Deployer deployer(dir.filePath("data"));
+        ModEntry hint;
+        hint.id = "me-TestMod";
+        hint.name = "TestMod";
+        QVERIFY(deployer.installFromPath(game, "Default", modDir, hint));
+        const GameModState st = deployer.loadState(game.id);
+        const QString bundlePath = dir.filePath("pack.modbox.zip");
+        QString err;
+        QVERIFY2(PackSync::exportUniversalBundleZip(game, *st.findProfile("Default"), deployer, bundlePath, &err),
+                 qPrintable(err));
+
+        // Overwrite local config and verify importing the universal bundle restores the bundled config.
+        QVERIFY(write(gameDir + "/BepInEx/config/custom.cfg", "[Main]\nScale = 1.0\n"));
+        QString summary;
+        QVERIFY2(PackSync::importUniversalBundle(game, "Restored", bundlePath, deployer, &summary, &err), qPrintable(err));
+        QFile cfg(gameDir + "/BepInEx/config/custom.cfg");
+        QVERIFY(cfg.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(cfg.readAll()).contains("Scale = 2.5"));
+
+        // UE4SS readiness checks both loader files and Proton wiring when a prefix exists.
+        const QString ueDir = dir.filePath("ue-game");
+        QVERIFY(QDir().mkpath(ueDir + "/Pal/Content/Paks"));
+        QVERIFY(QDir().mkpath(ueDir + "/Pal/Binaries/Win64"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data2"), true);
+        QVERIFY(backend.addCustomGame("UE Game", ueDir, "UE4SS", "", "uegame", ""));
+        QVERIFY(!backend.modSetupReady());
+        QVERIFY(write(ueDir + "/Pal/Binaries/Win64/dwmapi.dll", "PROXY"));
+        QVERIFY(write(ueDir + "/Pal/Binaries/Win64/ue4ss/UE4SS.dll", "CORE"));
+        backend.rescanGames();
+        QVERIFY(backend.modSetupReady());
     }
 
     void configEditorParsesAndSavesPreservingComments() {

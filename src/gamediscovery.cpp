@@ -1,5 +1,6 @@
 #include "gamediscovery.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -14,6 +15,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <QtEndian>
+#include <functional>
 
 namespace {
 
@@ -116,28 +118,38 @@ QString normalizeTitleKey(const QString &title) {
 }
 
 const QHash<QString, QString> &cachedThunderstoreCommunities() {
-    // On the first run the list is still downloading, so keep looking until it is there.
+    // Reload when the cache file appears or is refreshed.
     static QHash<QString, QString> map;
-    if (!map.isEmpty())
-        return map;
+    static QString cachedPath;
+    static QDateTime cachedMtime;
 
     const QStringList candidates = {
         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/cache/thunderstore-communities.json",
         QDir::homePath() + "/.local/share/modbox/cache/thunderstore-communities.json",
     };
     for (const QString &path : candidates) {
+        const QFileInfo fi(path);
+        if (!fi.exists())
+            continue;
+        if (path == cachedPath && fi.lastModified() == cachedMtime && !map.isEmpty())
+            return map;
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly))
             continue;
+        QHash<QString, QString> parsed;
         for (const QJsonValue &v : QJsonDocument::fromJson(f.readAll()).array()) {
             const QJsonObject obj = v.toObject();
             const QString id = obj.value("identifier").toString();
             const QString name = obj.value("name").toString();
             if (!id.isEmpty() && !name.isEmpty())
-                map.insert(normalizeTitleKey(name), id);
+                parsed.insert(normalizeTitleKey(name), id);
         }
-        if (!map.isEmpty())
+        if (!parsed.isEmpty()) {
+            map = std::move(parsed);
+            cachedPath = path;
+            cachedMtime = fi.lastModified();
             break;
+        }
     }
     return map;
 }
@@ -214,6 +226,101 @@ QString findLutrisYaml(const QString &lutrisDbPath, const QString &configPath) {
     return {};
 }
 
+struct ShortcutRecord {
+    QString appName;
+    QString startDir;
+    QString exe;
+    bool hasAppId = false;
+    quint32 appId = 0;
+};
+
+// Parse Steam's binary VDF shortcuts.vdf per entry so a missing field on one shortcut never shifts others.
+QList<ShortcutRecord> parseBinaryShortcutsVdf(const QByteArray &raw) {
+    QList<ShortcutRecord> records;
+    qsizetype pos = 0;
+    auto readCString = [&](QByteArray *out) -> bool {
+        const qsizetype nul = raw.indexOf('\x00', pos);
+        if (nul < 0)
+            return false;
+        if (out)
+            *out = raw.mid(pos, nul - pos);
+        pos = nul + 1;
+        return true;
+    };
+
+    std::function<bool(int, ShortcutRecord *)> readMap = [&](int depth, ShortcutRecord *rec) -> bool {
+        while (pos < raw.size()) {
+            const quint8 type = static_cast<quint8>(raw[pos++]);
+            if (type == 0x08) // End of current map
+                return true;
+            QByteArray key;
+            if (!readCString(&key))
+                return false;
+            const QByteArray keyLower = key.toLower();
+            switch (type) {
+            case 0x00: { // Nested map
+                if (depth == 0 && keyLower == "shortcuts") {
+                    if (!readMap(depth + 1, nullptr))
+                        return false;
+                } else if (depth == 1) {
+                    ShortcutRecord entry;
+                    if (!readMap(depth + 1, &entry))
+                        return false;
+                    records.append(entry);
+                } else {
+                    if (!readMap(depth + 1, nullptr))
+                        return false;
+                }
+                break;
+            }
+            case 0x01: { // UTF-8 string
+                QByteArray val;
+                if (!readCString(&val))
+                    return false;
+                if (rec) {
+                    if (keyLower == "appname")
+                        rec->appName = QString::fromUtf8(val);
+                    else if (keyLower == "startdir")
+                        rec->startDir = QString::fromUtf8(val);
+                    else if (keyLower == "exe")
+                        rec->exe = QString::fromUtf8(val);
+                }
+                break;
+            }
+            case 0x02: { // 32-bit little-endian integer
+                if (pos + 4 > raw.size())
+                    return false;
+                const quint32 num = qFromLittleEndian<quint32>(raw.constData() + pos);
+                pos += 4;
+                if (rec && keyLower == "appid") {
+                    rec->hasAppId = true;
+                    rec->appId = num;
+                }
+                break;
+            }
+            case 0x03:
+            case 0x04:
+            case 0x06:
+                if (pos + 4 > raw.size())
+                    return false;
+                pos += 4;
+                break;
+            case 0x07:
+                if (pos + 8 > raw.size())
+                    return false;
+                pos += 8;
+                break;
+            default:
+                return false;
+            }
+        }
+        return true;
+    };
+
+    readMap(0, nullptr);
+    return records;
+}
+
 QList<GameEntry> scanSteamShortcutsVdf(const QString &steamRoot, const QStringList &libraries) {
     QList<GameEntry> results;
     QDir userdata(steamRoot + "/userdata");
@@ -224,43 +331,11 @@ QList<GameEntry> scanSteamShortcutsVdf(const QString &steamRoot, const QStringLi
         QFile f(userdata.filePath(uid + "/config/shortcuts.vdf"));
         if (!f.open(QIODevice::ReadOnly))
             continue;
-        const QByteArray raw = f.readAll();
-        // Binary VDF stores string fields as 0x01 <Key>\0 <Value>\0.
-        auto extractAll = [&](const QByteArray &keyLower) {
-            QStringList vals;
-            int pos = 0;
-            while (pos < raw.size()) {
-                const int idx = raw.indexOf('\x01', pos);
-                if (idx < 0)
-                    break;
-                const int keyEnd = raw.indexOf('\x00', idx + 1);
-                if (keyEnd < 0)
-                    break;
-                const QByteArray key = raw.mid(idx + 1, keyEnd - idx - 1).toLower();
-                const int valEnd = raw.indexOf('\x00', keyEnd + 1);
-                if (valEnd < 0)
-                    break;
-                if (key == keyLower)
-                    vals << QString::fromUtf8(raw.mid(keyEnd + 1, valEnd - keyEnd - 1));
-                pos = valEnd + 1;
-            }
-            return vals;
-        };
-
-        const QStringList names = extractAll("appname");
-        const QStringList dirs = extractAll("startdir");
-        const QStringList exes = extractAll("exe");
-        // Steam keeps a shortcut's Proton prefix under its 32-bit id, stored as 0x02 appid\0 <int32>.
-        QList<quint32> ids;
-        const QByteArray idKey("\x02" "appid\0", 7);
-        const QByteArray lowered = raw.toLower();
-        for (qsizetype at = lowered.indexOf(idKey); at >= 0 && at + 11 <= raw.size(); at = lowered.indexOf(idKey, at + 11))
-            ids << qFromLittleEndian<quint32>(raw.constData() + at + 7);
-        const int count = std::min(names.size(), std::min(dirs.size(), exes.size()));
-        for (int i = 0; i < count; ++i) {
-            QString title = names[i].trimmed();
-            QString startDir = dirs[i].trimmed();
-            QString exe = exes[i].trimmed();
+        const QList<ShortcutRecord> shortcuts = parseBinaryShortcutsVdf(f.readAll());
+        for (const ShortcutRecord &sc : shortcuts) {
+            const QString title = sc.appName.trimmed();
+            QString startDir = sc.startDir.trimmed();
+            QString exe = sc.exe.trimmed();
             startDir.remove('"');
             exe.remove('"');
             if (title.isEmpty())
@@ -277,8 +352,8 @@ QList<GameEntry> scanSteamShortcutsVdf(const QString &steamRoot, const QStringLi
             g.installPath = installDir;
             g.executable = exe;
             g.isProton = exe.endsWith(".exe", Qt::CaseInsensitive);
-            if (g.isProton && ids.size() == names.size())
-                g.protonPrefix = findProtonPrefix(libraries, QString::number(ids[i]));
+            if (g.isProton && sc.hasAppId)
+                g.protonPrefix = findProtonPrefix(libraries, QString::number(sc.appId));
             GameDiscovery::enrichMetadata(&g);
             results.append(g);
         }

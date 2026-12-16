@@ -173,10 +173,13 @@ bool PackSync::exportUniversalBundleZip(const GameEntry &game,
         copyFilesToDir(m.stagingPath, temp.filePath("staged/" + m.id));
     }
 
-    // Bundle modified config files.
+    // Bundle modified config files, preserving their relative path inside the game folder.
     const QStringList configs = ConfigEditor::discoverConfigFiles(game, profile);
+    const QDir gameDir(game.installPath);
     for (const QString &cfg : configs) {
-        const QString rel = QFileInfo(cfg).fileName();
+        QString rel = QDir::cleanPath(gameDir.relativeFilePath(cfg));
+        if (rel.isEmpty() || rel.startsWith("..") || QDir::isAbsolutePath(rel))
+            rel = QStringLiteral("BepInEx/config/") + QFileInfo(cfg).fileName();
         const QString dst = temp.filePath("configs/" + rel);
         QDir().mkpath(QFileInfo(dst).absolutePath());
         QFile::copy(cfg, dst);
@@ -270,6 +273,10 @@ bool PackSync::importUniversalBundle(const GameEntry &game,
         }
     }
 
+    int configsRestored = 0;
+    if (isZip && QDir(temp.filePath("configs")).exists())
+        configsRestored = restoreConfigsFromDir(temp.filePath("configs"), game.installPath);
+
     // Apply DLL overrides from snapshot onto the profile.
     state = deployer.loadState(game.id);
     if (ProfileEntry *p = state.findProfile(profileName)) {
@@ -283,12 +290,69 @@ bool PackSync::importUniversalBundle(const GameEntry &game,
     }
 
     if (summaryOut) {
+        QStringList extras;
+        if (configsRestored > 0)
+            extras << QStringLiteral("%1 config(s) restored").arg(configsRestored);
+        if (remoteListed > 0)
+            extras << QStringLiteral("%1 remote references").arg(remoteListed);
         *summaryOut = QStringLiteral("Imported profile '%1': %2 mods restored directly%3.")
                           .arg(profileName)
                           .arg(stagedRestored)
-                          .arg(remoteListed > 0 ? QStringLiteral(", %1 remote references").arg(remoteListed) : QString());
+                          .arg(extras.isEmpty() ? QString() : QStringLiteral(", ") + extras.join(", "));
     }
     return true;
+}
+
+int PackSync::restoreConfigsFromDir(const QString &configsRoot,
+                                    const QString &gameInstallPath,
+                                    const QString &baseSubdir) {
+    if (configsRoot.isEmpty() || gameInstallPath.isEmpty() || !QDir(configsRoot).exists() || !QDir(gameInstallPath).exists())
+        return 0;
+
+    const QString canonicalRoot = QFileInfo(gameInstallPath).canonicalFilePath();
+    if (canonicalRoot.isEmpty())
+        return 0;
+
+    int restored = 0;
+    QDir srcRoot(configsRoot);
+    QDirIterator it(configsRoot, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString srcPath = it.next();
+        QString rel = srcRoot.relativeFilePath(srcPath);
+        rel.replace('\\', '/');
+        if (rel.isEmpty() || rel.startsWith('/') || rel.contains(".."))
+            continue;
+        const QStringList parts = rel.split('/', Qt::SkipEmptyParts);
+        if (parts.isEmpty() || parts.contains(".") || parts.contains(".."))
+            continue;
+
+        // Flat configs (older bundles) or explicit baseSubdir (r2modman config/) belong under BepInEx/config/.
+        QString targetRel;
+        if (!baseSubdir.isEmpty())
+            targetRel = baseSubdir + "/" + rel;
+        else
+            targetRel = parts.size() == 1 ? (QStringLiteral("BepInEx/config/") + rel) : rel;
+        const QString targetPath = QDir::cleanPath(canonicalRoot + "/" + targetRel);
+        if (!targetPath.startsWith(canonicalRoot + "/"))
+            continue;
+
+        const QFileInfo dstInfo(targetPath);
+        if (dstInfo.isSymLink())
+            continue;
+
+        QFile in(srcPath);
+        if (!in.open(QIODevice::ReadOnly))
+            continue;
+        QDir().mkpath(dstInfo.absolutePath());
+        QSaveFile out(targetPath);
+        out.setDirectWriteFallback(false);
+        if (!out.open(QIODevice::WriteOnly))
+            continue;
+        out.write(in.readAll());
+        if (out.commit())
+            ++restored;
+    }
+    return restored;
 }
 
 QByteArray PackSync::encodeR2ModmanPayload(const ProfileEntry &profile, QString *error) {
@@ -359,13 +423,20 @@ bool PackSync::parseExportR2xYaml(const QString &yamlText, R2ProfileImport *out)
         enabled = true;
     };
 
+    auto unquote = [](QString v) {
+        v = v.trimmed();
+        if (v.size() >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith('\'') && v.endsWith('\''))))
+            return v.mid(1, v.size() - 2);
+        return v;
+    };
+
     for (const QString &raw : lines) {
         const QString trimmed = raw.trimmed();
         if (trimmed.startsWith("profileName:")) {
-            out->profileName = trimmed.mid(QStringLiteral("profileName:").size()).trimmed();
+            out->profileName = unquote(trimmed.mid(QStringLiteral("profileName:").size()));
         } else if (trimmed.startsWith("- name:")) {
             flushMod();
-            currentName = trimmed.mid(QStringLiteral("- name:").size()).trimmed();
+            currentName = unquote(trimmed.mid(QStringLiteral("- name:").size()));
         } else if (trimmed.startsWith("major:")) {
             major = trimmed.mid(QStringLiteral("major:").size()).trimmed().toInt();
         } else if (trimmed.startsWith("minor:")) {

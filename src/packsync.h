@@ -50,6 +50,9 @@ public:
                                       R2ProfileImport *out,
                                       QString *error = nullptr);
     static bool parseExportR2xYaml(const QString &yamlText, R2ProfileImport *out);
+    static int restoreConfigsFromDir(const QString &configsRoot,
+                                     const QString &gameInstallPath,
+                                     const QString &baseSubdir = {});
 
     // 3. Ephemeral LAN HTTP server so friends/Steam Deck/HTPC can pull the bundle over local Wi-Fi.
     bool startLanShare(const QString &filePath, QString *urlOut, QString *error = nullptr);

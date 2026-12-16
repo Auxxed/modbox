@@ -355,7 +355,28 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
         }
     }
 
-    r.detectedDlls = profile.isVanilla
+    bool hasOnDiskLoader = false;
+    if (!profile.isVanilla && deployedFiles.isEmpty() && !game.installPath.isEmpty()) {
+        if (game.loaderType == "BepInEx") {
+            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/winhttp.dll");
+        } else if (game.loaderType == "Lovely") {
+            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/winmm.dll")
+                              || QFileInfo::exists(game.installPath + "/version.dll");
+        } else if (game.loaderType == "UE4SS") {
+            hasOnDiskLoader = QFileInfo::exists(game.installPath + "/dwmapi.dll");
+            if (!hasOnDiskLoader) {
+                QDir root(game.installPath);
+                for (const QString &sub : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    if (QFileInfo::exists(root.filePath(sub + "/Binaries/Win64/dwmapi.dll"))) {
+                        hasOnDiskLoader = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    r.detectedDlls = (profile.isVanilla || (deployedFiles.isEmpty() && !hasOnDiskLoader))
                          ? QStringList()
                          : detectDllOverridesFromFiles(deployedFiles, game.loaderType);
 

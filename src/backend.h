@@ -254,11 +254,29 @@ private:
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile);
 
+    // One r2modman / Gale profile import at a time, tied to the game it was started for.
+    struct R2ImportRun {
+        QString gameId;
+        QString profile;
+        QString catalogSlug;
+        QStringList modStrings;
+        QHash<QString, bool> enabledByMod;
+        QString extractedDir;
+        int installedCount = 0;
+        int failedCount = 0;
+    };
+    R2ImportRun m_r2Import;
+    void startR2Import(const QString &gameId, const QString &targetProfileName, const R2ProfileImport &imported, const QString &extractedDir);
+    void queueR2ImportPackages(const QList<StorePackage> &catalog);
+    void finishR2Import();
+
     struct QueuedDownload {
         GameEntry game;
         QString profileName;
         StorePackage pkg;
         bool isSetup = false;
+        bool isR2Import = false;
+        bool enabled = true;
     };
     QList<QueuedDownload> m_downloadQueue;
     bool m_downloading = false;

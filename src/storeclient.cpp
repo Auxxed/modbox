@@ -414,6 +414,7 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
                 return;
             }
             emit catalogError(QStringLiteral("thunderstore"),
+                              slug,
                               QStringLiteral("Could not reach Thunderstore right now (%1). Check your connection or install a local archive.").arg(reply->errorString()));
             return;
         }
@@ -475,6 +476,7 @@ void StoreClient::fetchNexusTrending(const QString &nexusDomain, const QString &
                 return;
             }
             emit catalogError(QStringLiteral("nexus"),
+                              domain,
                               QStringLiteral("Could not reach Nexus Mods right now (%1).").arg(reply->errorString()));
             return;
         }
