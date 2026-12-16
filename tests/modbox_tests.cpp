@@ -24,6 +24,10 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include "backend.h"
 #include "configeditor.h"
 #include "deployer.h"
@@ -386,7 +390,9 @@ private slots:
         QVERIFY(write(game.installPath + "/engine.dll", "version 1"));
         QVERIFY(write(dir.filePath("elsewhere/save.cfg"), "the user's"));
         QVERIFY(QFile::link(dir.filePath("elsewhere/save.cfg"), game.installPath + "/save.cfg"));
-        for (const char *name : {"engine.dll", "save.cfg", "new.txt"})
+        QVERIFY(QFile::link("/unplugged/old.cfg", game.installPath + "/old.cfg"));
+        QVERIFY(QDir().mkpath(game.installPath + "/Mods")); // the game ships it empty
+        for (const char *name : {"engine.dll", "save.cfg", "old.cfg", "Mods/One/new.txt"})
             QVERIFY(write(dir.filePath(QString("a/") + name), "modded"));
         const Deployer deployer(dir.filePath("data"));
         ModEntry a;
@@ -402,7 +408,9 @@ private slots:
         QCOMPARE(read(game.installPath + "/engine.dll"), QByteArray("version 2"));
         QCOMPARE(QFileInfo(game.installPath + "/save.cfg").symLinkTarget(), dir.filePath("elsewhere/save.cfg"));
         QCOMPARE(read(dir.filePath("elsewhere/save.cfg")), QByteArray("the user's"));
-        QVERIFY(!QFileInfo::exists(game.installPath + "/new.txt"));
+        QCOMPARE(QFileInfo(game.installPath + "/old.cfg").symLinkTarget(), QString("/unplugged/old.cfg"));
+        QVERIFY(QDir(game.installPath + "/Mods").exists());
+        QVERIFY(QDir(game.installPath + "/Mods").isEmpty());
 
         // An unplugged game drive keeps its record and backups for when it is back.
         QVERIFY(deployer.deployProfile(game, "Default").ok);
@@ -412,6 +420,41 @@ private slots:
         QVERIFY(QDir().rename(dir.filePath("unplugged"), game.installPath));
         QVERIFY(deployer.undeploy(game).ok);
         QCOMPARE(read(game.installPath + "/engine.dll"), QByteArray("version 2"));
+    }
+
+    void aGameThatCannotBeRestoredYetKeepsItsRecord() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "g";
+        game.installPath = dir.filePath("game");
+        const QString data = game.installPath + "/Data";
+        QVERIFY(write(data + "/hero.txt", "original"));
+        QVERIFY(write(dir.filePath("a/Data/hero.txt"), "modded"));
+        QVERIFY(write(dir.filePath("a/Data/new.txt"), "new"));
+        const Deployer deployer(dir.filePath("data"));
+        ModEntry a;
+        a.id = "a";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("a"), a));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+
+        // A folder Modbox may not write to: nothing is forgotten, and a later try finishes the job.
+        QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::ExeOwner));
+        const DeployResult res = deployer.undeploy(game);
+        QVERIFY(QFile::setPermissions(data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(!res.ok);
+        QVERIFY(QFileInfo::exists(deployer.deploymentRecordPath("g")));
+        QCOMPARE(read(deployer.backupRoot("g") + "/Data/hero.txt"), QByteArray("original"));
+        QVERIFY(deployer.undeploy(game).ok);
+        QCOMPARE(QDir(data).entryList(QDir::Files | QDir::System), QStringList{"hero.txt"});
+        QCOMPARE(read(data + "/hero.txt"), QByteArray("original"));
+
+        // Another Modbox is busy with this game.
+        const int other = ::open(qPrintable(deployer.stateFilePath("g") + ".lock"), O_RDWR);
+        QCOMPARE(::flock(other, LOCK_EX | LOCK_NB), 0);
+        QVERIFY(!deployer.deployProfile(game, "Default").ok);
+        QVERIFY(!QFileInfo(data + "/hero.txt").isSymLink());
+        ::close(other);
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
     }
 
     void modsShareOneSpellingOfAFolder() {

@@ -87,6 +87,9 @@ private:
     // True for a link Modbox put into a game folder, false for files and the user's own links.
     bool isOurLink(const QFileInfo &file) const;
 
+    // undeploy() for callers that hold the game's lock.
+    DeployResult restoreGame(const GameEntry &game, bool unpatchProton) const;
+
     // Deletes staged mod folders that no profile and no deployed game uses any more.
     void releaseStaging(const QString &gameId, const QStringList &folders) const;
 

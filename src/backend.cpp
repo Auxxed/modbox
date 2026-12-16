@@ -913,9 +913,12 @@ void Backend::installLocalMod(const QString &localPathOrUrl) {
         setStatus(err, true);
         return;
     }
-    m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
-    setStatus(tr("Added and enabled %1 — ready to play!").arg(installed.name));
+    if (!res.ok)
+        setStatus(res.message, true);
+    else
+        setStatus(tr("Added and enabled %1 — ready to play!").arg(installed.name));
 }
 
 void Backend::deployActiveProfile() {
