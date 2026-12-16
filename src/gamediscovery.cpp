@@ -142,6 +142,62 @@ const QHash<QString, QString> &cachedThunderstoreCommunities() {
     return map;
 }
 
+struct CommunityTable {
+    struct Community {
+        QString loader;
+        QStringList steamIds;
+        QHash<QString, QString> routes;
+    };
+    QHash<QString, Community> bySlug;
+    QHash<QString, QString> slugBySteamId;
+    QHash<QString, QString> slugByTitle;
+    QHash<QString, QString> loaderByPackage;
+};
+
+const CommunityTable &communityTable() {
+    static const CommunityTable table = [] {
+        CommunityTable t;
+        QFile f(QStringLiteral(":/data/thunderstore.json"));
+        if (!f.open(QIODevice::ReadOnly))
+            return t;
+        const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+        const QJsonObject games = root.value("games").toObject();
+        for (auto it = games.begin(); it != games.end(); ++it) {
+            const QJsonObject game = it.value().toObject();
+            CommunityTable::Community c;
+            c.loader = game.value("loader").toString();
+            for (const QJsonValue &id : game.value("steam").toArray()) {
+                c.steamIds << id.toString();
+                t.slugBySteamId.insert(id.toString(), it.key());
+            }
+            const QJsonObject routes = game.value("routes").toObject();
+            for (auto route = routes.begin(); route != routes.end(); ++route)
+                c.routes.insert(route.key(), route.value().toString());
+            for (const QJsonValue &title : game.value("titles").toArray())
+                t.slugByTitle.insert(normalizeTitleKey(title.toString()), it.key());
+            t.bySlug.insert(it.key(), c);
+        }
+        const QJsonObject packages = root.value("packages").toObject();
+        for (auto it = packages.begin(); it != packages.end(); ++it)
+            t.loaderByPackage.insert(it.key().toLower(), it.value().toString());
+        return t;
+    }();
+    return table;
+}
+
+// The Steam ID decides when there is one: two games can share a title.
+QString matchCommunity(const QString &steamId, const QString &title) {
+    const CommunityTable &table = communityTable();
+    if (!steamId.isEmpty() && table.slugBySteamId.contains(steamId))
+        return table.slugBySteamId.value(steamId);
+    const QString key = normalizeTitleKey(title);
+    const QString slug = table.slugByTitle.value(key);
+    if (!slug.isEmpty())
+        return steamId.isEmpty() || table.bySlug.value(slug).steamIds.isEmpty() ? slug : QString();
+    // Communities newer than the bundled list.
+    return cachedThunderstoreCommunities().value(key);
+}
+
 QString parseAcfValue(const QString &text, const QString &key) {
     const QRegularExpression re(QStringLiteral("\"%1\"\\s+\"([^\"]*)\"").arg(QRegularExpression::escape(key)),
                                 QRegularExpression::CaseInsensitiveOption);
@@ -380,6 +436,9 @@ QString GameDiscovery::detectLoaderType(const QString &installPath, const QStrin
         return QStringLiteral("Generic");
 
     const QStringList topEntries = dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+    // Both files: MelonLoader/ alone is what it leaves behind once it is removed.
+    if (topEntries.contains("MelonLoader", Qt::CaseInsensitive) && topEntries.contains("version.dll", Qt::CaseInsensitive))
+        return QStringLiteral("MelonLoader");
     for (const QString &entry : topEntries) {
         const QString lower = entry.toLower();
         if (lower == "bepinex" || lower == "unityplayer.dll" || lower == "unitycrashhandler64.exe"
@@ -504,31 +563,32 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
         }
     }
 
-    const QString detected = detectLoaderType(game->installPath, game->title);
-    if (game->loaderType.isEmpty() || game->loaderType == "Generic") {
-        if (detected != "Generic")
-            game->loaderType = detected;
-        else if (matched && !info.defaultLoader.isEmpty())
-            game->loaderType = info.defaultLoader;
-        else
-            game->loaderType = QStringLiteral("Generic");
-    }
-
     if (matched) {
         if (game->thunderstoreSlug.isEmpty())
             game->thunderstoreSlug = info.thunderstoreSlug;
         if (game->nexusDomain.isEmpty())
             game->nexusDomain = info.nexusDomain;
     }
+    const QString community = matched && info.antiCheatOrOnline ? QString() : matchCommunity(game->appId, game->title);
+    if (game->thunderstoreSlug.isEmpty())
+        game->thunderstoreSlug = community;
 
-    // Auto-match ANY discovered game against the live 398-community Thunderstore cache!
-    const bool antiCheat = matched && info.antiCheatOrOnline;
-    if (!antiCheat && game->thunderstoreSlug.isEmpty()) {
-        const QString norm = normalizeTitleKey(game->title);
-        const auto &tsMap = cachedThunderstoreCommunities();
-        if (tsMap.contains(norm))
-            game->thunderstoreSlug = tsMap.value(norm);
+    if (game->loaderType.isEmpty() || game->loaderType == "Generic") {
+        const QString detected = loaderTypeFor(detectLoaderType(game->installPath, game->title), game->thunderstoreSlug);
+        if (detected != "Generic")
+            game->loaderType = detected;
+        else if (matched && !info.defaultLoader.isEmpty())
+            game->loaderType = info.defaultLoader;
+        else if (communityLoader(game->thunderstoreSlug) == "bepinex")
+            game->loaderType = QStringLiteral("BepInEx");
+        else
+            game->loaderType = QStringLiteral("Generic");
     }
+
+    const bool knownHub = !community.isEmpty()
+                          || (matched && (!info.nexusDomain.isEmpty() || !info.thunderstoreSlug.isEmpty() || info.hasSteamWorkshop));
+    game->hasAntiCheat = hasAntiCheatFiles(game->installPath);
+    game->modsBlocked = (matched && info.antiCheatOrOnline) || (game->hasAntiCheat && !knownHub);
 
     // Polish lowercase game titles (e.g. "crimson moon" -> "Crimson Moon").
     if (!game->title.isEmpty() && game->title == game->title.toLower()) {
@@ -543,7 +603,7 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
     const bool hasNexus = !game->nexusDomain.isEmpty();
     const bool hasWorkshop = matched && info.hasSteamWorkshop;
 
-    if (antiCheat) {
+    if (game->modsBlocked) {
         game->modsAvailable = false;
         game->modHubLabel = QStringLiteral("Online / Anti-cheat");
     } else if (hasTs && hasNexus) {
@@ -836,7 +896,68 @@ QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
     return results;
 }
 
-QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath) {
+QString GameDiscovery::communityLoader(const QString &slug) {
+    return communityTable().bySlug.value(slug.toLower()).loader;
+}
+
+QString GameDiscovery::loaderTypeFor(const QString &detected, const QString &slug) {
+    const bool open = detected.isEmpty() || detected == "Generic" || detected == "BepInEx";
+    return open && communityLoader(slug).endsWith("melonloader") ? QStringLiteral("MelonLoader") : detected;
+}
+
+QHash<QString, QString> GameDiscovery::communityRoutes(const QString &slug) {
+    return communityTable().bySlug.value(slug.toLower()).routes;
+}
+
+QString GameDiscovery::packageLoader(const QString &fullName) {
+    return communityTable().loaderByPackage.value(fullName.toLower());
+}
+
+bool GameDiscovery::hasAntiCheatFiles(const QString &gameRoot) {
+    static const QStringList marks = {
+        "easyanticheat", "battleye", "beservice", "start_protected_game", "eaanticheat",
+        "anticheatexpert", "gameguard", "xigncode", "equ8",
+    };
+    auto marked = [](const QString &path) {
+        const QStringList entries = QDir(path).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+        return std::any_of(entries.cbegin(), entries.cend(), [](const QString &entry) {
+            return std::any_of(marks.cbegin(), marks.cend(), [&](const QString &mark) {
+                return entry.startsWith(mark, Qt::CaseInsensitive);
+            });
+        });
+    };
+    if (marked(gameRoot))
+        return true;
+    // It sits next to the exe, which is often one folder down or in Unreal's Binaries/Win64.
+    const QStringList subs = QDir(gameRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    return std::any_of(subs.cbegin(), subs.cend(), [&](const QString &sub) {
+        const QString path = gameRoot + "/" + sub;
+        return marked(path) || marked(path + "/Binaries/Win64");
+    });
+}
+
+QString GameDiscovery::lutrisDefaultPrefix(const QString &exePath, const QString &wineVersion, const QString &home) {
+    auto isPrefix = [](const QString &path) {
+        return QDir(path + "/drive_c").exists() && QFileInfo::exists(path + "/user.reg");
+    };
+    if (!exePath.isEmpty()) {
+        QDir dir = QFileInfo(exePath).absoluteDir();
+        do {
+            for (const QString &candidate : {dir.absolutePath(), dir.filePath("prefix"), dir.filePath("pfx")}) {
+                if (isPrefix(candidate))
+                    return QDir::cleanPath(candidate);
+            }
+        } while (!dir.isRoot() && dir.cdUp());
+    }
+    // Lutris runs its own default and every Proton through umu. Its old "lutris-GE-Proton8-26"
+    // builds are plain Wine despite the name.
+    const QString version = wineVersion.toLower();
+    const bool proton = version.isEmpty() || (version.contains("proton") && !version.startsWith("lutris-"));
+    const QString shared = home + (proton ? "/Games/umu/umu-default" : "/.wine");
+    return isPrefix(shared) ? shared : QString();
+}
+
+QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath, const QString &home) {
     QList<GameEntry> results;
     if (dbPath.isEmpty() || !QFileInfo::exists(dbPath))
         return results;
@@ -856,14 +977,29 @@ QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath) {
                     const QString runner = q.value(3).toString();
                     const QString configPath = q.value(4).toString();
 
+                    const bool usesWine = runner.contains("wine", Qt::CaseInsensitive);
                     QString exePath;
                     QString winePrefix;
                     const QString yamlPath = findLutrisYaml(dbPath, configPath);
                     if (!yamlPath.isEmpty()) {
-                        exePath = parseLutrisYamlField(yamlPath, "exe");
-                        winePrefix = parseLutrisYamlField(yamlPath, "prefix");
+                        auto path = [&](const char *field) {
+                            const QString value = parseLutrisYamlField(yamlPath, field);
+                            return value.startsWith("~/") ? home + value.mid(1) : value;
+                        };
+                        exePath = path("exe");
+                        winePrefix = path("prefix");
                         if (dir.isEmpty() && !exePath.isEmpty())
                             dir = QFileInfo(exePath).absolutePath();
+                    }
+                    if (usesWine && winePrefix.isEmpty()) {
+                        QString version = parseLutrisYamlField(yamlPath, "version");
+                        for (const QString &runnerYaml : {home + "/.local/share/lutris/runners/wine.yml",
+                                                          home + "/.config/lutris/runners/wine.yml"}) {
+                            if (version.isEmpty())
+                                version = parseLutrisYamlField(runnerYaml, "version");
+                        }
+                        const QString exe = exePath.isEmpty() || QDir::isAbsolutePath(exePath) ? exePath : dir + "/" + exePath;
+                        winePrefix = lutrisDefaultPrefix(exe, version, home);
                     }
 
                     if (name.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
@@ -876,7 +1012,7 @@ QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath) {
                     game.installPath = resolveGameRootFromExeDir(dir);
                     game.executable = exePath;
                     game.protonPrefix = (!winePrefix.isEmpty() && QDir(winePrefix).exists()) ? winePrefix : QString();
-                    game.isProton = runner.contains("wine", Qt::CaseInsensitive) || !game.protonPrefix.isEmpty();
+                    game.isProton = usesWine || !game.protonPrefix.isEmpty();
                     game.customLaunchCommand = slug.isEmpty() ? QString() : QStringLiteral("lutris lutris:rungame/") + slug;
                     enrichMetadata(&game);
                     results.append(game);

@@ -182,6 +182,8 @@ QStringList ProtonBridge::detectDllOverridesFromFiles(const QStringList &relativ
     if (found.isEmpty()) {
         if (loaderType == "BepInEx")
             found.insert(QStringLiteral("winhttp=n,b"));
+        else if (loaderType == "MelonLoader")
+            found.insert(QStringLiteral("version=n,b"));
         else if (loaderType == "UE4SS")
             found.insert(QStringLiteral("dwmapi=n,b"));
         else if (loaderType == "Lovely") {

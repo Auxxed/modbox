@@ -7,6 +7,7 @@
     <file>BrowsePage.qml</file>
     <file>SettingsSharePage.qml</file>
     <file alias="modbox.svg">../share/modbox.svg</file>
+    <file>data/thunderstore.json</file>
     <file>i18n/en.json</file>
     <file>i18n/da.json</file>
     <file>i18n/ar.json</file>

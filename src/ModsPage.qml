@@ -27,6 +27,17 @@ Item {
         anchors.margins: 20
         spacing: 14
 
+        // Games that can be modded offline but ban for it online
+        Label {
+            objectName: "antiCheatWarning"
+            Layout.fillWidth: true
+            visible: Boolean(backend.currentGame.hasAntiCheat) && Boolean(backend.currentGame.modsAvailable)
+            wrapMode: Text.Wrap
+            font.pixelSize: 13
+            color: theme.colors.yellow || theme.accent
+            text: qsTr("%1 uses anti-cheat. Playing online with mods can get your account banned, so only use them offline.").arg(backend.currentGame.title || "")
+        }
+
         // 1-Click Mod Setup card (automatically hides once loader + Proton setup is complete!)
         Rectangle {
             Layout.fillWidth: true

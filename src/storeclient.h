@@ -39,8 +39,8 @@ public:
     static QList<StorePackage> resolveDependencies(const QList<StorePackage> &catalog,
                                                    const QString &targetFullName);
 
-    // Which mod loader a package is: "bepinex", "lovely", "steamodded", "ue4ss", a loader Modbox
-    // cannot install yet ("melonloader", "gdweave", "northstar", "hell2modding"), or "" for a mod.
+    // Which mod loader a package is: "bepinex", "melonloader", "lovely", "steamodded", "ue4ss", a
+    // loader Modbox cannot install yet ("gdweave", "northstar", "umm"...), or "" for a mod.
     static QString loaderFamily(const QString &fullName);
     static bool isSupportedLoader(const QString &family);
 
@@ -48,12 +48,14 @@ public:
     // loader by how many mods depend on it; empty when the community needs none.
     static QList<StorePackage> detectCoreLoaderPackages(const QList<StorePackage> &catalog);
 
-    // The official BepInEx build for a Unity game outside Thunderstore. An empty fullName means
-    // no build fits.
+    // The loader build for a Unity game whose catalog names none. An empty fullName means no
+    // build fits.
     static StorePackage bepInExFor(const UnityBuild &build);
+    static StorePackage melonLoaderFor(const UnityBuild &build);
 
-    // Swaps packages that only work inside other mod managers for the real thing.
-    static StorePackage installable(const StorePackage &pkg);
+    // Swaps packages that only work inside other mod managers, or only in 64-bit games, for
+    // the real thing.
+    static StorePackage installable(const StorePackage &pkg, const UnityBuild &build = {});
 
     // Parse "Namespace-Name-1.2.3" dependency string into "Namespace-Name".
     static QString stripVersionFromDepString(const QString &depString);

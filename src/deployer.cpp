@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <algorithm>
 
+#include "gamediscovery.h"
 #include "protonbridge.h"
 
 namespace {
@@ -491,6 +492,73 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         for (const QString &f : stagedFiles) {
             if (!isMetadataBoilerplateFile(f) && f.compare("changelog.txt", Qt::CaseInsensitive) != 0)
                 map.insert(f, f);
+        }
+        return map;
+    }
+
+    // MelonLoader itself, which also loads through a DLL next to the exe.
+    const bool hasMelonLoaderFiles = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+        return f.startsWith("MelonLoader/", Qt::CaseInsensitive);
+    });
+    if (hasMelonLoaderFiles && (stagedHas("version.dll") || stagedHas("winhttp.dll"))) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("melonloader");
+        for (const QString &f : stagedFiles) {
+            if (!isMetadataBoilerplateFile(f) && f.compare("NOTICE.txt", Qt::CaseInsensitive) != 0)
+                map.insert(f, f);
+        }
+        return map;
+    }
+
+    // MelonLoader mods, placed the way r2modman does since that is what their authors test with.
+    if (game.loaderType == "MelonLoader") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("melonloader");
+        static const QHash<QString, QString> folders = {
+            {"mods", "Mods"}, {"plugins", "Plugins"}, {"userlibs", "UserLibs"},
+            {"userdata", "UserData"}, {"melonloader", "MelonLoader"},
+        };
+        const QHash<QString, QString> routes = GameDiscovery::communityRoutes(game.thunderstoreSlug);
+        if (routes.isEmpty() && stagedHas("manifest.json")) {
+            // MelonLoader 0.7 loads a folder per mod, as long as the manifest is in it. The names
+            // of the folders inside decide what is a plugin, and their case matters.
+            for (const QString &f : stagedFiles) {
+                const QString top = f.section('/', 0, 0);
+                const QString rest = f.mid(top.size());
+                const QString folder = rest.isEmpty() ? QString() : folders.value(top.toLower());
+                if (folder == "UserData")
+                    map.insert(f, "UserData/" + modId + rest);
+                else if (f.compare("manifest.json", Qt::CaseInsensitive) == 0)
+                    map.insert(f, "Mods/" + modId + "/manifest.json");
+                else if (!isMetadataBoilerplateFile(f))
+                    map.insert(f, "Mods/" + modId + "/" + (folder.isEmpty() ? top : folder) + rest);
+            }
+            return map;
+        }
+        // Older communities and loose downloads: a folder MelonLoader knows goes where it says,
+        // however deep it is, and other files by their extension.
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f))
+                continue;
+            const QStringList parts = f.split('/');
+            QString target;
+            for (int i = 0; i + 1 < parts.size() && target.isEmpty(); ++i) {
+                const QString folder = folders.value(parts[i].toLower());
+                if (!folder.isEmpty())
+                    target = folder + "/" + parts.mid(i + 1).join('/');
+            }
+            const QString name = parts.last();
+            for (qsizetype dot = name.indexOf('.'); dot >= 0 && target.isEmpty(); dot = name.indexOf('.', dot + 1)) {
+                const QString route = routes.value(name.mid(dot + 1).toLower());
+                if (!route.isEmpty())
+                    target = route + "/" + name;
+            }
+            const QString fallback = routes.value(QString(), QStringLiteral("Mods"));
+            if (target.isEmpty() && fallback == "Mods")
+                target = "Mods/" + name;
+            else if (target.isEmpty())
+                target = fallback + "/" + modId + "/" + f;
+            map.insert(f, target);
         }
         return map;
     }

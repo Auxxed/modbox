@@ -24,6 +24,8 @@ struct GameEntry {
     QString customLaunchCommand;  // Optional custom launch command for non-Steam/recomp games
     QString modHubLabel;          // Friendly label: "Thunderstore", "Nexus Mods", "Steam Workshop", "Online / Anti-cheat", etc.
     bool modsAvailable = false;   // True when game has a known mod hub, active mods, or custom mod setup
+    bool hasAntiCheat = false;    // Anti-cheat files were found in the game folder
+    bool modsBlocked = false;     // Online game: never install a mod loader, whatever it is linked to
     bool isProton = false;
     bool isCustom = false;
     int enabledModCount = 0;
@@ -48,6 +50,8 @@ struct GameEntry {
             {"customLaunchCommand", customLaunchCommand},
             {"modHubLabel", modHubLabel},
             {"modsAvailable", modsAvailable},
+            {"hasAntiCheat", hasAntiCheat},
+            {"modsBlocked", modsBlocked},
             {"isProton", isProton},
             {"isCustom", isCustom},
             {"enabledModCount", enabledModCount},

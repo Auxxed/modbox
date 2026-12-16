@@ -387,26 +387,29 @@ bool Backend::needsDeploy() const {
     return m_currentState.needsDeploy();
 }
 
-bool Backend::profileHasLoader(const ProfileEntry &profile) {
-    return std::any_of(profile.mods.cbegin(), profile.mods.cend(), [](const ModEntry &m) {
-        return m.enabled && !StoreClient::loaderFamily(m.id).isEmpty();
+bool Backend::profileHasLoader(const ProfileEntry &profile, const QString &loaderType) {
+    // A stray mod can bring the other Unity loader along, which doesn't make this game's work.
+    return std::any_of(profile.mods.cbegin(), profile.mods.cend(), [&](const ModEntry &m) {
+        return m.enabled && StoreClient::loaderFamily(m.id).compare(loaderType, Qt::CaseInsensitive) == 0;
     });
 }
 
 bool Backend::modSetupReady() const {
     const GameEntry *g = selectedGame();
-    if (!g || !g->modsAvailable)
+    if (!g || !g->modsAvailable || g->modsBlocked)
         return true;
 
-    if (g->loaderType == "BepInEx" || g->loaderType == "Lovely") {
+    if (g->loaderType == "BepInEx" || g->loaderType == "MelonLoader" || g->loaderType == "Lovely") {
         // While mods are paused, any pack that has the loader counts.
         const bool vanilla = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0;
         const bool installed = std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(),
                                            [&](const ProfileEntry &p) {
-                                               return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p);
+                                               return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p, g->loaderType);
                                            })
                                || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
-                                   && QDir(g->installPath + "/BepInEx/core").exists());
+                                   && QDir(g->installPath + "/BepInEx/core").exists())
+                               || (g->loaderType == "MelonLoader" && QFileInfo(g->installPath + "/version.dll").isFile()
+                                   && QDir(g->installPath + "/MelonLoader").exists());
         // A loader that Proton ignores is not set up.
         return installed && (vanilla || !m_protonReport.prefixExists || m_protonReport.effectiveOverrides.isEmpty()
                              || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired);
@@ -431,6 +434,8 @@ QString Backend::modSetupSummary() const {
         return tr("Automatically installs this game's required mod loader & dependencies and sets up Proton in one click.");
     if (g->loaderType == "BepInEx")
         return tr("Installs the BepInEx version this game needs and configures Proton so mods load automatically.");
+    if (g->loaderType == "MelonLoader")
+        return tr("Installs MelonLoader and configures Proton so mods load automatically.");
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
     if (g->loaderType == "REDengine")
@@ -450,6 +455,7 @@ QVariantList Backend::mods() const {
     auto friendlyKind = [](const QString &k) {
         if (k == "unreal_pak") return QStringLiteral("Unreal .pak");
         if (k == "bepinex") return QStringLiteral("BepInEx");
+        if (k == "melonloader") return QStringLiteral("MelonLoader");
         if (k == "ue4ss") return QStringLiteral("UE4SS");
         if (k == "asi_dll") return QStringLiteral("DLL / ASI");
         if (k == "recomp") return QStringLiteral("Recomp");
@@ -623,6 +629,7 @@ void Backend::applyState(GameEntry *g, const GameModState &st) {
     g->deployedProfile = st.deployedProfile;
     if (!st.thunderstoreSlugOverride.isEmpty()) {
         g->thunderstoreSlug = st.thunderstoreSlugOverride;
+        g->loaderType = GameDiscovery::loaderTypeFor(g->loaderType, g->thunderstoreSlug);
         g->modsAvailable = true;
         g->modHubLabel = g->nexusDomain.isEmpty() ? QStringLiteral("1-click mods") : QStringLiteral("1-click mods + Nexus");
     }
@@ -743,7 +750,7 @@ bool Backend::addCustomGame(const QString &title,
     g.title = cleanTitle;
     g.source = loaderType == "Recomp" ? QStringLiteral("Recomp") : QStringLiteral("Custom");
     g.installPath = cleanPath;
-    g.loaderType = loaderType.isEmpty() ? GameDiscovery::detectLoaderType(cleanPath, cleanTitle) : loaderType;
+    g.loaderType = loaderType; // Left empty, enrichMetadata works it out
     g.thunderstoreSlug = thunderstoreSlug.trimmed();
     g.nexusDomain = nexusDomain.trimmed();
     g.customLaunchCommand = launchCommand.trimmed();
@@ -792,7 +799,7 @@ void Backend::updateGameSettings(const QString &thunderstoreSlug,
         st.thunderstoreSlugOverride = thunderstoreSlug.trimmed();
     if (nexusDomain.trimmed() != g->nexusDomain)
         st.nexusDomainOverride = nexusDomain.trimmed();
-    if (!loaderType.trimmed().isEmpty())
+    if (!loaderType.trimmed().isEmpty() && loaderType.trimmed() != g->loaderType)
         st.loaderTypeOverride = loaderType.trimmed();
     st.customLaunchCommand = launchCommand.trimmed();
     m_deployer.saveState(st);
@@ -1167,11 +1174,20 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
         setStatus(tr("Added and enabled %1 mods — ready to play!").arg(installedCount));
 }
 
+// Never put a mod loader into an online game, also when it is linked to a mod page by hand.
+bool Backend::refusedForAntiCheat(const GameEntry &game) {
+    if (game.modsBlocked)
+        setStatus(tr("%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get "
+                     "your account banned.").arg(game.title), true);
+    return game.modsBlocked;
+}
+
 void Backend::runOneClickSetup() {
     const GameEntry *g = selectedGame();
     if (!g || m_busy || !m_setup.gameId.isEmpty())
         return;
-    // Never put a mod loader into an online game: anti-cheat bans for it.
+    if (refusedForAntiCheat(*g))
+        return;
     if (!g->modsAvailable) {
         setStatus(tr("%1 has no mod support Modbox can set up.").arg(g->title), true);
         return;
@@ -1186,7 +1202,7 @@ void Backend::runOneClickSetup() {
     setBusy(true);
 
     const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
-    if (g->loaderType == "BepInEx" && unity.nativeLinux) {
+    if ((g->loaderType == "BepInEx" || g->loaderType == "MelonLoader") && unity.nativeLinux) {
         failSetup(tr("%1 is running its Linux version, which these mods can't load into. In Steam, open "
                      "Properties > Compatibility, force Proton, let it update, then run setup again.").arg(g->title));
         return;
@@ -1201,22 +1217,48 @@ void Backend::runOneClickSetup() {
         setStatus(tr("Checking required mod loaders for %1...").arg(g->title));
         m_setup.catalogSlug = g->thunderstoreSlug;
         m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, false);
-    } else if (g->loaderType == "BepInEx") {
-        const StorePackage loader = StoreClient::bepInExFor(unity);
-        if (loader.fullName.isEmpty())
-            failSetup(tr("Modbox has no mod loader that fits this version of %1.").arg(g->title));
-        else
-            installSetupPackages({loader});
     } else {
-        finishSetup();
+        installSetupPackages({});
     }
 }
 
-void Backend::installSetupPackages(const QList<StorePackage> &packages) {
+// The catalog itself shows which of Unity's loaders a community uses, also when Modbox's list
+// doesn't know that community yet. Where mod files go depends on it.
+void Backend::adoptLoaderType(const QList<StorePackage> &packages) {
+    const GameEntry *g = gameById(m_setup.gameId);
+    if (g->loaderType != "BepInEx" && g->loaderType != "MelonLoader" && g->loaderType != "Generic")
+        return;
+    for (const StorePackage &pkg : packages) {
+        const QString family = StoreClient::loaderFamily(pkg.fullName);
+        const QString type = family == "melonloader" ? QStringLiteral("MelonLoader")
+                             : family == "bepinex"   ? QStringLiteral("BepInEx")
+                                                     : QString();
+        if (type.isEmpty() || type == g->loaderType)
+            continue;
+        GameModState state = m_deployer.loadState(g->id);
+        state.loaderTypeOverride = type;
+        if (m_deployer.saveState(state))
+            refreshGame(state.gameId);
+        return;
+    }
+}
+
+void Backend::installSetupPackages(QList<StorePackage> packages) {
     const GameEntry *g = gameById(m_setup.gameId);
     if (!g) {
         failSetup(tr("That game is no longer in the list."));
         return;
+    }
+    adoptLoaderType(packages);
+    g = gameById(m_setup.gameId);
+    const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
+    const bool melon = g->loaderType == "MelonLoader";
+    if (packages.isEmpty() && (melon || g->loaderType == "BepInEx")) {
+        packages = {melon ? StoreClient::melonLoaderFor(unity) : StoreClient::bepInExFor(unity)};
+        if (packages.first().fullName.isEmpty()) {
+            failSetup(tr("Modbox has no mod loader that fits this version of %1.").arg(g->title));
+            return;
+        }
     }
     for (const StorePackage &pkg : packages) {
         const QString family = StoreClient::loaderFamily(pkg.fullName);
@@ -1229,7 +1271,7 @@ void Backend::installSetupPackages(const QList<StorePackage> &packages) {
     const GameModState state = m_deployer.loadState(g->id);
     const ProfileEntry *profile = state.findProfile(m_setup.profile);
     for (const StorePackage &listed : packages) {
-        const StorePackage pkg = StoreClient::installable(listed);
+        const StorePackage pkg = StoreClient::installable(listed, unity);
         const ModEntry *have = nullptr;
         if (profile) {
             for (const ModEntry &m : profile->mods) {
@@ -1288,6 +1330,9 @@ void Backend::finishSetup() {
     if (!loaders.isEmpty() && !proton.effectiveOverrides.isEmpty() && !proton.prefixPatched && !proton.steamLaunchWired)
         setStatus(tr("%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup "
                      "again, or copy the launch option from Share & Settings into your launcher.").arg(loaders, game.title), true);
+    else if (!loaders.isEmpty() && GameDiscovery::inspectUnity(game.installPath).il2cpp)
+        setStatus(tr("%1 is set up with %2. Add mods, then click Play with Mods. The first start takes a few minutes "
+                     "while %2 prepares the game.").arg(game.title, loaders));
     else if (!loaders.isEmpty())
         setStatus(tr("%1 is set up with %2. Add mods, then click Play with Mods.").arg(game.title, loaders));
     else if (unreal || game.loaderType == "REDengine" || game.loaderType == "Recomp")
@@ -1298,7 +1343,7 @@ void Backend::finishSetup() {
 
 void Backend::installStorePackage(const QString &fullName) {
     const GameEntry *g = selectedGame();
-    if (!g)
+    if (!g || refusedForAntiCheat(*g))
         return;
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
         m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
@@ -1323,7 +1368,8 @@ void Backend::installStorePackage(const QString &fullName) {
             && alreadyInstalled.contains(pkg.fullName.toLower())) {
             continue;
         }
-        m_downloadQueue.append({*g, m_currentState.activeProfile, StoreClient::installable(pkg)});
+        m_downloadQueue.append({*g, m_currentState.activeProfile,
+                                StoreClient::installable(pkg, GameDiscovery::inspectUnity(g->installPath))});
         ++queued;
     }
     if (queued > 0) {

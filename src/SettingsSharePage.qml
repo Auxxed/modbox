@@ -483,7 +483,7 @@ Item {
                             }
                             ComboBox {
                                 id: loaderBox
-                                model: ["BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
+                                model: ["BepInEx", "MelonLoader", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
                                 currentIndex: Math.max(0, model.indexOf(backend.currentGame.loaderType || "Generic"))
                                 Material.roundedScale: theme.radius
                             }
