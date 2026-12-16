@@ -12,6 +12,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -4621,6 +4622,7 @@ private slots:
         QVERIFY(write(fnvDir + "/Data/FalloutNV.esm", "fnv"));
         const QString fnvPrefix = dir.filePath("fnv-pfx");
         QVERIFY(QDir().mkpath(fnvPrefix + "/drive_c/users/steamuser/AppData/Local"));
+        QVERIFY(write(fnvPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
         GameEntry fnv;
         fnv.id = "steam-22380";
         fnv.appId = "22380";
@@ -4638,6 +4640,190 @@ private slots:
         QVERIFY2(fnvText.contains("DesertFix.esp") && !fnvText.contains("*DesertFix.esp"), qPrintable(fnvText));
         QVERIFY(deployer.undeploy(fnv).ok);
         QVERIFY(!QFileInfo::exists(fnvPluginsPath));
+    }
+
+    void optionsOnlyInstallWhatFitsTheGame() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "steam-489830";
+        game.appId = "489830";
+        game.title = "Skyrim";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        game.protonPrefix = dir.filePath("pfx");
+        QVERIFY(write(game.installPath + "/Data/Skyrim.esm", "master"));
+        QVERIFY(write(game.installPath + "/Data/ByHand.esp", "own, and turned off"));
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        const Deployer deployer(dir.filePath("data"));
+        QString err;
+        const auto add = [&](const QString &name, const QByteArray &config, const QStringList &files) {
+            const QString folder = dir.filePath("src/" + name);
+            QDir(folder).removeRecursively();
+            if (!config.isEmpty())
+                write(folder + "/fomod/ModuleConfig.xml", "<config><moduleName>" + name.toUtf8() + "</moduleName>" + config + "</config>");
+            for (const QString &file : files)
+                write(folder + "/" + file, file.toUtf8());
+            ModEntry hint;
+            hint.id = hint.name = name;
+            ModEntry mod;
+            return deployer.installFromPath(game, "Default", folder, hint, &mod, &err) ? mod.files : QStringList();
+        };
+        QVERIFY(!add("Other", {}, {"Other.esp"}).isEmpty());
+
+        // A patch for a mod that isn't there would stop the game from starting.
+        const auto when = [](const QByteArray &file, const QByteArray &state, const QByteArray &gives) {
+            return "<pattern><dependencies><fileDependency file=\"" + file + "\" state=\"" + state + "\"/></dependencies><files><file source=\"p/"
+                   + gives + "\" destination=\"" + gives + "\"/></files></pattern>";
+        };
+        const QStringList parts{"p/HasSkyrim.esp", "p/HasOther.esp", "p/HasNothere.esp", "p/NoNothere.esp", "p/OffByHand.esp", "p/OnByHand.esp"};
+        const QByteArray patches = "<conditionalFileInstalls><patterns>" + when("Skyrim.esm", "Active", "HasSkyrim.esp") + when("other.ESP", "Active", "HasOther.esp")
+                                   + when("Nothere.esp", "Active", "HasNothere.esp") + when("Nothere.esp", "Missing", "NoNothere.esp")
+                                   + when("ByHand.esp", "Inactive", "OffByHand.esp") + when("ByHand.esp", "Active", "OnByHand.esp") + "</patterns></conditionalFileInstalls>";
+        QCOMPARE(add("Patches", patches, parts), QStringList({"Data/HasOther.esp", "Data/HasSkyrim.esp", "Data/NoNothere.esp", "Data/OffByHand.esp"}));
+
+        // What is picked by itself can depend on the other mods too. What was picked by hand stays, also without the window.
+        const auto option = [](const QByteArray &name, const QByteArray &type) {
+            return "<plugin name=\"" + name + "\"><files><file source=\"" + name + ".esp\" destination=\"" + name + ".esp\"/></files><typeDescriptor>" + type + "</typeDescriptor></plugin>";
+        };
+        const QByteArray choice = "<installSteps><installStep name=\"One\"><optionalFileGroups><group name=\"Size\" type=\"SelectExactlyOne\"><plugins order=\"Explicit\">"
+            + option("Small", "<type name=\"Optional\"/>")
+            + option("Fits", "<dependencyType><defaultType name=\"NotUsable\"/><patterns><pattern><dependencies><fileDependency file=\"Other.esp\" state=\"Active\"/></dependencies>"
+                             "<type name=\"Recommended\"/></pattern></patterns></dependencyType>")
+            + option("Big", "<type name=\"Optional\"/>") + "</plugins></group></optionalFileGroups></installStep></installSteps>";
+        const QStringList sizes{"Small.esp", "Fits.esp", "Big.esp"};
+        QCOMPARE(add("Sizes", choice, sizes), QStringList{"Data/Fits.esp"});
+        const QString staged = deployer.loadState(game.id).findProfile("Default")->mods.last().stagingPath;
+        QJsonObject saved = FomodInstaller::savedChoices(staged);
+        FomodInstaller::saveChoices(staged, QJsonDocument::fromJson(QJsonDocument(saved).toJson().replace("Fits", "Big")).object());
+        QCOMPARE(add("Sizes", choice, sizes), QStringList{"Data/Big.esp"});
+        QCOMPARE(add("Sizes", choice, sizes), QStringList{"Data/Big.esp"});
+
+        // Neither of these may take Modbox or the disk down.
+        const int deep = 100000;
+        QVERIFY(add("Deep", "<moduleDependencies>" + QByteArray("<dependencies>").repeated(deep) + QByteArray("</dependencies>").repeated(deep) + "</moduleDependencies>", {"a.esp"}).isEmpty());
+        QVERIFY(!err.isEmpty());
+        QVERIFY(write(dir.filePath("src/Copies/big/x.bin"), QByteArray(8 << 20, 'x')));
+        QByteArray rules;
+        for (int i = 0; i < 100; ++i)
+            rules += "<folder source=\"big\" destination=\"c" + QByteArray::number(i) + "\"/>";
+        QVERIFY(write(dir.filePath("src/Copies/fomod/ModuleConfig.xml"), "<config><requiredInstallFiles>" + rules + "</requiredInstallFiles></config>"));
+        QVERIFY(!deployer.installFromPath(game, "Default", dir.filePath("src/Copies"), ModEntry{}, nullptr, &err));
+        QVERIFY2(err.contains("far more than it should"), qPrintable(err));
+
+        // Files that differ only in upper and lower case are one file to the game: the later one wins.
+        QVERIFY(write(dir.filePath("case/core/Meshes/A.nif"), "low"));
+        QVERIFY(write(dir.filePath("case/hd/meshes/a.nif"), "high"));
+        QVERIFY(write(dir.filePath("case/fomod/ModuleConfig.xml"), "<config><requiredInstallFiles><folder source=\"core\" destination=\"\" priority=\"0\"/>"
+                                                                    "<folder source=\"hd\" destination=\"\" priority=\"5\"/><file source=\"gone.esp\"/></requiredInstallFiles></config>"));
+        FomodConfig config;
+        QStringList missing;
+        QVERIFY(FomodInstaller::parse(dir.filePath("case"), &config, &err));
+        QVERIFY2(FomodInstaller::assemble(config, {}, dir.filePath("out"), &err, &missing), qPrintable(err));
+        QCOMPARE(read(dir.filePath("out/Meshes/A.nif")), QByteArray("high"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("out/meshes")));
+        QCOMPARE(missing, QStringList{"gone.esp"});
+    }
+
+    void theGamesOwnListOfModsStaysAsItWas() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "steam-489830";
+        game.appId = "489830";
+        game.title = "Skyrim";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        game.protonPrefix = dir.filePath("pfx");
+        QVERIFY(write(game.installPath + "/Data/Skyrim.esm", "master"));
+        const QString list = game.protonPrefix + "/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/plugins.txt";
+        const Deployer deployer(dir.filePath("data"));
+        QString err;
+        QVERIFY(write(dir.filePath("mod/Mär’s.esp"), "esp"));
+        QVERIFY(write(dir.filePath("mod/SKSE Menu.esp"), "esp"));
+        QVERIFY(write(dir.filePath("mod/SKSE/Plugins/menu.dll"), "dll"));
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("mod"), ModEntry{}, nullptr, &err), qPrintable(err));
+
+        // Proton hasn't made the game's folder yet, so there is nowhere to turn the mod on.
+        DeployResult res = deployer.deployProfile(game, "Default");
+        QVERIFY(res.ok);
+        QVERIFY2(res.notice.contains("Start the game once"), qPrintable(res.notice));
+        QVERIFY2(res.notice.contains("need SKSE"), qPrintable(res.notice));
+        QVERIFY(!QFileInfo::exists(game.protonPrefix));
+        QVERIFY(QFileInfo(game.installPath + "/Data/SKSE Menu.esp").isSymLink());
+
+        // Windows text, with letters that aren't UTF-8, and either kind of line end.
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        for (const QByteArray &before : {QByteArray("# mine\r\n*F\xfcr.esp\r\nOff.esp\r\n"), QByteArray("*F\xfcr.esp\nOff.esp\n"), QByteArray()}) {
+            QVERIFY(write(list, before));
+            res = deployer.deployProfile(game, "Default");
+            QVERIFY2(res.ok, qPrintable(res.message));
+            const QByteArray end = before.startsWith('*') ? "\n" : "\r\n";
+            QCOMPARE(read(list), before + "*M\xe4r\x92s.esp" + end + "*SKSE Menu.esp" + end);
+            QVERIFY(deployer.undeploy(game).ok);
+            QCOMPARE(read(list), before);
+        }
+
+        // Turned off in the game itself, put back by Modbox, then undone: none of it stays behind.
+        QVERIFY(write(list, "*Own.esp\r\n"));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QVERIFY(write(list, read(list).replace("*SKSE", "SKSE")));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QVERIFY(read(list).contains("*SKSE Menu.esp"));
+        QVERIFY(write(list, read(list).replace("*SKSE", "SKSE")));
+        QVERIFY(deployer.undeploy(game).ok);
+        QCOMPARE(read(list), QByteArray("*Own.esp\r\n"));
+
+        // With SKSE there, the notice is about how to start the game.
+        QVERIFY(write(dir.filePath("skse/skse64_2_02/skse64_loader.exe"), "exe"));
+        QVERIFY(write(dir.filePath("skse/skse64_2_02/src/a.cpp"), "code"));
+        QVERIFY(write(dir.filePath("skse/skse64_2_02/Data/Scripts/a.pex"), "script"));
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("skse"), ModEntry{}, nullptr, &err), qPrintable(err));
+        res = deployer.deployProfile(game, "Default");
+        QVERIFY2(res.notice.contains("starts through skse64_loader.exe"), qPrintable(res.notice));
+        QVERIFY(QFileInfo(game.installPath + "/skse64_loader.exe").isSymLink());
+        QVERIFY(QFileInfo(game.installPath + "/Data/Scripts/a.pex").isSymLink());
+        QVERIFY(!QFileInfo::exists(game.installPath + "/src"));
+        QVERIFY(deployer.undeploy(game).ok);
+
+        // A list that can't be read is never replaced.
+        QVERIFY(QFile::remove(list));
+        QVERIFY(QDir().mkpath(list));
+        res = deployer.deployProfile(game, "Default");
+        QVERIFY(!res.ok);
+        QVERIFY(QFileInfo(list).isDir());
+        QVERIFY(!QFileInfo::exists(game.installPath + "/Data/SKSE Menu.esp"));
+    }
+
+    void aModsOwnFolderStaysWhereTheGameNeedsIt() {
+        QTemporaryDir dir;
+        const auto placed = [&](const QString &loader, const QStringList &files) {
+            GameEntry game;
+            game.id = "g" + QString::number(QRandomGenerator::global()->generate());
+            game.title = "Game";
+            game.loaderType = loader;
+            game.installPath = dir.filePath(game.id);
+            const QString mod = dir.filePath(game.id + "-mod");
+            write(game.installPath + "/game.exe", "exe");
+            for (const QString &file : files)
+                write(mod + "/" + file, "x");
+            ModEntry hint, installed;
+            hint.id = "Mod";
+            Deployer(dir.filePath("data")).installFromPath(game, "Default", mod, hint, &installed);
+            return installed.files;
+        };
+        QCOMPARE(placed("Generic", {"CoolMod/info.json", "CoolMod/textures/b.png"}), QStringList({"CoolMod/info.json", "CoolMod/textures/b.png"}));
+        QCOMPARE(placed("CreationEngine", {"CoolMod/Cool.esp", "CoolMod/textures/b.dds"}), QStringList({"Data/Cool.esp", "Data/textures/b.dds"}));
+        QCOMPARE(placed("GDWeave", {"A.B/manifest.json", "A.B/A.pck"}), QStringList({"GDWeave/mods/A.B/A.pck", "GDWeave/mods/A.B/manifest.json"}));
+        QCOMPARE(placed("GDWeave", {"manifest.json", "A.pck"}), QStringList({"GDWeave/mods/Mod/A.pck", "GDWeave/mods/Mod/manifest.json"}));
+    }
+
+    void skyrimIsOnlyReadyOnceItsListIsThere() {
+        AppWindow app;
+        QVERIFY(write(app.dir.filePath("Skyrim/SkyrimSE.exe"), peHeader(0x8664)));
+        QVERIFY(write(app.dir.filePath("Skyrim/Data/Skyrim.esm"), "master"));
+        QVERIFY(app.addGame("Skyrim", "CreationEngine", ""));
+        QVERIFY(app.addMod("Cool", {"Cool.esp"}));
+        QVERIFY(app.backend.setupStep() != "ready");
+        QVERIFY2(!app.backend.statusMessage().contains("ready to play"), qPrintable(app.backend.statusMessage()));
     }
 
     void conflictInspectorShowsFilesAndResolvesWinner() {

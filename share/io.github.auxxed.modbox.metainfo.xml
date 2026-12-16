@@ -42,7 +42,7 @@
   <releases>
     <release version="0.4.0" date="2026-12-16">
       <description>
-        <p>Adds an interactive FOMOD option wizard that remembers your choices for updates, a per-file overlap inspector with 1-click priority switching, GDWeave loader support, and Bethesda Creation Engine Data/ and plugins.txt management.</p>
+        <p>Mods that come with options now ask what you want and remember it for the next update. Clashing mods show which files they share, and you pick the one that wins. Also adds first support for Skyrim, Fallout, Oblivion, Starfield and Webfishing, which nobody has tried with the real games yet.</p>
       </description>
     </release>
     <release version="0.3.0" date="2026-12-16">

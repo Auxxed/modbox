@@ -340,6 +340,7 @@ private:
     bool startFomodWizard(const GameEntry &game, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error = nullptr);
     QString addedMessage(const GameEntry &game, const QString &profile, const QString &name) const;
     bool inUse(const QString &gameId, const QString &profile) const;
+    QString installedFolder(const QString &gameId, const QString &profile, const QString &modId) const;
     void noticeOutsideChanges();
     // Like the Deployer's, and what it has to tell the user goes into the next status.
     DeployResult deploy(const GameEntry &game, const QString &profile, bool autoPatchProton = false);

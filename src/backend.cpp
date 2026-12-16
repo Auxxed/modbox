@@ -554,6 +554,9 @@ QString Backend::unsupportedReason(const GameEntry &game) const {
     if (unity.nativeLinux && (game.loaderType == "MelonLoader" || (game.loaderType == "BepInEx" && StoreClient::bepInExFor(unity).fullName.isEmpty())))
         return tr("%1 is running its Linux version, which these mods can't load into. In Steam, open "
                   "Properties > Compatibility, force Proton, let it update, then run setup again.").arg(game.title);
+    // Skyrim and its relatives keep that list in Proton's folder, which only a launcher knows.
+    if (game.loaderType == "CreationEngine" && game.isCustom && game.protonPrefix.isEmpty())
+        return tr("Modbox can't find the Proton folder of %1, where the game lists the mods that are turned on. Add the game to Steam, Lutris or Heroic, start it from there once and press R here.").arg(game.title);
     if (game.missingLoader.isEmpty())
         return {};
     return tr("%1 mods need %2, which Modbox can't install yet.").arg(game.title, game.missingLoader);
@@ -583,12 +586,14 @@ QString Backend::setupStep() const {
         return QStringLiteral("ready");
     if (!loaderReady(*g))
         return QStringLiteral("setup");
+    // Skyrim and its relatives keep the list of mods that are turned on in Proton's folder.
+    const bool listed = g->loaderType == "CreationEngine";
     const bool wired = m_protonReport.effectiveOverrides.isEmpty() || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired
                        || m_currentState.launchOptionSet;
-    if (wired || m_protonReport.prefixExists || !needsProton(*g))
+    if ((wired && !listed) || m_protonReport.prefixExists || !needsProton(*g))
         return QStringLiteral("ready");
     // Steam makes the folder on the first start; elsewhere that only helps when Modbox knows where to look.
-    return g->source == "Steam" || !g->protonPrefix.isEmpty() ? QStringLiteral("firstStart") : QStringLiteral("launchOption");
+    return listed || g->source == "Steam" || !g->protonPrefix.isEmpty() ? QStringLiteral("firstStart") : QStringLiteral("launchOption");
 }
 
 void Backend::confirmLaunchOption() {
@@ -653,12 +658,28 @@ QString Backend::addedMessage(const GameEntry &game, const QString &profile, con
     return tr("Added and enabled %1 — ready to play!").arg(name);
 }
 
+QString Backend::installedFolder(const QString &gameId, const QString &profile, const QString &modId) const {
+    const GameModState state = m_deployer.loadState(gameId);
+    const ProfileEntry *pack = state.findProfile(profile);
+    for (const ModEntry &mod : pack ? pack->mods : QList<ModEntry>()) {
+        if (mod.id == modId)
+            return mod.stagingPath;
+    }
+    return {};
+}
+
 bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error) {
     const GameEntry game = wanted; // wanted may live in the list that is refreshed below
     const QFileInfo fi(path);
     const bool maybeFomod = (fi.isDir() && !FomodInstaller::findModuleConfig(path).isEmpty())
                             || (fi.isFile() && FomodInstaller::archiveHasFomod(path));
-    if (maybeFomod) {
+    // An update keeps what was picked before. Adding the mod by hand asks again.
+    const GameModState known = m_deployer.loadState(game.id);
+    const ProfileEntry *pack = known.findProfile(profile);
+    const bool isUpdate = pack && std::any_of(pack->mods.cbegin(), pack->mods.cend(), [&](const ModEntry &m) {
+        return !hint.version.isEmpty() && m.id == hint.id && m.version != hint.version; });
+    const bool keepChoices = isUpdate && !FomodInstaller::savedChoices(installedFolder(game.id, profile, hint.id)).isEmpty();
+    if (maybeFomod && !keepChoices) {
         if (m_fomod) {
             const QString msg = tr("Finish the open mod options first.");
             setStatus(msg, true);
@@ -674,10 +695,6 @@ bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QStr
             return false;
     }
     findPrefix(game.id);
-    const GameModState before = m_deployer.loadState(game.id);
-    const ProfileEntry *pack = before.findProfile(profile);
-    const bool isUpdate = pack && std::any_of(pack->mods.cbegin(), pack->mods.cend(), [&](const ModEntry &m) {
-        return !hint.version.isEmpty() && m.id == hint.id && m.version != hint.version; });
     ModEntry installed;
     QString err;
     bool ok = m_deployer.installFromPath(game, profile, path, hint, &installed, &err);
@@ -717,9 +734,9 @@ QString Backend::modSetupSummary() const {
     if (g->loaderType == "MelonLoader")
         return tr("Installs MelonLoader and configures Proton so mods load automatically.");
     if (g->loaderType == "GDWeave")
-        return tr("Installs GDWeave and configures Proton so mods load automatically.");
+        return tr("Adds GDWeave, which loads this game's mods, and sets up Proton for it. GDWeave is no longer updated, and it may need more setup by hand.");
     if (g->loaderType == "CreationEngine")
-        return tr("Routes mod files into Data/ and keeps plugins.txt updated automatically.");
+        return tr("Puts each mod in the right folder and turns it on in the game's own list of mods.");
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
     if (g->loaderType == "REDengine")
@@ -2788,24 +2805,12 @@ bool Backend::startFomodWizard(const GameEntry &game,
     if (session->config.steps.isEmpty())
         return false;
 
-    // Look up prior FOMOD choices if updating/reinstalling the same mod.
+    // Start from what was picked for this mod the last time.
     const QString baseName = hint.name.isEmpty() ? fi.completeBaseName() : hint.name;
-    const QString modId = hint.id.isEmpty() ? Deployer::sanitizeModId(baseName) : Deployer::sanitizeModId(hint.id);
-    QJsonObject savedChoices;
-    const GameModState state = m_deployer.loadState(game.id);
-    if (const ProfileEntry *p = state.findProfile(profile)) {
-        for (const ModEntry &m : p->mods) {
-            if (m.id == modId) {
-                QFile saved(m.stagingPath + "/.modbox-fomod.json");
-                if (saved.open(QIODevice::ReadOnly))
-                    savedChoices = QJsonDocument::fromJson(saved.readAll()).object();
-                break;
-            }
-        }
-    }
-    session->selections = savedChoices.isEmpty()
-                              ? FomodInstaller::defaultSelections(session->config)
-                              : FomodInstaller::applySavedChoices(session->config, savedChoices);
+    const QString modId = Deployer::sanitizeModId(hint.id.isEmpty() ? baseName : hint.id);
+    session->config.fileState = m_deployer.fileStates(game, profile, modId);
+    const QString before = installedFolder(game.id, profile, modId);
+    session->selections = FomodInstaller::applySavedChoices(session->config, before.isEmpty() ? QJsonObject() : FomodInstaller::savedChoices(before));
     session->visibleStepCursor = 0;
 
     const QString displayName = !session->config.moduleName.isEmpty() ? session->config.moduleName : baseName;
@@ -2840,6 +2845,7 @@ QVariantMap Backend::fomodState() const {
     const int stepIdx = vis[cursor];
     const FomodStep &step = cfg.steps[stepIdx];
     const QList<QSet<int>> &stepSel = m_fomod->selections[stepIdx];
+    const QHash<QString, QString> flags = FomodInstaller::computeFlags(cfg, m_fomod->selections, stepIdx);
 
     auto groupHint = [](const QString &type) {
         if (type.compare("SelectExactlyOne", Qt::CaseInsensitive) == 0)
@@ -2860,9 +2866,10 @@ QVariantMap Backend::fomodState() const {
         QVariantList pluginsList;
         for (int p = 0; p < group.plugins.size(); ++p) {
             const FomodPlugin &pl = group.plugins[p];
+            const QString type = FomodInstaller::typeOf(cfg, pl, flags);
             const bool isReq = group.type.compare("SelectAll", Qt::CaseInsensitive) == 0
-                               || pl.type.compare("Required", Qt::CaseInsensitive) == 0;
-            const bool isRec = pl.type.compare("Recommended", Qt::CaseInsensitive) == 0;
+                               || type.compare("Required", Qt::CaseInsensitive) == 0;
+            const bool isRec = type.compare("Recommended", Qt::CaseInsensitive) == 0;
             pluginsList.append(QVariantMap{
                 {"index", p},
                 {"name", pl.name},
@@ -2871,6 +2878,7 @@ QVariantMap Backend::fomodState() const {
                 {"selected", chosen.contains(p)},
                 {"required", isReq},
                 {"recommended", isRec},
+                {"usable", isReq || type.compare("NotUsable", Qt::CaseInsensitive) != 0},
             });
         }
         groupsList.append(QVariantMap{
@@ -2914,6 +2922,10 @@ void Backend::setFomodOption(int groupIndex, int pluginIndex, bool selected) {
     if (pluginIndex < 0 || pluginIndex >= group.plugins.size())
         return;
 
+    const QString type = FomodInstaller::typeOf(m_fomod->config, group.plugins[pluginIndex],
+                                                FomodInstaller::computeFlags(m_fomod->config, m_fomod->selections, stepIdx));
+    if (selected && type.compare("NotUsable", Qt::CaseInsensitive) == 0)
+        return;
     QSet<int> &chosen = m_fomod->selections[stepIdx][groupIndex];
     const QString &gt = group.type;
     if (gt.compare("SelectAll", Qt::CaseInsensitive) == 0) {
@@ -2927,7 +2939,7 @@ void Backend::setFomodOption(int groupIndex, int pluginIndex, bool selected) {
         if (selected)
             chosen.insert(pluginIndex);
     } else {
-        const bool isRequired = group.plugins[pluginIndex].type.compare("Required", Qt::CaseInsensitive) == 0;
+        const bool isRequired = type.compare("Required", Qt::CaseInsensitive) == 0;
         if (selected || isRequired)
             chosen.insert(pluginIndex);
         else
@@ -2979,7 +2991,8 @@ void Backend::confirmFomodInstall() {
 
     const QString assembled = session->tempDir->filePath("assembled");
     QString err;
-    if (!FomodInstaller::assemble(session->config, session->selections, assembled, &err)) {
+    QStringList missing;
+    if (!FomodInstaller::assemble(session->config, session->selections, assembled, &err, &missing)) {
         if (session->removeSource)
             QFile::remove(session->sourcePath);
         setStatus(err, true);
@@ -3014,14 +3027,7 @@ void Backend::confirmFomodInstall() {
     ModEntry installed;
     bool ok = m_deployer.installFromPath(game, profile, assembled, hint, &installed, &err);
     if (ok) {
-        // Remember choices inside the staging folder (hidden file, excluded from deployment) for future updates.
-        const QJsonObject choices = FomodInstaller::serializeChoices(session->config, session->selections);
-        QSaveFile saved(installed.stagingPath + "/.modbox-fomod.json");
-        saved.setDirectWriteFallback(false);
-        if (saved.open(QIODevice::WriteOnly)) {
-            saved.write(QJsonDocument(choices).toJson(QJsonDocument::Compact));
-            saved.commit();
-        }
+        FomodInstaller::saveChoices(installed.stagingPath, FomodInstaller::serializeChoices(session->config, session->selections));
     }
     if (session->removeSource)
         QFile::remove(session->sourcePath);
@@ -3032,6 +3038,9 @@ void Backend::confirmFomodInstall() {
         ok = res.ok;
         err = res.message;
     }
+    if (ok && !missing.isEmpty())
+        m_notice += (m_notice.isEmpty() ? "" : "\n")
+                    + tr("%1 is missing files that its options mention, such as %2. The download may be incomplete.").arg(installed.name, missing.first());
     refreshGame(game.id);
     reloadCurrentGameState();
     emit storeChanged();

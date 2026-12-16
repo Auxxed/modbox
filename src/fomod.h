@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 struct FomodFileRule {
     QString source;
@@ -25,13 +26,28 @@ struct FomodCondition {
     QString value;
 };
 
+struct FomodFileCondition {
+    QString file;  // As the game sees it, such as "Dawnguard.esm"
+    QString state; // Active, Inactive or Missing
+};
+
+// How a file of the game or of another mod is doing: "Active", "Inactive" or "Missing".
+using FomodFileState = std::function<QString(const QString &file)>;
+
 struct FomodConditionBlock {
     QString op = QStringLiteral("And"); // "And" or "Or"
     QList<FomodCondition> flags;
+    QList<FomodFileCondition> files;
     QList<FomodConditionBlock> nested;
+    int assumed = 0; // Conditions about versions of the game or the mod manager, taken as met
 
-    bool isEmpty() const { return flags.isEmpty() && nested.isEmpty(); }
-    bool evaluate(const QHash<QString, QString> &activeFlags) const;
+    bool isEmpty() const { return flags.isEmpty() && files.isEmpty() && nested.isEmpty() && assumed == 0; }
+    bool evaluate(const QHash<QString, QString> &activeFlags, const FomodFileState &fileState) const;
+};
+
+struct FomodTypeRule {
+    FomodConditionBlock condition;
+    QString type;
 };
 
 struct FomodPlugin {
@@ -39,6 +55,7 @@ struct FomodPlugin {
     QString description;
     QString imagePath; // Relative path inside FomodConfig::rootDir (or empty)
     QString type = QStringLiteral("Optional"); // Required, Recommended, Optional, NotUsable, CouldBeUsable
+    QList<FomodTypeRule> typeRules;            // The first one that holds replaces the type
     QList<FomodFileRule> files;
     QList<FomodFlagRule> conditionFlags;
 };
@@ -70,6 +87,7 @@ struct FomodConfig {
     QList<FomodFileRule> requiredFiles;
     QList<FomodStep> steps;
     QList<FomodConditionalInstall> conditionalInstalls;
+    FomodFileState fileState; // Without one, every file counts as missing
 };
 
 class FomodInstaller {
@@ -93,6 +111,13 @@ public:
     static QJsonObject serializeChoices(const FomodConfig &config, const QList<QList<QSet<int>>> &selections);
     static QList<QList<QSet<int>>> applySavedChoices(const FomodConfig &config, const QJsonObject &saved);
 
+    // The choices are kept in the mod's own folder, in a file that never goes into the game.
+    static QJsonObject savedChoices(const QString &stagingPath);
+    static void saveChoices(const QString &stagingPath, const QJsonObject &choices);
+
+    // What an option is right now, given the flags set so far and the files that are there.
+    static QString typeOf(const FomodConfig &config, const FomodPlugin &plugin, const QHash<QString, QString> &flags);
+
     // Evaluates flags produced by selected plugins across visible steps up to upToStepExclusive (-1 = all steps).
     static QHash<QString, QString> computeFlags(const FomodConfig &config,
                                                 const QList<QList<QSet<int>>> &selections,
@@ -108,8 +133,10 @@ public:
     static QString resolveImagePath(const FomodConfig &config, const QString &relativePath);
 
     // Assembles required, selected, and matching conditional files into outputDir safely.
+    // `missing` gets the files that the installer names and the archive doesn't have.
     static bool assemble(const FomodConfig &config,
                          const QList<QList<QSet<int>>> &selections,
                          const QString &outputDir,
-                         QString *error = nullptr);
+                         QString *error = nullptr,
+                         QStringList *missing = nullptr);
 };

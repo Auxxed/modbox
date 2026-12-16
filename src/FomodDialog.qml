@@ -44,12 +44,14 @@ Dialog {
         if (active) {
             resetPreview()
             open()
-        } else if (opened) {
+        } else if (visible) {
             close()
         }
     }
 
-    onStateChanged: {
+    // Each step starts with its own picture; a click keeps the one for the option that was clicked.
+    readonly property string step: (state.stepIndex || 0) + (state.stepName || "")
+    onStepChanged: {
         if (active)
             resetPreview()
     }
@@ -207,7 +209,8 @@ Dialog {
                                         onHoveredChanged: if (hovered) dialog.showPreview(modelData)
                                         onClicked: {
                                             dialog.showPreview(modelData)
-                                            backend.setFomodOption(groupCard.modelData.index, modelData.index, !modelData.selected)
+                                            if (modelData.usable)
+                                                backend.setFomodOption(groupCard.modelData.index, modelData.index, !modelData.selected)
                                         }
 
                                         background: Rectangle {
@@ -221,6 +224,7 @@ Dialog {
 
                                         contentItem: RowLayout {
                                             id: optContent
+                                            opacity: optionRow.modelData.usable ? 1 : 0.6
                                             spacing: 8
 
                                             // Indicator circle (single choice) or square (multi choice)
@@ -254,8 +258,9 @@ Dialog {
                                             }
 
                                             BadgePill {
-                                                visible: optionRow.modelData.required || optionRow.modelData.recommended
-                                                text: optionRow.modelData.required ? qsTr("Required") : qsTr("Recommended")
+                                                visible: optionRow.modelData.required || optionRow.modelData.recommended || !optionRow.modelData.usable
+                                                text: !optionRow.modelData.usable ? qsTr("Not for your setup")
+                                                      : optionRow.modelData.required ? qsTr("Required") : qsTr("Recommended")
                                                 surface: theme.panel
                                             }
                                         }

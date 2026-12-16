@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <functional>
 
+#include "fomod.h"
 #include "models.h"
 
 struct GameModState {
@@ -102,6 +103,9 @@ public:
 
     // Helpers exposed for testing & reuse by StoreClient / PackSync.
     static QString sha256File(const QString &path);
+
+    // For a mod's installer: which files of the game and of the pack's other mods are there.
+    FomodFileState fileStates(const GameEntry &game, const QString &profileName, const QString &exceptMod) const;
     static QString resolveCaseInsensitivePath(const QString &rootDir, const QString &relativePath);
     // Removes the folders a file was in, up to but not including root, as long as they are empty.
     static void removeEmptyParents(const QString &filePath, const QString &root);
@@ -161,11 +165,12 @@ private:
     struct PluginsTxtPlan {
         QString path;
         bool created = false;
-        QJsonArray entries; // [{ "line": "*Mod.esp", "previous": "" }]
-        QByteArray payload;
         bool hasChanges = false;
+        QJsonArray entries; // {"line", "previous"}: what Modbox writes, and what was there
+        QStringList lines;
+        QString notice, error;
     };
-    static PluginsTxtPlan planCreationEnginePlugins(const GameEntry &game, const QList<ModEntry> &enabledMods);
+    static PluginsTxtPlan planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder);
     static bool applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *error);
     static bool revertCreationEnginePlugins(const QJsonObject &record, QString *error);
 

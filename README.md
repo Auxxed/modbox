@@ -4,7 +4,7 @@
 
 A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get it ready for mods, add the mods you want and press play. Your original game files are kept, and one click brings them back.
 
-> **Early version (0.3).** It works, but it's young. Copy your saves before you try big mods: Modbox protects the game's files, not your saved games.
+> **Early version (0.4).** It works, but it's young. Copy your saves before you try big mods: Modbox protects the game's files, not your saved games.
 
 ## What it does
 
@@ -12,7 +12,8 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 - **Finds your games** in Steam, Heroic, Lutris and Omakade. You can add any other game folder by hand.
 - **Gets mods from Thunderstore and Nexus Mods.** Search either one under **Get Mods**. Mods from Thunderstore come with everything they depend on. With a free Nexus API key, downloads from Nexus land in Modbox too. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
 - **Keeps mods up to date.** **Check updates** looks for newer versions of your Thunderstore mods, and you update one or all of them.
-- **Shows which mods clash.** When two mods change the same file, both say so, and the arrows decide which one wins.
+- **Shows which mods clash.** When two mods change the same file, both say so. Click it to see the files and pick the mod that wins.
+- **Asks when a mod comes with options**, such as picture quality or patches for other mods, and remembers what you picked for the next update.
 - **Keeps the original game safe.** Mods are links, not copies, and every file they replace is kept. **Play Original** takes them out again, even if Modbox was closed halfway.
 - **Keeps separate packs** for one game, such as one for playing with friends and one for yourself.
 - **Shares packs with friends** as r2modman and Gale codes, as a file, or directly over your home network.
@@ -26,7 +27,11 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 | MelonLoader | Unity games such as Schedule I and BONELAB | Yes |
 | Lovely and Steamodded | Balatro | Yes |
 | UE4SS and `.pak` mods | Unreal games such as Palworld | Yes |
-| SMAPI, SKSE, Mod Engine, GDWeave, Northstar and others | Stardew Valley, Skyrim, Elden Ring, Webfishing, Titanfall 2 | Not yet |
+| `.esp`, `.esm` and loose files | Skyrim, Fallout 3, 4 and New Vegas, Oblivion, Starfield | New, see below |
+| GDWeave | Webfishing | New, see below |
+| SMAPI, Mod Engine, Northstar and others | Stardew Valley, Elden Ring, Titanfall 2 | Not yet |
+
+**New, see below:** nobody has tried these with the real games yet, so please [report what happens](https://github.com/Auxxed/modbox/issues). In Skyrim, Fallout and Starfield, mods that need SKSE, F4SE or SFSE also need you to add that program and start the game through it. Webfishing also needs .NET 8 in its Proton folder. [How to do both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing).
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 

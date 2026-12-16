@@ -5,8 +5,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSaveFile>
+#include <QScopeGuard>
+#include <QStorageInfo>
 #include <QStandardPaths>
 #include <QXmlStreamReader>
 #include <algorithm>
@@ -16,6 +20,28 @@
 namespace {
 
 constexpr qint64 kMaxFomodXmlBytes = 8 * 1024 * 1024;
+constexpr int kMaxFomodDepth = 64; // Real ones need about 15; reading goes one call deeper per level
+// The rules may copy a file to several places, but not fill the disk with it.
+constexpr qint64 kCopyAllowance = 64 * 1024 * 1024;
+constexpr qint64 kMaxCopies = 4;
+constexpr int kMaxFiles = 200000;
+constexpr qint64 kKeepFree = 1024LL * 1024 * 1024;
+
+bool isType(const QString &type, QLatin1StringView wanted) {
+    return type.compare(wanted, Qt::CaseInsensitive) == 0;
+}
+
+// Leaves the file at its start.
+bool isTooDeep(QFile *file) {
+    QXmlStreamReader xml(file);
+    int depth = 0;
+    while (!xml.atEnd() && depth <= kMaxFomodDepth) {
+        const auto token = xml.readNext();
+        depth += token == QXmlStreamReader::StartElement ? 1 : token == QXmlStreamReader::EndElement ? -1 : 0;
+    }
+    file->seek(0);
+    return depth > kMaxFomodDepth;
+}
 
 QString normalizeRelPath(QString path) {
     path.replace('\\', '/');
@@ -129,11 +155,19 @@ FomodConditionBlock parseDependencies(QXmlStreamReader &xml) {
             if (!cond.flag.isEmpty())
                 block.flags.append(cond);
             xml.skipCurrentElement();
+        } else if (xml.name().compare(QLatin1StringView("fileDependency"), Qt::CaseInsensitive) == 0) {
+            FomodFileCondition cond;
+            cond.file = normalizeRelPath(attrCI(xml.attributes(), QLatin1StringView("file")));
+            cond.state = attrCI(xml.attributes(), QLatin1StringView("state"));
+            if (!cond.file.isEmpty())
+                block.files.append(cond);
+            xml.skipCurrentElement();
         } else if (xml.name().compare(QLatin1StringView("dependencies"), Qt::CaseInsensitive) == 0) {
             FomodConditionBlock child = parseDependencies(xml);
             if (!child.isEmpty())
                 block.nested.append(child);
         } else {
+            ++block.assumed;
             xml.skipCurrentElement();
         }
     }
@@ -195,7 +229,20 @@ FomodPlugin parsePlugin(QXmlStreamReader &xml) {
                             if (!t.isEmpty())
                                 plugin.type = t;
                             xml.skipCurrentElement();
-                        } else if (dt == QXmlStreamReader::StartElement) {
+                        } else if (dt == QXmlStreamReader::StartElement && xml.name().compare(QLatin1StringView("pattern"), Qt::CaseInsensitive) == 0) {
+                            FomodTypeRule rule;
+                            while (xml.readNextStartElement()) {
+                                if (xml.name().compare(QLatin1StringView("dependencies"), Qt::CaseInsensitive) == 0) {
+                                    rule.condition = parseDependencies(xml);
+                                } else {
+                                    if (xml.name().compare(QLatin1StringView("type"), Qt::CaseInsensitive) == 0)
+                                        rule.type = attrCI(xml.attributes(), QLatin1StringView("name"));
+                                    xml.skipCurrentElement();
+                                }
+                            }
+                            if (!rule.type.isEmpty())
+                                plugin.typeRules.append(rule);
+                        } else if (dt == QXmlStreamReader::StartElement && xml.name().compare(QLatin1StringView("patterns"), Qt::CaseInsensitive) != 0) {
                             xml.skipCurrentElement();
                         }
                     }
@@ -297,7 +344,7 @@ void readInfoXml(const QString &fomodDir, FomodConfig *out) {
     if (infoPath.isEmpty())
         return;
     QFile file(infoPath);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxFomodXmlBytes)
+    if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxFomodXmlBytes || isTooDeep(&file))
         return;
     QXmlStreamReader xml(&file);
     while (!xml.atEnd()) {
@@ -311,6 +358,18 @@ void readInfoXml(const QString &fomodDir, FomodConfig *out) {
             out->moduleVersion = Deployer::plainText(xml.readElementText(QXmlStreamReader::IncludeChildElements), 40);
         else if (xml.name().compare(QLatin1StringView("Description"), Qt::CaseInsensitive) == 0 && out->moduleDescription.isEmpty())
             out->moduleDescription = Deployer::plainText(xml.readElementText(QXmlStreamReader::IncludeChildElements), 500);
+    }
+}
+
+void addFlags(const FomodStep &step, const QList<QSet<int>> &chosen, QHash<QString, QString> *flags) {
+    for (int g = 0; g < step.groups.size() && g < chosen.size(); ++g) {
+        const FomodGroup &group = step.groups[g];
+        for (int p = 0; p < group.plugins.size(); ++p) {
+            if (!chosen[g].contains(p))
+                continue;
+            for (const FomodFlagRule &flag : group.plugins[p].conditionFlags)
+                flags->insert(flag.name, flag.value);
+        }
     }
 }
 
@@ -331,7 +390,7 @@ bool copySingleFile(const QString &srcFile, const QString &dstFile, QString *err
 
 } // namespace
 
-bool FomodConditionBlock::evaluate(const QHash<QString, QString> &activeFlags) const {
+bool FomodConditionBlock::evaluate(const QHash<QString, QString> &activeFlags, const FomodFileState &fileState) const {
     if (isEmpty())
         return true;
     const bool isOr = op.compare(QLatin1StringView("Or"), Qt::CaseInsensitive) == 0;
@@ -343,8 +402,14 @@ bool FomodConditionBlock::evaluate(const QHash<QString, QString> &activeFlags) c
         const QString current = activeFlags.value(c.flag);
         combine(current.compare(c.value, Qt::CaseInsensitive) == 0);
     }
+    for (const FomodFileCondition &c : files) {
+        const QString now = fileState ? fileState(c.file) : QStringLiteral("Missing");
+        combine(now.compare(c.state, Qt::CaseInsensitive) == 0);
+    }
+    if (assumed > 0)
+        combine(true);
     for (const FomodConditionBlock &child : nested)
-        combine(child.evaluate(activeFlags));
+        combine(child.evaluate(activeFlags, fileState));
     return result;
 }
 
@@ -443,7 +508,7 @@ bool FomodInstaller::parse(const QString &extractDir, FomodConfig *out, QString 
     const QString configPath = findModuleConfig(extractDir, &rootDir);
     if (configPath.isEmpty()) {
         if (error)
-            *error = tr("No FOMOD installer configuration found.");
+            *error = tr("This mod has no options to choose from.");
         return false;
     }
     out->rootDir = rootDir;
@@ -451,12 +516,12 @@ bool FomodInstaller::parse(const QString &extractDir, FomodConfig *out, QString 
     QFile file(configPath);
     if (!file.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = tr("Couldn't open FOMOD configuration.");
+            *error = tr("Couldn't open this mod's options.");
         return false;
     }
-    if (file.size() > kMaxFomodXmlBytes) {
+    if (file.size() > kMaxFomodXmlBytes || isTooDeep(&file)) {
         if (error)
-            *error = tr("The FOMOD installer configuration is too large.");
+            *error = tr("This mod's list of options is too large to read safely.");
         return false;
     }
 
@@ -516,7 +581,7 @@ bool FomodInstaller::parse(const QString &extractDir, FomodConfig *out, QString 
 
     if (xml.hasError()) {
         if (error)
-            *error = tr("Couldn't read the FOMOD installer: %1").arg(xml.errorString());
+            *error = tr("Couldn't read this mod's options: %1").arg(xml.errorString());
         return false;
     }
 
@@ -524,65 +589,57 @@ bool FomodInstaller::parse(const QString &extractDir, FomodConfig *out, QString 
     return true;
 }
 
+QString FomodInstaller::typeOf(const FomodConfig &config, const FomodPlugin &plugin, const QHash<QString, QString> &flags) {
+    for (const FomodTypeRule &rule : plugin.typeRules) {
+        if (rule.condition.evaluate(flags, config.fileState))
+            return rule.type;
+    }
+    return plugin.type;
+}
+
 QList<QList<QSet<int>>> FomodInstaller::defaultSelections(const FomodConfig &config) {
     QList<QList<QSet<int>>> selections;
     selections.reserve(config.steps.size());
+    QHash<QString, QString> flags; // What the choices so far add up to
     for (const FomodStep &step : config.steps) {
         QList<QSet<int>> stepSel;
         stepSel.reserve(step.groups.size());
         for (const FomodGroup &group : step.groups) {
             QSet<int> chosen;
-            const QString gt = group.type;
-            if (gt.compare(QLatin1StringView("SelectAll"), Qt::CaseInsensitive) == 0) {
-                for (int i = 0; i < group.plugins.size(); ++i)
+            int firstUsable = -1;
+            for (int i = 0; i < group.plugins.size(); ++i) {
+                const QString type = typeOf(config, group.plugins[i], flags);
+                const bool wanted = isType(type, QLatin1StringView("Required")) || isType(type, QLatin1StringView("Recommended"));
+                if (firstUsable < 0 && !isType(type, QLatin1StringView("NotUsable")))
+                    firstUsable = i;
+                const bool onlyOne = isType(group.type, QLatin1StringView("SelectExactlyOne")) || isType(group.type, QLatin1StringView("SelectAtMostOne"));
+                if (isType(group.type, QLatin1StringView("SelectAll")) || (wanted && !(onlyOne && !chosen.isEmpty())))
                     chosen.insert(i);
-            } else if (gt.compare(QLatin1StringView("SelectExactlyOne"), Qt::CaseInsensitive) == 0
-                       || gt.compare(QLatin1StringView("SelectAtLeastOne"), Qt::CaseInsensitive) == 0) {
-                int pick = -1;
-                for (int i = 0; i < group.plugins.size(); ++i) {
-                    const QString &pt = group.plugins[i].type;
-                    if (pt.compare(QLatin1StringView("Required"), Qt::CaseInsensitive) == 0
-                        || pt.compare(QLatin1StringView("Recommended"), Qt::CaseInsensitive) == 0) {
-                        pick = i;
-                        break;
-                    }
-                }
-                if (pick < 0 && !group.plugins.isEmpty()) {
-                    // Prefer the first usable plugin if any.
-                    for (int i = 0; i < group.plugins.size(); ++i) {
-                        if (group.plugins[i].type.compare(QLatin1StringView("NotUsable"), Qt::CaseInsensitive) != 0) {
-                            pick = i;
-                            break;
-                        }
-                    }
-                    if (pick < 0)
-                        pick = 0;
-                }
-                if (pick >= 0)
-                    chosen.insert(pick);
-            } else if (gt.compare(QLatin1StringView("SelectAtMostOne"), Qt::CaseInsensitive) == 0) {
-                for (int i = 0; i < group.plugins.size(); ++i) {
-                    const QString &pt = group.plugins[i].type;
-                    if (pt.compare(QLatin1StringView("Required"), Qt::CaseInsensitive) == 0
-                        || pt.compare(QLatin1StringView("Recommended"), Qt::CaseInsensitive) == 0) {
-                        chosen.insert(i);
-                        break;
-                    }
-                }
-            } else { // SelectAny
-                for (int i = 0; i < group.plugins.size(); ++i) {
-                    const QString &pt = group.plugins[i].type;
-                    if (pt.compare(QLatin1StringView("Required"), Qt::CaseInsensitive) == 0
-                        || pt.compare(QLatin1StringView("Recommended"), Qt::CaseInsensitive) == 0) {
-                        chosen.insert(i);
-                    }
-                }
             }
+            const bool needsOne = isType(group.type, QLatin1StringView("SelectExactlyOne")) || isType(group.type, QLatin1StringView("SelectAtLeastOne"));
+            if (needsOne && chosen.isEmpty() && !group.plugins.isEmpty())
+                chosen.insert(std::max(firstUsable, 0));
             stepSel.append(chosen);
         }
+        if (step.visible.evaluate(flags, config.fileState))
+            addFlags(step, stepSel, &flags);
         selections.append(stepSel);
     }
     return selections;
+}
+
+QJsonObject FomodInstaller::savedChoices(const QString &stagingPath) {
+    QFile saved(stagingPath + "/.modbox-fomod.json");
+    return saved.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(saved.read(kMaxFomodXmlBytes)).object() : QJsonObject();
+}
+
+void FomodInstaller::saveChoices(const QString &stagingPath, const QJsonObject &choices) {
+    QSaveFile saved(stagingPath + "/.modbox-fomod.json");
+    saved.setDirectWriteFallback(false);
+    if (saved.open(QIODevice::WriteOnly)) {
+        saved.write(QJsonDocument(choices).toJson(QJsonDocument::Compact));
+        saved.commit();
+    }
 }
 
 QJsonObject FomodInstaller::serializeChoices(const FomodConfig &config, const QList<QList<QSet<int>>> &selections) {
@@ -608,8 +665,13 @@ QList<QList<QSet<int>>> FomodInstaller::applySavedChoices(const FomodConfig &con
     QList<QList<QSet<int>>> selections = defaultSelections(config);
     if (saved.isEmpty())
         return selections;
+    QHash<QString, QString> flags;
     for (int s = 0; s < config.steps.size() && s < selections.size(); ++s) {
         const FomodStep &step = config.steps[s];
+        const auto passOnFlags = qScopeGuard([&] {
+            if (step.visible.evaluate(flags, config.fileState))
+                addFlags(step, selections[s], &flags);
+        });
         if (!saved.contains(step.name) || !saved.value(step.name).isObject())
             continue;
         const QJsonObject groupsObj = saved.value(step.name).toObject();
@@ -621,9 +683,12 @@ QList<QList<QSet<int>>> FomodInstaller::applySavedChoices(const FomodConfig &con
             for (const QJsonValue &v : groupsObj.value(group.name).toArray())
                 wanted.insert(v.toString());
 
+            const bool any = isType(group.type, QLatin1StringView("SelectAny")) || isType(group.type, QLatin1StringView("SelectAtLeastOne"));
             QSet<int> matched;
             for (int p = 0; p < group.plugins.size(); ++p) {
-                if (wanted.contains(group.plugins[p].name))
+                const QString type = typeOf(config, group.plugins[p], flags);
+                if ((wanted.contains(group.plugins[p].name) && !isType(type, QLatin1StringView("NotUsable")))
+                    || (any && isType(type, QLatin1StringView("Required"))))
                     matched.insert(p);
             }
             // Enforce group rules; if saved choices no longer satisfy the rule (e.g., option renamed in update), keep defaults.
@@ -649,20 +714,11 @@ QHash<QString, QString> FomodInstaller::computeFlags(const FomodConfig &config,
     const int limit = upToStepExclusive < 0 ? config.steps.size() : std::min<int>(upToStepExclusive, config.steps.size());
     for (int s = 0; s < limit; ++s) {
         const FomodStep &step = config.steps[s];
-        if (!step.visible.evaluate(flags))
+        if (!step.visible.evaluate(flags, config.fileState))
             continue;
         if (s >= selections.size())
             continue;
-        for (int g = 0; g < step.groups.size() && g < selections[s].size(); ++g) {
-            const FomodGroup &group = step.groups[g];
-            const QSet<int> &chosen = selections[s][g];
-            for (int p = 0; p < group.plugins.size(); ++p) {
-                if (!chosen.contains(p))
-                    continue;
-                for (const FomodFlagRule &fr : group.plugins[p].conditionFlags)
-                    flags.insert(fr.name, fr.value);
-            }
-        }
+        addFlags(step, selections[s], &flags);
     }
     return flags;
 }
@@ -672,21 +728,12 @@ QList<int> FomodInstaller::visibleSteps(const FomodConfig &config, const QList<Q
     QHash<QString, QString> flags;
     for (int s = 0; s < config.steps.size(); ++s) {
         const FomodStep &step = config.steps[s];
-        if (!step.visible.evaluate(flags))
+        if (!step.visible.evaluate(flags, config.fileState))
             continue;
         out.append(s);
         if (s >= selections.size())
             continue;
-        for (int g = 0; g < step.groups.size() && g < selections[s].size(); ++g) {
-            const FomodGroup &group = step.groups[g];
-            const QSet<int> &chosen = selections[s][g];
-            for (int p = 0; p < group.plugins.size(); ++p) {
-                if (!chosen.contains(p))
-                    continue;
-                for (const FomodFlagRule &fr : group.plugins[p].conditionFlags)
-                    flags.insert(fr.name, fr.value);
-            }
-        }
+        addFlags(step, selections[s], &flags);
     }
     return out;
 }
@@ -741,7 +788,8 @@ QString FomodInstaller::resolveImagePath(const FomodConfig &config, const QStrin
 bool FomodInstaller::assemble(const FomodConfig &config,
                               const QList<QList<QSet<int>>> &selections,
                               const QString &outputDir,
-                              QString *error) {
+                              QString *error,
+                              QStringList *missing) {
     if (config.rootDir.isEmpty() || !QDir(config.rootDir).exists()) {
         if (error)
             *error = tr("Couldn't find the extracted mod files.");
@@ -771,7 +819,7 @@ bool FomodInstaller::assemble(const FomodConfig &config,
 
     const QHash<QString, QString> flags = computeFlags(config, selections);
     for (const FomodConditionalInstall &ci : config.conditionalInstalls) {
-        if (ci.condition.evaluate(flags))
+        if (ci.condition.evaluate(flags, config.fileState))
             rules.append(ci.files);
     }
 
@@ -780,44 +828,66 @@ bool FomodInstaller::assemble(const FomodConfig &config,
     });
 
     const QString outCanon = QFileInfo(outputDir).canonicalFilePath();
+    qint64 allowed = kCopyAllowance;
+    for (QDirIterator it(config.rootDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();)
+        allowed += kMaxCopies * it.nextFileInfo().size();
+
+    // Windows doesn't tell "Meshes" from "meshes", so a file replaces the one it would replace there.
+    QHash<QString, QString> spelling;
+    const auto place = [&](const QString &rel) {
+        QString wanted, actual;
+        for (const QString &part : rel.split('/', Qt::SkipEmptyParts)) {
+            wanted += "/" + part.toLower();
+            auto known = spelling.constFind(wanted);
+            if (known == spelling.cend())
+                known = spelling.insert(wanted, actual + "/" + part);
+            actual = known.value();
+        }
+        return outCanon + actual;
+    };
+
     int filesCopied = 0;
+    qint64 bytesCopied = 0;
+    const auto copy = [&](const QString &from, const QString &rel) {
+        const qint64 size = QFileInfo(from).size();
+        bytesCopied += size;
+        const bool tooMuch = ++filesCopied > kMaxFiles || bytesCopied > allowed;
+        if (tooMuch || (bytesCopied > kCopyAllowance && QStorageInfo(outCanon).bytesAvailable() - size < kKeepFree)) {
+            if (error)
+                *error = tooMuch ? tr("%1 unpacks to far more than it should, so Modbox stopped.").arg(config.moduleName)
+                                 : tr("There isn't enough free space on the disk to unpack %1.").arg(config.moduleName);
+            return false;
+        }
+        return copySingleFile(from, place(rel), error);
+    };
     for (const FomodFileRule &rule : rules) {
         if (!isSafeRel(rule.source, false) || !isSafeRel(rule.destination, true))
             continue;
         const QString resolvedSource = config.rootDir + "/" + Deployer::resolveCaseInsensitivePath(config.rootDir, rule.source);
         const QFileInfo srcInfo(resolvedSource);
-        if (!srcInfo.exists() || srcInfo.isSymLink() || !isInsideDir(resolvedSource, config.rootDir))
+        if (!srcInfo.exists()) {
+            if (missing)
+                missing->append(Deployer::plainText(rule.source, 120));
+            continue;
+        }
+        if (srcInfo.isSymLink() || !isInsideDir(resolvedSource, config.rootDir))
             continue;
 
-        const QString destBase = rule.destination.isEmpty() ? outCanon : (outCanon + "/" + rule.destination);
-        const QString destClean = QDir::cleanPath(destBase);
-        if (destClean != outCanon && !destClean.startsWith(outCanon + "/"))
-            continue;
-
+        const QString into = rule.destination.isEmpty() ? QString() : QDir::cleanPath(rule.destination) + "/";
         if (srcInfo.isDir()) {
-            const QDir srcDir(resolvedSource);
-            QDirIterator it(resolvedSource, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-            while (it.hasNext()) {
-                const QString filePath = it.next();
-                const QFileInfo childInfo(filePath);
-                if (childInfo.isSymLink() || !isInsideDir(filePath, config.rootDir))
+            QStringList inside;
+            for (QDirIterator it(resolvedSource, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories); it.hasNext();)
+                inside << it.next();
+            inside.sort();
+            for (const QString &filePath : std::as_const(inside)) {
+                if (QFileInfo(filePath).isSymLink() || !isInsideDir(filePath, config.rootDir))
                     continue;
-                const QString rel = srcDir.relativeFilePath(filePath);
-                if (!isSafeRel(rel, false))
-                    continue;
-                const QString target = destClean + "/" + rel;
-                if (!copySingleFile(filePath, target, error))
+                const QString rel = QDir(resolvedSource).relativeFilePath(filePath);
+                if (isSafeRel(rel, false) && !copy(filePath, into + rel))
                     return false;
-                ++filesCopied;
             }
-        } else if (srcInfo.isFile()) {
-            // If a <file> rule gives an empty destination, keep the filename at root; otherwise use destination path.
-            const QString target = rule.destination.isEmpty()
-                                       ? (outCanon + "/" + srcInfo.fileName())
-                                       : destClean;
-            if (!copySingleFile(resolvedSource, target, error))
-                return false;
-            ++filesCopied;
+        } else if (srcInfo.isFile() && !copy(resolvedSource, into.isEmpty() ? srcInfo.fileName() : into.chopped(1))) {
+            return false;
         }
     }
 

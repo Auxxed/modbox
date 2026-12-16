@@ -4,6 +4,7 @@ Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanc
 
 - [My mods don't load](#my-mods-dont-load)
 - [Modbox can't find the Proton prefix](#modbox-cant-find-the-proton-prefix)
+- [Skyrim, Fallout, Starfield and Webfishing](#skyrim-fallout-starfield-and-webfishing)
 - [Setup says no](#setup-says-no)
 - [My game isn't in the list](#my-game-isnt-in-the-list)
 - [Play doesn't start the game](#play-doesnt-start-the-game)
@@ -48,6 +49,26 @@ Windows games run through Proton, and each game gets a folder of Windows setting
 If the card is gone and the loader still doesn't start, click **Wire Proton** under **Advanced**. The launch option is there too, under **Copy launch option**.
 
 Take it out again when you stop using mods. Modbox doesn't change your launch options, so it can't remove this for you.
+
+## Skyrim, Fallout, Starfield and Webfishing
+
+Support for these games is new and hasn't been tried with the real games yet.
+
+**Skyrim, Fallout, Oblivion and Starfield** keep their own list of mods that are turned on. Modbox adds your mods to it and takes only those lines out again. The list is in the game's Proton folder, so start the game once before you play with mods.
+
+Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for Starfield. Modbox tells you when one is missing.
+
+1. Download the version that fits your game, from [skse.silverlock.org](https://skse.silverlock.org), [f4se.silverlock.org](https://f4se.silverlock.org) or Nexus Mods.
+2. Drop the file onto Modbox, like any other mod.
+3. Start the game through it. For Skyrim Special Edition in Steam, open the game's **Properties** and paste this into **Launch Options**:
+
+   ```
+   bash -c 'exec "${@/SkyrimSELauncher.exe/skse64_loader.exe}"' -- %command%
+   ```
+
+   For another game, put its own launcher and script extender there. Take the line out again when you stop using mods.
+
+**Webfishing** mods need GDWeave, which **1-Click Mod Setup** adds. GDWeave is no longer updated, and it needs .NET 8: install Protontricks and run `protontricks 3146520 dotnet8` once. If the game then doesn't open at all, see the tips for Proton in [GDWeave's README](https://github.com/NotNite/GDWeave#troubleshootingtips).
 
 ## Setup says no
 
@@ -129,7 +150,7 @@ Everything is in `~/.local/share/modbox`:
 | `custom-games.json` | Games you added by hand |
 | `settings.json` | Your settings, including your Nexus Mods API key. Don't share this file. |
 
-In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`.
+In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Skyrim, Fallout, Oblivion and Starfield it also adds your mods to `plugins.txt`.
 
 > **Don't delete `staging`, `backups` or `deployments` while a game has mods on.** The originals of replaced game files are in `backups`. Click **Restore clean game** for those games first.
 
