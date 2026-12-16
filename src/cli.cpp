@@ -494,7 +494,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             }
             report = ProtonBridge::inspect(game, prof ? *prof : ProfileEntry{}, deployer.dataRoot());
         } else if (arguments.contains("--unpatch")) {
-            if (report.prefixExists && !ProtonBridge::unpatchUserReg(report.userRegPath, game.id, &error)) {
+            if (report.prefixExists && !ProtonBridge::unpatchUserReg(report.userRegPath, game.id, &error, report.effectiveOverrides)) {
                 err << error << "\n";
                 return 1;
             }

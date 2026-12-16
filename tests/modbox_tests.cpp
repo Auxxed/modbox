@@ -3238,6 +3238,27 @@ private slots:
         QVERIFY(!QFileInfo::exists(game + "/BepInEx/plugins/a.dll"));
     }
 
+    // A game that saves over a mod's file must not lose either one, and the player has to hear of it.
+    void keptOriginalsAreMentioned() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(write(game + "/Saves/slot.sav", "mine"));
+        QVERIFY(write(dir.filePath("mod/Saves/slot.sav"), "mod"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "Generic", "", "alpha", "true"));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+        QVERIFY(QFile::remove(game + "/Saves/slot.sav"));
+        QVERIFY(write(game + "/Saves/slot.sav", "later"));
+        backend.launchOriginalGame();
+        QCOMPARE(read(game + "/Saves/slot.sav"), QByteArray("later"));
+        QVERIFY2(backend.statusMessage().contains("Saves/slot.sav changed while mods were on"), qPrintable(backend.statusMessage()));
+        backend.rescanGames();
+        backend.deployActiveProfile();
+        QVERIFY2(!backend.statusMessage().contains("slot.sav"), qPrintable(backend.statusMessage()));
+    }
+
     void heroicGamesKnowTheirPrefix() {
         QTemporaryDir dir;
         const QString heroic = dir.filePath("heroic");

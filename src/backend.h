@@ -308,6 +308,10 @@ private:
     QString addedMessage(const GameEntry &game, const QString &profile, const QString &name) const;
     bool inUse(const QString &gameId, const QString &profile) const;
     void noticeOutsideChanges();
+    // Like the Deployer's, and what it has to tell the user goes into the next status.
+    DeployResult deploy(const GameEntry &game, const QString &profile, bool autoPatchProton = false);
+    DeployResult undeploy(const GameEntry &game, bool unpatchProton = false);
+    QString m_notice;
     bool refusedForAntiCheat(const GameEntry &game);
 
     // One shared pack at a time goes into its new profile, whatever game is on screen meanwhile.
