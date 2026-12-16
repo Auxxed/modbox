@@ -75,16 +75,20 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                     failSetup(reason);
             });
 
-    connect(&m_store, &StoreClient::catalogError, this, [this](const QString &source, const QString &message) {
-        m_storeLoading = false;
-        m_storeUnavailable = true;
-        m_storeUnavailableReason = message;
-        m_rawCatalog.clear();
-        m_storeStatus.clear();
-        emit storeChanged();
-        if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty())
-            failSetup(message);
-    });
+    connect(&m_store, &StoreClient::catalogError, this,
+            [this](const QString &source, const QString &community, const QString &message) {
+                if (isShown(source, community)) {
+                    m_storeLoading = false;
+                    m_storeUnavailable = true;
+                    m_storeUnavailableReason = message;
+                    m_rawCatalog.clear();
+                    m_storeStatus.clear();
+                    emit storeChanged();
+                }
+                if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
+                    && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0)
+                    failSetup(message);
+            });
 
     connect(&m_store, &StoreClient::downloadFinished, this, [this](const QString &destPath, const QVariantMap &ctx) {
         const QString kind = ctx.value("kind").toString();
@@ -143,16 +147,21 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                 setBusy(false);
                 return;
             }
+            const GameEntry targetGame = *g;
             const QString prof = ctx.value("profile").toString();
             QString err;
             ModEntry installed;
             ModEntry hint;
             hint.source = QStringLiteral("url");
             hint.sourceRef = ctx.value("url").toString();
-            if (m_deployer.installFromPath(*g, prof, destPath, hint, &installed, &err)) {
-                m_deployer.deployProfile(*g, prof, m_autoPatchProton);
-                setStatus(tr("Added and enabled %1 — ready to play!").arg(installed.name));
+            if (m_deployer.installFromPath(targetGame, prof, destPath, hint, &installed, &err)) {
+                const DeployResult dep = m_deployer.deployProfile(targetGame, prof, m_autoPatchProton);
+                refreshGame(targetGame.id);
                 reloadCurrentGameState();
+                if (dep.ok)
+                    setStatus(tr("Added and enabled %1 — ready to play!").arg(installed.name));
+                else
+                    setStatus(dep.message, true);
             } else {
                 setStatus(err, true);
             }
@@ -402,21 +411,37 @@ bool Backend::modSetupReady() const {
     if (!g || !g->modsAvailable || g->modsBlocked)
         return true;
 
+    const bool vanilla = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0;
+    const bool protonOk = vanilla || !m_protonReport.prefixExists || m_protonReport.effectiveOverrides.isEmpty()
+                          || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired;
+    auto hasLoaderInProfile = [&]() {
+        return std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(), [&](const ProfileEntry &p) {
+            return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p, g->loaderType);
+        });
+    };
+
     if (g->loaderType == "BepInEx" || g->loaderType == "MelonLoader" || g->loaderType == "Lovely") {
         // While mods are paused, any pack that has the loader counts.
-        const bool vanilla = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0;
-        const bool installed = std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(),
-                                           [&](const ProfileEntry &p) {
-                                               return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p, g->loaderType);
-                                           })
+        const bool installed = hasLoaderInProfile()
                                || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
                                    && QDir(g->installPath + "/BepInEx/core").exists())
                                || (g->loaderType == "MelonLoader" && QFileInfo(g->installPath + "/version.dll").isFile()
                                    && QDir(g->installPath + "/MelonLoader").exists());
         // A loader that Proton ignores is not set up.
-        return installed && (vanilla || !m_protonReport.prefixExists || m_protonReport.effectiveOverrides.isEmpty()
-                             || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired);
+        return installed && protonOk;
     }
+
+    if (g->loaderType == "UE4SS") {
+        const QString win64 = Deployer::findUnrealWin64Dir(g->installPath);
+        const bool onDisk = !win64.isEmpty()
+                            && QFileInfo(g->installPath + "/" + win64 + "/dwmapi.dll").isFile()
+                            && QFileInfo(g->installPath + "/" + win64 + "/ue4ss/UE4SS.dll").isFile();
+        return (hasLoaderInProfile() || onDisk) && protonOk;
+    }
+
+    // If a loader (like UE4SS on an UnrealPak game) is installed, Proton still must be wired.
+    if (hasLoaderInProfile() && !protonOk)
+        return false;
 
     if (m_currentState.setupCompleted)
         return true;
@@ -925,6 +950,7 @@ void Backend::installLocalMod(const QString &localPathOrUrl) {
     const GameEntry *g = selectedGame();
     if (!g || refusedForAntiCheat(*g))
         return;
+    const GameEntry game = *g;
     QString input = localPathOrUrl.trimmed();
     if (input.isEmpty())
         return;
@@ -932,7 +958,7 @@ void Backend::installLocalMod(const QString &localPathOrUrl) {
         input = QUrl(input).toLocalFile();
 
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
-        m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
+        m_deployer.setActiveProfile(game.id, QStringLiteral("Default"));
         reloadCurrentGameState();
     }
 
@@ -941,29 +967,30 @@ void Backend::installLocalMod(const QString &localPathOrUrl) {
         setStatus(tr("Downloading mod..."));
         const QString fileName = QFileInfo(QUrl(input).path()).fileName();
         const QString dest = m_deployer.dataRoot() + "/downloads/" + (fileName.isEmpty() ? QStringLiteral("download.zip") : fileName);
-        m_store.downloadToFile(input, dest, {{"kind", "url_mod"}, {"url", input}, {"gameId", g->id}, {"profile", m_currentState.activeProfile}});
+        m_store.downloadToFile(input, dest, {{"kind", "url_mod"}, {"url", input}, {"gameId", game.id}, {"profile", m_currentState.activeProfile}});
         return;
     }
 
     ModEntry installed;
     QString err;
-    if (!m_deployer.installFromPath(*g, m_currentState.activeProfile, input, ModEntry{}, &installed, &err)) {
+    if (!m_deployer.installFromPath(game, m_currentState.activeProfile, input, ModEntry{}, &installed, &err)) {
         setStatus(err, true);
         return;
     }
-    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const DeployResult dep = m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
-    if (!res.ok)
-        setStatus(res.message, true);
-    else
+    if (dep.ok)
         setStatus(tr("Added and enabled %1 — ready to play!").arg(installed.name));
+    else
+        setStatus(dep.message, true);
 }
 
 void Backend::deployActiveProfile() {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
-    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const GameEntry game = *g;
+    const DeployResult res = m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     setStatus(res.message, !res.ok);
 }
@@ -972,7 +999,8 @@ void Backend::undeployCurrentGame() {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
-    const DeployResult res = m_deployer.undeploy(*g, m_autoPatchProton);
+    const GameEntry game = *g;
+    const DeployResult res = m_deployer.undeploy(game, m_autoPatchProton);
     reloadCurrentGameState();
     setStatus(res.message, !res.ok);
 }
@@ -981,21 +1009,22 @@ void Backend::launchCurrentGame() {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
-    const DeployResult res = m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
+    const GameEntry game = *g;
+    const DeployResult res = m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     if (!res.ok) {
         setStatus(res.message, true);
         return;
     }
 
-    if (!g->customLaunchCommand.isEmpty()) {
-        QProcess::startDetached("/bin/sh", {"-c", g->customLaunchCommand}, g->installPath);
-        setStatus(tr("Launching %1...").arg(g->title));
-    } else if (!g->appId.isEmpty() && g->source == "Steam") {
-        QProcess::startDetached("steam", {"-applaunch", g->appId});
-        setStatus(tr("Launching %1 via Steam...").arg(g->title));
+    if (!game.customLaunchCommand.isEmpty()) {
+        QProcess::startDetached("/bin/sh", {"-c", game.customLaunchCommand}, game.installPath);
+        setStatus(tr("Launching %1...").arg(game.title));
+    } else if (!game.appId.isEmpty() && game.source == "Steam") {
+        QProcess::startDetached("steam", {"-applaunch", game.appId});
+        setStatus(tr("Launching %1 via Steam...").arg(game.title));
     } else {
-        setStatus(tr("Mods applied for %1 — start the game from your launcher.").arg(g->title));
+        setStatus(tr("Mods applied for %1 — start the game from your launcher.").arg(game.title));
     }
 }
 
@@ -1166,10 +1195,11 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
             return;
         }
     }
+    const GameEntry game = *g;
 
     // If user drops a mod while on Vanilla, automatically switch to Default so it just works!
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
-        m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
+        m_deployer.setActiveProfile(game.id, QStringLiteral("Default"));
         reloadCurrentGameState();
     }
 
@@ -1179,7 +1209,7 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
         const QString path = u.isLocalFile() ? u.toLocalFile() : u.toString();
         ModEntry installed;
         QString err;
-        if (m_deployer.installFromPath(*g, m_currentState.activeProfile, path, ModEntry{}, &installed, &err)) {
+        if (m_deployer.installFromPath(game, m_currentState.activeProfile, path, ModEntry{}, &installed, &err)) {
             ++installedCount;
             lastName = installed.name;
         } else {
@@ -1187,9 +1217,16 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
             return;
         }
     }
-    if (installedCount > 0)
-        m_deployer.deployProfile(*g, m_currentState.activeProfile, m_autoPatchProton);
-    reloadCurrentGameState();
+    if (installedCount > 0) {
+        const DeployResult dep = m_deployer.deployProfile(game, m_currentState.activeProfile, m_autoPatchProton);
+        reloadCurrentGameState();
+        if (!dep.ok) {
+            setStatus(dep.message, true);
+            return;
+        }
+    } else {
+        reloadCurrentGameState();
+    }
     if (installedCount == 1)
         setStatus(tr("Added and enabled %1 — ready to play!").arg(lastName));
     else if (installedCount > 1)
@@ -1327,9 +1364,11 @@ void Backend::finishSetup() {
     }
     const GameEntry game = *found;
     const bool unreal = game.loaderType == "UnrealPak" || game.loaderType == "UE4SS";
-    if (unreal)
-        QDir().mkpath(game.installPath + "/" + Deployer::findUnrealPaksDir(game.installPath) + "/~mods");
-    else if (game.loaderType == "REDengine")
+    if (unreal) {
+        const QString paks = Deployer::findUnrealPaksDir(game.installPath);
+        if (!paks.isEmpty())
+            QDir().mkpath(game.installPath + "/" + paks + "/~mods");
+    } else if (game.loaderType == "REDengine")
         QDir().mkpath(game.installPath + (QDir(game.installPath + "/archive/pc").exists() ? "/archive/pc/mod" : "/mods"));
 
     const DeployResult res = m_deployer.deployProfile(game, run.profile, true);
@@ -1367,8 +1406,9 @@ void Backend::installStorePackage(const QString &fullName) {
     const GameEntry *g = selectedGame();
     if (!g || refusedForAntiCheat(*g))
         return;
+    const GameEntry game = *g;
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
-        m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
+        m_deployer.setActiveProfile(game.id, QStringLiteral("Default"));
         reloadCurrentGameState();
     }
 
@@ -1390,8 +1430,8 @@ void Backend::installStorePackage(const QString &fullName) {
             && alreadyInstalled.contains(pkg.fullName.toLower())) {
             continue;
         }
-        m_downloadQueue.append({*g, m_currentState.activeProfile,
-                                StoreClient::installable(pkg, GameDiscovery::inspectUnity(g->installPath))});
+        m_downloadQueue.append({game, m_currentState.activeProfile,
+                                StoreClient::installable(pkg, GameDiscovery::inspectUnity(game.installPath))});
         ++queued;
     }
     if (queued > 0) {

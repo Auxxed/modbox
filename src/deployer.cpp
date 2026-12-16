@@ -1448,7 +1448,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
             QFile::link(localMods, roamingMods);
     }
 
-    // Always keep launch wrapper up-to-date, and optionally patch Proton prefix automatically.
+    // Always keep launch wrapper up-to-date, and optionally patch/revert Proton prefix automatically.
     const ProtonReport proton = ProtonBridge::inspect(game, *profile, m_dataRoot);
     ProtonBridge::writeLaunchWrapper(proton.wrapperScriptPath, game, proton.effectiveOverrides);
     if (autoPatchProton && proton.prefixExists)
