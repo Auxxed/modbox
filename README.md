@@ -31,7 +31,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 | GDWeave | Webfishing | New, see below |
 | SMAPI, Mod Engine, Northstar and others | Stardew Valley, Elden Ring, Titanfall 2 | Not yet |
 
-**New, see below:** nobody has tried these with the real games yet, so please [report what happens](https://github.com/Auxxed/modbox/issues). In Skyrim, Fallout and Starfield, mods that need SKSE, F4SE or SFSE also need you to add that program and start the game through it. Webfishing also needs .NET 8 in its Proton folder. [How to do both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing).
+**New, see below:** only Fallout 4 and New Vegas were tried with the real games so far, so please [report what happens](https://github.com/Auxxed/modbox/issues). In Skyrim, Fallout and Starfield, mods that need SKSE, F4SE or SFSE also need you to add that program and start the game through it. Webfishing also needs .NET 8 in its Proton folder. [How to do both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing).
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 

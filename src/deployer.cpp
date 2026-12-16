@@ -23,6 +23,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <dirent.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <iconv.h>
 #include <memory>
@@ -2110,6 +2111,8 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
         if (!revertCreationEnginePlugins(record, &pluginsErr))
             failed << QFileInfo(pluginsPath).fileName();
     }
+    if (const QJsonObject loose = record.value("looseFiles").toObject(); !revertLooseFiles(loose, nullptr))
+        failed << QFileInfo(loose.value("path").toString()).fileName();
 
     // Put the originals back. The backup folder itself says which, so even a deploy that died
     // before finishing its record gets undone.
@@ -2250,16 +2253,19 @@ static bool isStockMaster(const QString &name) {
         "skyrim.esm", "update.esm", "dawnguard.esm", "hearthfires.esm", "dragonborn.esm",
         "fallout4.esm", "dlcrobot.esm", "dlcworkshop01.esm", "dlccoast.esm", "dlcworkshop02.esm", "dlcworkshop03.esm", "dlcnukaworld.esm",
         "starfield.esm", "falloutnv.esm", "fallout3.esm", "oblivion.esm",
+        "deadmoney.esm", "honesthearts.esm", "oldworldblues.esm", "lonesomeroad.esm", "gunrunnersarsenal.esm",
+        "caravanpack.esm", "classicpack.esm", "mercenarypack.esm", "tribalpack.esm",
     };
     return masters.contains(name);
 }
 
-QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut) {
+// The name these games use for their folders in the user's documents and settings.
+static QString bethesdaFolder(const GameEntry &game, bool *usesAsteriskOut) {
     QString profileFolder;
     bool usesAsterisk = true;
 
     const QString domain = game.nexusDomain.toLower();
-    const QDir dataDir(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, "Data"));
+    const QDir dataDir(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, "Data"));
     if (game.appId == "489830" || domain == "skyrimspecialedition" || QFileInfo::exists(game.installPath + "/SkyrimSE.exe")) {
         profileFolder = QStringLiteral("Skyrim Special Edition");
         usesAsterisk = true;
@@ -2288,10 +2294,20 @@ QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAste
 
     if (usesAsteriskOut)
         *usesAsteriskOut = usesAsterisk;
-    if (profileFolder.isEmpty() || game.protonPrefix.isEmpty())
+    return profileFolder;
+}
+
+QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut) {
+    bool usesAsterisk = true;
+    const QString folder = bethesdaFolder(game, &usesAsterisk);
+    if (usesAsteriskOut)
+        *usesAsteriskOut = usesAsterisk;
+    if (folder.isEmpty() || game.protonPrefix.isEmpty())
         return {};
+    // The newer games write it with a capital letter.
     return game.protonPrefix + "/"
-           + resolveCaseInsensitivePath(game.protonPrefix, "drive_c/users/steamuser/AppData/Local/" + profileFolder + "/plugins.txt");
+           + resolveCaseInsensitivePath(game.protonPrefix, "drive_c/users/steamuser/AppData/Local/" + folder
+                                                               + (usesAsterisk ? "/Plugins.txt" : "/plugins.txt"));
 }
 
 // The list of plugins is Windows-1252 text. Read as Latin-1, every byte and line end in it stays as it is.
@@ -2341,7 +2357,7 @@ static QString windows1252(const QString &name) {
 
 Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder) {
     PluginsTxtPlan plan;
-    QStringList esms, esls, esps;
+    QStringList esms, esls, esps, esmFiles, espFiles;
     for (const QString &file : filesInOrder) { // Plugins live directly in Data/
         const QString name = file.section('/', 1), lower = name.toLower();
         if (!file.startsWith("Data/", Qt::CaseInsensitive) || name.contains('/') || !isPluginFile(lower) || isStockMaster(lower))
@@ -2351,7 +2367,11 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
             plan.notice = tr("The game can't load %1, because its name has letters that the game's list of mods can't hold.").arg(name);
         else
             (lower.endsWith(".esm") ? esms : lower.endsWith(".esl") ? esls : esps) << written;
+        (lower.endsWith(".esm") ? esmFiles : espFiles) << file;
     }
+    static const QSet<QString> sortedByDate = {"FalloutNV", "Fallout3", "Oblivion"};
+    if (sortedByDate.contains(bethesdaFolder(game, nullptr)))
+        plan.byDate = esmFiles + espFiles;
     const QStringList modPlugins = esms + esls + esps;
     if (modPlugins.isEmpty())
         return plan;
@@ -2377,20 +2397,57 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
     QHash<QString, int> lineOf;
     for (int i = 0; i < plan.lines.size(); ++i)
         lineOf.insert(pluginOf(plan.lines[i]), i);
+    int last = -1;
+    QSet<int> moved;
     for (const QString &plugin : modPlugins) {
         const QString wanted = usesAsterisk ? "*" + plugin : plugin;
         const int at = lineOf.value(plugin.toLower(), -1);
         const QString before = at < 0 ? QString() : plan.lines[at].trimmed();
-        if (before.compare(wanted, Qt::CaseInsensitive) == 0)
+        if (before.compare(wanted, Qt::CaseInsensitive) == 0) {
+            last = std::max(last, at);
             continue;
-        if (at < 0)
-            plan.lines << wanted + lineEnd;
-        else
+        }
+        QJsonObject entry{{"line", wanted}, {"previous", before}};
+        if (at > last) {
             plan.lines[at] = wanted + lineEnd; // It was listed, but turned off
-        plan.entries.append(QJsonObject{{"line", wanted}, {"previous", before}});
+            last = at;
+        } else {
+            if (at >= 0) { // Listed too early for its place in the pack
+                moved.insert(at);
+                entry.insert("from", at);
+            }
+            plan.lines << wanted + lineEnd;
+            last = plan.lines.size() - 1;
+        }
+        plan.entries.append(entry);
         plan.hasChanges = true;
     }
+    if (!moved.isEmpty()) {
+        QStringList kept;
+        for (int i = 0; i < plan.lines.size(); ++i) {
+            if (!moved.contains(i))
+                kept << plan.lines[i];
+        }
+        plan.lines = kept;
+    }
     return plan;
+}
+
+// Two seconds apart, and all of them after what was there before.
+void Deployer::datePlugins(const GameEntry &game, const PluginsTxtPlan &plan, const QMap<QString, QString> &staged) {
+    if (plan.byDate.isEmpty())
+        return;
+    const QDir data(game.installPath + "/" + plan.byDate.first().section('/', 0, 0));
+    qint64 date = 0;
+    for (const QFileInfo &file : data.entryInfoList({"*.esm", "*.esp"}, QDir::Files)) {
+        if (!staged.contains(data.dirName() + "/" + file.fileName()))
+            date = std::max(date, file.lastModified().toSecsSinceEpoch());
+    }
+    for (const QString &file : plan.byDate) {
+        date += 2;
+        const timespec times[2] = {{0, UTIME_OMIT}, {time_t(date), 0}};
+        utimensat(AT_FDCWD, QFile::encodeName(staged.value(file)).constData(), times, 0);
+    }
 }
 
 bool Deployer::applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *error) {
@@ -2401,9 +2458,19 @@ bool Deployer::applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *e
 }
 
 bool Deployer::revertCreationEnginePlugins(const QJsonObject &record, QString *error) {
-    const QString path = record.value("pluginsTxtPath").toString();
-    if (path.isEmpty() || !QFileInfo::exists(path))
+    // Fallout 4 replaces plugins.txt by a Plugins.txt of its own, with the same lines in it.
+    const QFileInfo written(record.value("pluginsTxtPath").toString());
+    const QDir folder = written.dir();
+    if (written.fileName().isEmpty() || !folder.exists())
         return true;
+    for (const QString &name : folder.entryList(QDir::Files | QDir::Hidden)) {
+        if (name.compare(written.fileName(), Qt::CaseInsensitive) == 0 && !revertPluginList(folder.filePath(name), record, error))
+            return false;
+    }
+    return true;
+}
+
+bool Deployer::revertPluginList(const QString &path, const QJsonObject &record, QString *error) {
     QStringList lines;
     if (!readPluginList(path, &lines, error))
         return false;
@@ -2413,15 +2480,24 @@ bool Deployer::revertCreationEnginePlugins(const QJsonObject &record, QString *e
         ours.insert(pluginOf(v.toObject().value("line").toString()), v.toObject());
 
     QStringList kept;
+    QMap<int, QString> moved;
     for (const QString &line : std::as_const(lines)) {
         const QJsonObject entry = ours.value(pluginOf(line));
         const QString previous = entry.value("previous").toString();
-        if (entry.isEmpty())
+        if (entry.isEmpty()) {
             kept << line;
-        else if (!previous.isEmpty()) // If it is off again, the player did that
-            kept << (line.trimmed().compare(entry.value("line").toString(), Qt::CaseInsensitive) == 0
-                         ? previous + (line.endsWith('\r') ? "\r" : "") : line);
+        } else if (!previous.isEmpty()) {
+            const QString back = previous + (line.endsWith('\r') ? "\r" : "");
+            if (line.trimmed().compare(entry.value("line").toString(), Qt::CaseInsensitive) != 0)
+                kept << line; // It is off again, so the player did that
+            else if (entry.contains("from"))
+                moved.insert(entry.value("from").toInt(), back);
+            else
+                kept << back;
+        }
     }
+    for (auto it = moved.cbegin(); it != moved.cend(); ++it)
+        kept.insert(std::min<qsizetype>(std::max(it.key(), 0), kept.size()), it.value());
 
     const bool onlyComments = std::all_of(kept.cbegin(), kept.cend(), [](const QString &line) { return pluginOf(line).isEmpty(); });
     if (record.value("pluginsTxtCreated").toBool() && onlyComments) {
@@ -2432,6 +2508,130 @@ bool Deployer::revertCreationEnginePlugins(const QJsonObject &record, QString *e
         return false;
     }
     return kept == lines || writePluginList(path, kept, error);
+}
+
+static int archiveSection(const QStringList &lines, int *end) {
+    int start = -1;
+    *end = lines.size();
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString line = QString(lines[i]).remove(QStringLiteral("\u00ef\u00bb\u00bf")).trimmed(); // Some editors put a mark at the start
+        if (!line.startsWith('['))
+            continue;
+        if (start >= 0) {
+            *end = i;
+            break;
+        }
+        if (line.compare("[Archive]", Qt::CaseInsensitive) == 0)
+            start = i;
+    }
+    return start;
+}
+
+static int iniLine(const QStringList &lines, int start, int end, const QString &key) {
+    for (int i = start + 1; i < end; ++i) {
+        if (lines[i].contains('=') && lines[i].section('=', 0, 0).trimmed().compare(key, Qt::CaseInsensitive) == 0)
+            return i;
+    }
+    return -1;
+}
+
+Deployer::LooseFilesPlan Deployer::planLooseFiles(const GameEntry &game, const QStringList &files) {
+    LooseFilesPlan plan;
+    const bool any = std::any_of(files.cbegin(), files.cend(), [](const QString &file) {
+        return file.startsWith("Data/", Qt::CaseInsensitive) && file.count('/') > 1;
+    });
+    const QString folder = any ? bethesdaFolder(game, nullptr) : QString();
+    const bool isFallout3 = folder == "Fallout3";
+    if (!isFallout3 && folder != "Fallout4" && folder != "Starfield")
+        return plan;
+    const QString notYet = tr("The mods aren't turned on in %1 yet. Start the game once, quit it, then click Play with Mods.").arg(game.title);
+    if (game.protonPrefix.isEmpty() || !QFileInfo::exists(game.protonPrefix + "/user.reg")) {
+        plan.notice = game.isCustom && game.protonPrefix.isEmpty() ? tr("The mods aren't turned on in %1 yet.").arg(game.title) : notYet;
+        return plan;
+    }
+    const auto find = [&](const QString &documents) {
+        return game.protonPrefix + "/" + resolveCaseInsensitivePath(game.protonPrefix, "drive_c/users/steamuser/" + documents + "/My Games/" + folder);
+    };
+    QString place = find("Documents");
+    if (const QString older = find("My Documents"); !QFileInfo::exists(place) && QFileInfo::exists(older))
+        place = older;
+    const QString path = place + "/" + resolveCaseInsensitivePath(place, isFallout3 ? QStringLiteral("Fallout.ini") : folder + "Custom.ini");
+    const bool created = !QFileInfo::exists(path);
+    if (created && isFallout3) { // It has no file for changes, and makes this one itself
+        plan.notice = notYet;
+        return plan;
+    }
+    if (!created && !readPluginList(path, &plan.lines, &plan.error))
+        return plan;
+    const QString lineEnd = !plan.lines.isEmpty() && !plan.lines.first().endsWith('\r') ? QString() : QStringLiteral("\r");
+
+    QList<QPair<QString, QString>> wanted{{"bInvalidateOlderFiles", "1"}};
+    if (!isFallout3)
+        wanted.append(qMakePair(QStringLiteral("sResourceDataDirsFinal"), QString()));
+    int end = 0, start = archiveSection(plan.lines, &end);
+    const bool newSection = start < 0;
+    if (newSection) {
+        start = plan.lines.size();
+        plan.lines << "[Archive]" + lineEnd;
+        end = start + 1;
+    }
+    QJsonArray entries;
+    for (const auto &[key, value] : std::as_const(wanted)) {
+        const int at = iniLine(plan.lines, start, end, key);
+        if (at >= 0 && plan.lines[at].section('=', 1).trimmed() == value)
+            continue;
+        const QString line = key + "=" + value + lineEnd;
+        entries.append(QJsonObject{{"key", key}, {"value", value}, {"previous", at < 0 ? QString() : plan.lines[at].trimmed()}});
+        if (at >= 0) {
+            plan.lines[at] = line;
+        } else {
+            int behind = end;
+            while (behind > start + 1 && plan.lines[behind - 1].trimmed().isEmpty())
+                --behind;
+            plan.lines.insert(behind, line);
+            ++end;
+        }
+    }
+    if (!entries.isEmpty())
+        plan.record = {{"path", path}, {"created", created}, {"newSection", newSection}, {"entries", entries}};
+    return plan;
+}
+
+bool Deployer::revertLooseFiles(const QJsonObject &record, QString *error) {
+    const QString path = record.value("path").toString();
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return true;
+    QStringList lines;
+    if (!readPluginList(path, &lines, error))
+        return false;
+    const QStringList before = lines;
+    int end = 0;
+    const int start = archiveSection(lines, &end);
+    if (start < 0)
+        return true;
+    for (const QJsonValue &v : record.value("entries").toArray()) {
+        const QJsonObject entry = v.toObject();
+        const int at = iniLine(lines, start, end, entry.value("key").toString());
+        if (at < 0 || lines[at].section('=', 1).trimmed() != entry.value("value").toString())
+            continue; // The player changed it since
+        if (const QString previous = entry.value("previous").toString(); !previous.isEmpty()) {
+            lines[at] = previous + (lines[at].endsWith('\r') ? "\r" : "");
+        } else {
+            lines.removeAt(at);
+            --end;
+        }
+    }
+    const auto blank = [](const QString &line) { return line.trimmed().isEmpty(); };
+    if (record.value("newSection").toBool() && std::all_of(lines.cbegin() + start + 1, lines.cbegin() + end, blank))
+        lines.removeAt(start);
+    if (record.value("created").toBool() && std::all_of(lines.cbegin(), lines.cend(), blank)) {
+        if (QFile::remove(path) || !QFileInfo::exists(path))
+            return true;
+        if (error)
+            *error = tr("Couldn't remove %1.").arg(path);
+        return false;
+    }
+    return lines == before || writePluginList(path, lines, error);
 }
 
 // Tells a mod's installer which other mods and parts of the game are there, so it can pick its patches.
@@ -2478,7 +2678,7 @@ FomodFileState Deployer::fileStates(const GameEntry &game, const QString &profil
 // Mods with code of their own need a script extender, and only run when the game starts through it.
 static QString extenderNotice(const GameEntry &game, const QStringList &files) {
     static const QRegularExpression needs("^data/(skse|f4se|sfse|nvse|fose|obse)/plugins/[^/]+\\.dll$", QRegularExpression::CaseInsensitiveOption);
-    static const QHash<QString, QString> source = {{"SKSE", "skse.silverlock.org"}, {"F4SE", "f4se.silverlock.org"}};
+    static const QHash<QString, QString> source = {{"SKSE", "skse.silverlock.org"}};
     QString name;
     for (const QString &file : files) {
         if (const auto match = needs.match(file); match.hasMatch())
@@ -2675,6 +2875,13 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     const PluginsTxtPlan pluginsPlan = game.loaderType == "CreationEngine" ? planCreationEnginePlugins(game, inModOrder) : PluginsTxtPlan{};
     if (!pluginsPlan.error.isEmpty())
         return finish(false, pluginsPlan.error + "\n" + tr("The game was left alone."));
+    const LooseFilesPlan loosePlan = game.loaderType == "CreationEngine" ? planLooseFiles(game, inModOrder) : LooseFilesPlan{};
+    if (!loosePlan.error.isEmpty())
+        return finish(false, loosePlan.error + "\n" + tr("The game was left alone."));
+    if (!loosePlan.record.isEmpty())
+        record.insert("looseFiles", loosePlan.record);
+    if (loosePlan.notice != pluginsPlan.notice)
+        notices << loosePlan.notice;
     notices << pluginsPlan.notice << mastersNotice(game, inModOrder, plan) << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys());
     if (pluginsPlan.hasChanges) {
         record.insert("pluginsTxtPath", pluginsPlan.path);
@@ -2709,8 +2916,13 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         if (failure.isEmpty() && !QFileInfo(path).isSymLink() && !QFile::link(target, path))
             failure = tr("Couldn't put %1 in the game. Check that you can write in the game's folder.").arg(path);
     }
+    if (failure.isEmpty() && applyCreationEnginePlugins(pluginsPlan, &failure) && !loosePlan.record.isEmpty()) {
+        const QString path = loosePlan.record.value("path").toString();
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        writePluginList(path, loosePlan.lines, &failure);
+    }
     if (failure.isEmpty())
-        applyCreationEnginePlugins(pluginsPlan, &failure);
+        datePlugins(game, pluginsPlan, plan);
     if (!failure.isEmpty()) {
         const DeployResult undone = restoreGame(game, false);
         res.backupsCreated = 0;

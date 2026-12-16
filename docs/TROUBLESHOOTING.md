@@ -52,13 +52,15 @@ Take it out again when you stop using mods. Modbox doesn't change your launch op
 
 ## Skyrim, Fallout, Starfield and Webfishing
 
-Support for these games is new and hasn't been tried with the real games yet.
+Support for these games is new. It was tried with the real Fallout 4 and Fallout: New Vegas, but not yet with the others.
 
-**Skyrim, Fallout, Oblivion and Starfield** keep their own list of mods that are turned on. Modbox adds your mods to it and takes only those lines out again. The list is in the game's Proton folder, so start the game once before you play with mods.
+**Skyrim, Fallout, Oblivion and Starfield** keep their own list of mods that are turned on. Modbox adds your mods to it and takes only those lines out again. Mods load in the order of your pack: when two of them change the same thing, the lower one wins.
+
+Fallout 3, Fallout 4 and Starfield also ignore loose files, such as new textures, until a setting allows them. Modbox sets it in `Fallout.ini`, `Fallout4Custom.ini` or `StarfieldCustom.ini` while your mods are on. The list is in the game's Proton folder, so start the game once before you play with mods.
 
 Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for Starfield. Modbox tells you when one is missing.
 
-1. Download the version that fits your game, from [skse.silverlock.org](https://skse.silverlock.org), [f4se.silverlock.org](https://f4se.silverlock.org) or Nexus Mods.
+1. Download the version that fits your game, from [skse.silverlock.org](https://skse.silverlock.org) or Nexus Mods. For the newest Fallout 4, F4SE is only on Nexus Mods.
 2. Drop the file onto Modbox, like any other mod.
 3. Start the game through it. For Skyrim Special Edition in Steam, open the game's **Properties** and paste this into **Launch Options**:
 
@@ -150,7 +152,7 @@ Everything is in `~/.local/share/modbox`:
 | `custom-games.json` | Games you added by hand |
 | `settings.json` | Your settings, including your Nexus Mods API key. Don't share this file. |
 
-In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Skyrim, Fallout, Oblivion and Starfield it also adds your mods to `plugins.txt`.
+In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Skyrim, Fallout, Oblivion and Starfield it also adds your mods to `plugins.txt`, and for Fallout 3, Fallout 4 and Starfield it turns on loose files in the settings file named [above](#skyrim-fallout-starfield-and-webfishing). **Play Original** undoes both.
 
 > **Don't delete `staging`, `backups` or `deployments` while a game has mods on.** The originals of replaced game files are in `backups`. Click **Restore clean game** for those games first.
 

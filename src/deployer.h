@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <functional>
@@ -168,11 +169,23 @@ private:
         bool hasChanges = false;
         QJsonArray entries; // {"line", "previous"}: what Modbox writes, and what was there
         QStringList lines;
+        QStringList byDate; // Plugins in load order, for the games that sort them by the date of the file
         QString notice, error;
     };
     static PluginsTxtPlan planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder);
     static bool applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *error);
     static bool revertCreationEnginePlugins(const QJsonObject &record, QString *error);
+    static bool revertPluginList(const QString &path, const QJsonObject &record, QString *error);
+    static void datePlugins(const GameEntry &game, const PluginsTxtPlan &plan, const QMap<QString, QString> &staged);
+
+    // Fallout 3, Fallout 4 and Starfield only look at loose files, such as textures, when a setting says so.
+    struct LooseFilesPlan {
+        QJsonObject record; // {"path", "created", "newSection", "entries": [{"key", "value", "previous"}]}
+        QStringList lines;
+        QString notice, error;
+    };
+    static LooseFilesPlan planLooseFiles(const GameEntry &game, const QStringList &files);
+    static bool revertLooseFiles(const QJsonObject &record, QString *error);
 
     // Deletes staged mod folders that no profile and no deployed game uses any more.
     void releaseStaging(const QString &gameId, const QStringList &folders) const;

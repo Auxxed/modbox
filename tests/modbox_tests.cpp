@@ -4726,6 +4726,113 @@ private slots:
         QCOMPARE(missing, QStringList{"gone.esp"});
     }
 
+    // Found in the real games: New Vegas goes by the dates of the files, whatever its list says.
+    void newVegasLoadsModsInTheOrderOfThePack() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "steam-22380";
+        game.appId = "22380";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        game.protonPrefix = dir.filePath("pfx");
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        const auto dated = [](const QString &path, int year) {
+            QFile file(path);
+            return file.open(QIODevice::ReadWrite) && file.setFileTime(QDateTime(QDate(year, 1, 1), QTime(0, 0)), QFileDevice::FileModificationTime);
+        };
+        QVERIFY(write(game.installPath + "/Data/FalloutNV.esm", "master"));
+        QVERIFY(write(game.installPath + "/Data/Own.esp", "own"));
+        QVERIFY(dated(game.installPath + "/Data/FalloutNV.esm", 2010) && dated(game.installPath + "/Data/Own.esp", 2024));
+        const Deployer deployer(dir.filePath("data"));
+        int year = 2020;
+        for (const QString &name : QStringList{"Alpha.esp", "Bravo.esp", "Base.esm"}) {
+            const QString folder = dir.filePath(name.section('.', 0, 0));
+            QVERIFY(write(folder + "/" + name, "plugin"));
+            QVERIFY(dated(folder + "/" + name, year--)); // The last one is the oldest
+            ModEntry hint;
+            hint.id = name.section('.', 0, 0).toLower();
+            QVERIFY(deployer.installFromPath(game, "Default", folder, hint));
+        }
+        const auto order = [&] {
+            QDir data(game.installPath + "/Data");
+            data.setSorting(QDir::Time | QDir::Reversed);
+            QFileInfoList files = data.entryInfoList(QDir::Files);
+            std::sort(files.begin(), files.end(), [](const QFileInfo &a, const QFileInfo &b) { return a.lastModified() < b.lastModified(); });
+            QStringList names;
+            for (const QFileInfo &file : std::as_const(files))
+                names << file.fileName();
+            return names;
+        };
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(order(), (QStringList{"FalloutNV.esm", "Own.esp", "Base.esm", "Alpha.esp", "Bravo.esp"}));
+        QVERIFY(deployer.moveModPriority(game.id, "Default", "bravo", -1));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(order(), (QStringList{"FalloutNV.esm", "Own.esp", "Base.esm", "Bravo.esp", "Alpha.esp"}));
+        QVERIFY(deployer.undeploy(game).ok);
+        QCOMPARE(order(), (QStringList{"FalloutNV.esm", "Own.esp"}));
+    }
+
+    // Found in the real game: it puts a Plugins.txt in the place of plugins.txt, and leaves loose files out until a setting says so.
+    void fallout4GetsItsOwnFilesBack() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "steam-377160";
+        game.appId = "377160";
+        game.title = "Fallout 4";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        game.protonPrefix = dir.filePath("pfx");
+        const QString user = game.protonPrefix + "/drive_c/users/steamuser", lists = user + "/AppData/Local/Fallout4/";
+        const QString ini = user + "/Documents/My Games/Fallout4/Fallout4Custom.ini";
+        QVERIFY(write(game.installPath + "/Data/Fallout4.esm", "master"));
+        const Deployer deployer(dir.filePath("data"));
+        for (const QString &name : QStringList{"alpha", "bravo"}) {
+            QVERIFY(write(dir.filePath(name + "/" + name + ".esp"), "plugin"));
+            QVERIFY(write(dir.filePath(name + "/Textures/" + name + ".dds"), "texture"));
+            ModEntry hint;
+            hint.id = name;
+            QVERIFY(deployer.installFromPath(game, "Default", dir.filePath(name), hint));
+        }
+        DeployResult res = deployer.deployProfile(game, "Default");
+        QVERIFY(res.ok);
+        QCOMPARE(res.notice.count("Start the game once"), 1);
+        QVERIFY(!QFileInfo::exists(game.protonPrefix));
+
+        // Nothing there yet: both files are Modbox's, and go again.
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(read(ini), QByteArray("[Archive]\r\nbInvalidateOlderFiles=1\r\nsResourceDataDirsFinal=\r\n"));
+        QCOMPARE(QDir(lists).entryList(QDir::Files), QStringList{"Plugins.txt"});
+        QVERIFY(deployer.undeploy(game).ok);
+        QVERIFY(!QFileInfo::exists(ini) && QDir(lists).isEmpty());
+
+        // The game's list under another name. A list with the mods turned off in the wrong order gets the pack's.
+        QVERIFY(write(lists + "plugins.txt", "# mine\n*Own.esp\nbravo.esp\nalpha.esp\n"));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(read(lists + "plugins.txt"), QByteArray("# mine\n*Own.esp\n*alpha.esp\n*bravo.esp\n"));
+        QVERIFY(QFile::rename(lists + "plugins.txt", lists + "Plugins.txt"));
+        QVERIFY(deployer.undeploy(game).ok);
+        QCOMPARE(read(lists + "Plugins.txt"), QByteArray("# mine\n*Own.esp\nbravo.esp\nalpha.esp\n"));
+
+        // The player's own settings stay, also those changed while the mods were on.
+        const QList<QByteArray> inis{"[Display]\r\niSize=1\r\n", "[Display]\niSize=1\n[archive]\nbInvalidateOlderFiles = 0 \nsOther=a\n\n[Last]\nx=1\n",
+                                     "\xef\xbb\xbf[Archive]\r\nsResourceDataDirsFinal=STRINGS\\\r\n", "[Archive]\r\n"};
+        for (const QByteArray &before : inis) {
+            QVERIFY(write(ini, before));
+            QVERIFY(deployer.deployProfile(game, "Default").ok);
+            const QByteArray during = read(ini);
+            QVERIFY2(during.contains("bInvalidateOlderFiles=1") && during.contains("sResourceDataDirsFinal=\r\n") == before.contains('\r'), during);
+            QCOMPARE(during.toLower().count("[archive]"), 1);
+            QVERIFY(deployer.undeploy(game).ok);
+            QCOMPARE(read(ini).replace("bInvalidateOlderFiles = 0\n", "bInvalidateOlderFiles = 0 \n"), before);
+        }
+        QVERIFY(write(ini, "[Display]\r\niSize=1\r\n"));
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QVERIFY(write(ini, read(ini).replace("OlderFiles=1", "OlderFiles=0") + "[New]\r\ny=2\r\n"));
+        QVERIFY(deployer.undeploy(game).ok);
+        QCOMPARE(read(ini), QByteArray("[Display]\r\niSize=1\r\n[Archive]\r\nbInvalidateOlderFiles=0\r\n[New]\r\ny=2\r\n"));
+    }
+
     void theGamesOwnListOfModsStaysAsItWas() {
         QTemporaryDir dir;
         GameEntry game;
