@@ -310,6 +310,7 @@ QVariantList Backend::mods() const {
         if (k == "ue4ss") return QStringLiteral("UE4SS");
         if (k == "asi_dll") return QStringLiteral("DLL / ASI");
         if (k == "recomp") return QStringLiteral("Recomp");
+        if (k == "lovely") return QStringLiteral("Lovely");
         if (k == "switch_mod") return QStringLiteral("Switch Mod");
         return QStringLiteral("Game Root");
     };

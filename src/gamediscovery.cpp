@@ -27,6 +27,7 @@ struct KnownGameInfo {
 const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
     // Verified mod hubs: Thunderstore, Nexus Mods, Steam Workshop, or online/anti-cheat flag.
     static const QHash<QString, KnownGameInfo> map = {
+        {"2379780", {"balatro", "balatro", "Lovely", false, false}},
         {"1966720", {"lethal-company", "lethalcompany", "BepInEx", false, false}},
         {"632360", {"riskofrain2", "riskofrain2", "BepInEx", false, false}},
         {"892970", {"valheim", "valheim", "BepInEx", false, false}},
@@ -68,6 +69,7 @@ const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
 
 const QHash<QString, KnownGameInfo> &knownByNormalizedTitle() {
     static const QHash<QString, KnownGameInfo> map = {
+        {"balatro", {"balatro", "balatro", "Lovely", false, false}},
         {"lethalcompany", {"lethal-company", "lethalcompany", "BepInEx", false, false}},
         {"riskofrain2", {"riskofrain2", "riskofrain2", "BepInEx", false, false}},
         {"valheim", {"valheim", "valheim", "BepInEx", false, false}},
@@ -110,6 +112,34 @@ QString normalizeTitleKey(const QString &title) {
             out.append(c);
     }
     return out;
+}
+
+const QHash<QString, QString> &cachedThunderstoreCommunities() {
+    static QHash<QString, QString> map;
+    static bool loaded = false;
+    if (loaded)
+        return map;
+    loaded = true;
+
+    const QStringList candidates = {
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/cache/thunderstore-communities.json",
+        QDir::homePath() + "/.local/share/modbox/cache/thunderstore-communities.json",
+    };
+    for (const QString &path : candidates) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        for (const QJsonValue &v : QJsonDocument::fromJson(f.readAll()).array()) {
+            const QJsonObject obj = v.toObject();
+            const QString id = obj.value("identifier").toString();
+            const QString name = obj.value("name").toString();
+            if (!id.isEmpty() && !name.isEmpty())
+                map.insert(normalizeTitleKey(name), id);
+        }
+        if (!map.isEmpty())
+            break;
+    }
+    return map;
 }
 
 QString parseAcfValue(const QString &text, const QString &key) {
@@ -412,6 +442,15 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
             game->nexusDomain = info.nexusDomain;
     }
 
+    // Auto-match ANY discovered game against the live 398-community Thunderstore cache!
+    const bool antiCheat = matched && info.antiCheatOrOnline;
+    if (!antiCheat && game->thunderstoreSlug.isEmpty()) {
+        const QString norm = normalizeTitleKey(game->title);
+        const auto &tsMap = cachedThunderstoreCommunities();
+        if (tsMap.contains(norm))
+            game->thunderstoreSlug = tsMap.value(norm);
+    }
+
     // Polish lowercase game titles (e.g. "crimson moon" -> "Crimson Moon").
     if (!game->title.isEmpty() && game->title == game->title.toLower()) {
         QStringList words = game->title.split(' ', Qt::SkipEmptyParts);
@@ -424,7 +463,6 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
     const bool hasTs = !game->thunderstoreSlug.isEmpty();
     const bool hasNexus = !game->nexusDomain.isEmpty();
     const bool hasWorkshop = matched && info.hasSteamWorkshop;
-    const bool antiCheat = matched && info.antiCheatOrOnline;
 
     if (antiCheat) {
         game->modsAvailable = false;

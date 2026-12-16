@@ -556,6 +556,30 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    if (game.loaderType == "Lovely") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("lovely");
+        bool isInjector = false;
+        for (const QString &f : stagedFiles) {
+            if (QFileInfo(f).fileName().compare("version.dll", Qt::CaseInsensitive) == 0) {
+                isInjector = true;
+                break;
+            }
+        }
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f))
+                continue;
+            if (isInjector) {
+                map.insert(f, f);
+            } else if (f.startsWith("Mods/", Qt::CaseInsensitive)) {
+                map.insert(f, f);
+            } else {
+                map.insert(f, "Mods/" + modId + "/" + f);
+            }
+        }
+        return map;
+    }
+
     if (game.loaderType == "Recomp") {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("recomp");
@@ -981,6 +1005,20 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         };
         recOut.write(QJsonDocument(recObj).toJson(QJsonDocument::Indented));
         recOut.commit();
+    }
+
+    // For Balatro (Lovely), link Proton's AppData/Roaming/Balatro/Mods to <game>/Mods so Lovely finds all deployed mods.
+    if (game.loaderType == "Lovely" && !game.protonPrefix.isEmpty()) {
+        const QString roamingBalatro = game.protonPrefix + "/drive_c/users/steamuser/AppData/Roaming/Balatro";
+        const QString roamingMods = roamingBalatro + "/Mods";
+        const QString localMods = game.installPath + "/Mods";
+        QDir().mkpath(roamingBalatro);
+        QDir().mkpath(localMods);
+        QFileInfo fi(roamingMods);
+        if (fi.isSymLink())
+            QFile::remove(roamingMods);
+        if (!fi.exists())
+            QFile::link(localMods, roamingMods);
     }
 
     // Always keep launch wrapper up-to-date, and optionally patch Proton prefix automatically.
