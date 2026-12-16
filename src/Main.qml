@@ -192,6 +192,7 @@ ApplicationWindow {
                                                 Label {
                                                     Layout.fillWidth: true
                                                     text: modelData.title
+                                                    horizontalAlignment: Text.AlignLeft // set, so that it mirrors in Arabic
                                                     font.pixelSize: 14
                                                     font.bold: selected
                                                     elide: Text.ElideRight
@@ -209,6 +210,7 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 font.pixelSize: 11
                                                 elide: Text.ElideRight
+                                                horizontalAlignment: Text.AlignLeft
                                                 color: modelData.enabledModCount > 0 && modelData.activeProfile !== "Vanilla"
                                                        ? (theme.colors.green || theme.accent)
                                                        : (theme.colors.muted || theme.foreground)
@@ -273,6 +275,7 @@ ApplicationWindow {
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: modelData.title
+                                                horizontalAlignment: Text.AlignLeft
                                                 font.pixelSize: 13
                                                 font.bold: selected
                                                 elide: Text.ElideRight
@@ -280,6 +283,7 @@ ApplicationWindow {
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: modelData.modHubLabel || ""
+                                                horizontalAlignment: Text.AlignLeft
                                                 font.pixelSize: 11
                                                 color: theme.colors.muted || theme.foreground
                                                 elide: Text.ElideRight
@@ -337,6 +341,7 @@ ApplicationWindow {
 
                                     Label {
                                         objectName: "gameTitle"
+                                        horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
                                         text: backend.currentGame.title || ""
                                         font.pixelSize: 24
@@ -595,8 +600,9 @@ ApplicationWindow {
         onAccepted: backend.addCustomGame(addTitleField.text, addPathField.text, addLoaderBox.currentText,
                                           addSlugField.text, addNexusField.text, addLaunchField.text)
 
+        contentWidth: 400
         ColumnLayout {
-            implicitWidth: 400
+            anchors.fill: parent
             spacing: 10
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -636,8 +642,9 @@ ApplicationWindow {
         }
         onAccepted: backend.createProfile(profileNameField.text, cloneCheck.checked)
 
+        contentWidth: 340
         ColumnLayout {
-            implicitWidth: 340
+            anchors.fill: parent
             spacing: 10
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -675,8 +682,9 @@ ApplicationWindow {
         }
         onAccepted: backend.installLocalMod(installPathField.text)
 
+        contentWidth: 420
         ColumnLayout {
-            implicitWidth: 420
+            anchors.fill: parent
             spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
