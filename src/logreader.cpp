@@ -70,8 +70,11 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
     addInGame(QStringLiteral("BepInEx"), QStringLiteral("BepInEx/LogOutput.log"));
     addInGame(QStringLiteral("MelonLoader"), QStringLiteral("MelonLoader/Latest.log"));
     addInGame(QStringLiteral("GDWeave"), QStringLiteral("GDWeave/GDWeave.log"));
-    if (const QString win64 = Deployer::findUnrealWin64Dir(game.installPath); !win64.isEmpty())
+    if (const QString win64 = Deployer::findUnrealWin64Dir(game.installPath); !win64.isEmpty()) {
         addInGame(QStringLiteral("UE4SS"), win64 + "/ue4ss/UE4SS.log");
+        addInGame(QStringLiteral("UE4SS"), win64 + "/UE4SS.log");
+    }
+    addInGame(QStringLiteral("UE4SS"), QStringLiteral("UE4SS.log"));
 
     // Lovely (Balatro) writes timestamped logs under AppData/Roaming/Balatro/mods/lovely/log/.
     if (!game.protonPrefix.isEmpty() && game.loaderType == "Lovely") {

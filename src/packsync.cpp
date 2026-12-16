@@ -299,6 +299,9 @@ bool readModboxList(const QByteArray &json, const QString &bundleDir, const Game
         } else if (raw.source == "url" && raw.id == "LavaGang-MelonLoader" && build.isUnity) {
             item.pkg = StoreClient::melonLoaderFor(build);
             out->mods.append(item);
+        } else if (raw.source == "url" && raw.id.compare("NotNet-GDWeave", Qt::CaseInsensitive) == 0) {
+            item.pkg = StoreClient::gdWeavePackage();
+            out->mods.append(item);
         } else if (raw.source == "thunderstore" && thunderstoreMod(raw.id, raw.version, build, baseUrl, &item)) {
             out->mods.append(item);
         } else {
