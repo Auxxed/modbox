@@ -16,6 +16,9 @@ class Backend : public QObject {
     Q_OBJECT
 
     Q_PROPERTY(QVariantList games READ games NOTIFY gamesChanged)
+    Q_PROPERTY(QVariantList moddableGames READ moddableGames NOTIFY gamesChanged)
+    Q_PROPERTY(QVariantList otherGames READ otherGames NOTIFY gamesChanged)
+    Q_PROPERTY(QString selectedGameId READ selectedGameId NOTIFY selectionChanged)
     Q_PROPERTY(int selectedGameIndex READ selectedGameIndex WRITE setSelectedGameIndex NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap currentGame READ currentGame NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profileStateChanged)
@@ -60,6 +63,9 @@ public:
                      QObject *parent = nullptr);
 
     QVariantList games() const;
+    QVariantList moddableGames() const;
+    QVariantList otherGames() const;
+    QString selectedGameId() const;
     int selectedGameIndex() const { return m_selectedGameIndex; }
     void setSelectedGameIndex(int index);
     QVariantMap currentGame() const;
@@ -108,6 +114,9 @@ public:
 
     // Game & profile management
     Q_INVOKABLE void rescanGames();
+    Q_INVOKABLE void selectGameById(const QString &gameId);
+    Q_INVOKABLE void selectAdjacentGame(int delta);
+    Q_INVOKABLE void launchOriginalGame();
     Q_INVOKABLE bool addCustomGame(const QString &title,
                                    const QString &installPath,
                                    const QString &loaderType,

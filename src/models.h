@@ -22,6 +22,8 @@ struct GameEntry {
     QString activeProfile;        // Currently selected profile name
     QString deployedProfile;      // Currently deployed profile name ("" if undeployed/vanilla)
     QString customLaunchCommand;  // Optional custom launch command for non-Steam/recomp games
+    QString modHubLabel;          // Friendly label: "Thunderstore", "Nexus Mods", "Steam Workshop", "Online / Anti-cheat", etc.
+    bool modsAvailable = false;   // True when game has a known mod hub, active mods, or custom mod setup
     bool isProton = false;
     bool isCustom = false;
     int enabledModCount = 0;
@@ -44,6 +46,8 @@ struct GameEntry {
             {"activeProfile", activeProfile},
             {"deployedProfile", deployedProfile},
             {"customLaunchCommand", customLaunchCommand},
+            {"modHubLabel", modHubLabel},
+            {"modsAvailable", modsAvailable},
             {"isProton", isProton},
             {"isCustom", isCustom},
             {"enabledModCount", enabledModCount},
@@ -70,6 +74,8 @@ struct GameEntry {
         g.activeProfile = obj.value("activeProfile").toString("Default");
         g.deployedProfile = obj.value("deployedProfile").toString();
         g.customLaunchCommand = obj.value("customLaunchCommand").toString();
+        g.modHubLabel = obj.value("modHubLabel").toString();
+        g.modsAvailable = obj.value("modsAvailable").toBool(false);
         g.isProton = obj.value("isProton").toBool(false);
         g.isCustom = obj.value("isCustom").toBool(false);
         g.enabledModCount = obj.value("enabledModCount").toInt(0);

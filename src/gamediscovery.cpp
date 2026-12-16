@@ -20,65 +20,85 @@ struct KnownGameInfo {
     QString thunderstoreSlug;
     QString nexusDomain;
     QString defaultLoader;
+    bool hasSteamWorkshop = false;
+    bool antiCheatOrOnline = false;
 };
 
 const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
-    // Only include verified live Thunderstore community slugs so Browse never hits 503s.
+    // Verified mod hubs: Thunderstore, Nexus Mods, Steam Workshop, or online/anti-cheat flag.
     static const QHash<QString, KnownGameInfo> map = {
-        {"1966720", {"lethal-company", "lethalcompany", "BepInEx"}},
-        {"632360", {"riskofrain2", "riskofrain2", "BepInEx"}},
-        {"892970", {"valheim", "valheim", "BepInEx"}},
-        {"1623730", {"palworld", "palworld", "UnrealPak"}},
-        {"1599600", {"", "plateup", "BepInEx"}},
-        {"1794680", {"", "vampiresurvivors", "BepInEx"}},
-        {"1627720", {"", "liesofp", "UnrealPak"}},
-        {"2881650", {"content-warning", "contentwarning", "BepInEx"}},
-        {"3241660", {"repo", "repo", "BepInEx"}},
-        {"1366540", {"dyson-sphere-program", "dysonsphereprogram", "BepInEx"}},
-        {"264710", {"subnautica", "subnautica", "BepInEx"}},
-        {"493520", {"gtfo", "gtfo", "BepInEx"}},
-        {"367520", {"", "hollowknight", "BepInEx"}},
-        {"1030300", {"hollow-knight-silksong", "hollowknightsilksong", "BepInEx"}},
-        {"1229490", {"ultrakill", "ultrakill", "BepInEx"}},
-        {"1557740", {"rounds", "rounds", "BepInEx"}},
-        {"794260", {"outward", "outward", "BepInEx"}},
-        {"1621690", {"core-keeper", "corekeeper", "BepInEx"}},
-        {"450540", {"h3vr", "h3vr", "BepInEx"}},
-        {"1237970", {"northstar", "titanfall2", "ASI/DLL"}},
-        {"1091500", {"", "cyberpunk2077", "REDengine"}},
-        {"292030", {"", "witcher3", "REDengine"}},
-        {"489830", {"", "skyrimspecialedition", "ASI/DLL"}},
-        {"377160", {"", "fallout4", "ASI/DLL"}},
-        {"1086940", {"", "baldursgate3", "Generic"}},
-        {"413150", {"", "stardewvalley", "Generic"}},
-        {"1245620", {"", "eldenring", "ASI/DLL"}},
-        {"1942280", {"brotato", "brotato", "Generic"}},
-        {"1092790", {"inscryption", "inscryption", "BepInEx"}},
-        {"646570", {"", "slaythespire", "Generic"}},
-        {"2694490", {"", "pathofexile2", "Generic"}},
-        {"1422450", {"", "deadlock", "Generic"}},
+        {"1966720", {"lethal-company", "lethalcompany", "BepInEx", false, false}},
+        {"632360", {"riskofrain2", "riskofrain2", "BepInEx", false, false}},
+        {"892970", {"valheim", "valheim", "BepInEx", false, false}},
+        {"1623730", {"palworld", "palworld", "UnrealPak", false, false}},
+        {"1599600", {"", "plateup", "BepInEx", true, false}},
+        {"1794680", {"", "vampiresurvivors", "BepInEx", false, false}},
+        {"1627720", {"", "liesofp", "UnrealPak", false, false}},
+        {"2881650", {"content-warning", "contentwarning", "BepInEx", false, false}},
+        {"3241660", {"repo", "repo", "BepInEx", false, false}},
+        {"1366540", {"dyson-sphere-program", "dysonsphereprogram", "BepInEx", false, false}},
+        {"264710", {"subnautica", "subnautica", "BepInEx", false, false}},
+        {"493520", {"gtfo", "gtfo", "BepInEx", false, false}},
+        {"367520", {"", "hollowknight", "BepInEx", false, false}},
+        {"1030300", {"hollow-knight-silksong", "hollowknightsilksong", "BepInEx", false, false}},
+        {"1229490", {"ultrakill", "ultrakill", "BepInEx", false, false}},
+        {"1557740", {"rounds", "rounds", "BepInEx", false, false}},
+        {"794260", {"outward", "outward", "BepInEx", false, false}},
+        {"1621690", {"core-keeper", "corekeeper", "BepInEx", false, false}},
+        {"450540", {"h3vr", "h3vr", "BepInEx", false, false}},
+        {"1237970", {"northstar", "titanfall2", "ASI/DLL", false, false}},
+        {"1091500", {"", "cyberpunk2077", "REDengine", false, false}},
+        {"292030", {"", "witcher3", "REDengine", false, false}},
+        {"489830", {"", "skyrimspecialedition", "ASI/DLL", false, false}},
+        {"377160", {"", "fallout4", "ASI/DLL", false, false}},
+        {"1086940", {"", "baldursgate3", "Generic", false, false}},
+        {"413150", {"", "stardewvalley", "Generic", false, false}},
+        {"1245620", {"", "eldenring", "ASI/DLL", false, false}},
+        {"1942280", {"brotato", "brotato", "Generic", true, false}},
+        {"1092790", {"inscryption", "inscryption", "BepInEx", false, false}},
+        {"646570", {"", "slaythespire", "Generic", true, false}},
+        // Online / Anti-cheat titles (not moddable on standard servers)
+        {"730", {"", "", "Generic", false, true}},
+        {"1422450", {"", "", "Generic", false, true}},
+        {"2694490", {"", "", "Generic", false, true}},
+        {"359550", {"", "", "Generic", false, true}},
     };
     return map;
 }
 
 const QHash<QString, KnownGameInfo> &knownByNormalizedTitle() {
     static const QHash<QString, KnownGameInfo> map = {
-        {"lethalcompany", {"lethal-company", "lethalcompany", "BepInEx"}},
-        {"riskofrain2", {"riskofrain2", "riskofrain2", "BepInEx"}},
-        {"valheim", {"valheim", "valheim", "BepInEx"}},
-        {"palworld", {"palworld", "palworld", "UnrealPak"}},
-        {"plateup", {"", "plateup", "BepInEx"}},
-        {"vampiresurvivors", {"", "vampiresurvivors", "BepInEx"}},
-        {"liesofp", {"", "liesofp", "UnrealPak"}},
-        {"thewitcher3", {"", "witcher3", "REDengine"}},
-        {"witcher3", {"", "witcher3", "REDengine"}},
-        {"cyberpunk2077", {"", "cyberpunk2077", "REDengine"}},
-        {"control", {"", "control", "ASI/DLL"}},
-        {"controlresonant", {"", "control", "ASI/DLL"}},
-        {"gtasanandreas", {"", "gtasanandreas", "Recomp"}},
-        {"gtasaps2recompiled", {"", "gtasanandreas", "Recomp"}},
-        {"zelda64recomp", {"", "majorasmask", "Recomp"}},
-        {"unleashedrecomp", {"", "sonicunleashed", "Recomp"}},
+        {"lethalcompany", {"lethal-company", "lethalcompany", "BepInEx", false, false}},
+        {"riskofrain2", {"riskofrain2", "riskofrain2", "BepInEx", false, false}},
+        {"valheim", {"valheim", "valheim", "BepInEx", false, false}},
+        {"palworld", {"palworld", "palworld", "UnrealPak", false, false}},
+        {"plateup", {"", "plateup", "BepInEx", true, false}},
+        {"vampiresurvivors", {"", "vampiresurvivors", "BepInEx", false, false}},
+        {"liesofp", {"", "liesofp", "UnrealPak", false, false}},
+        {"thewitcher3", {"", "witcher3", "REDengine", false, false}},
+        {"witcher3", {"", "witcher3", "REDengine", false, false}},
+        {"cyberpunk2077", {"", "cyberpunk2077", "REDengine", false, false}},
+        {"control", {"", "control", "ASI/DLL", false, false}},
+        {"controlresonant", {"", "controlresonant", "ASI/DLL", false, false}},
+        {"mortalshell2", {"", "mortalshell2", "UnrealPak", false, false}},
+        {"mortalshellii", {"", "mortalshell2", "UnrealPak", false, false}},
+        {"thebloodofdawnwalker", {"", "thebloodofdawnwalker", "UnrealPak", false, false}},
+        {"bloodofdawnwalker", {"", "thebloodofdawnwalker", "UnrealPak", false, false}},
+        {"phantombladezero", {"", "phantombladezero", "UnrealPak", false, false}},
+        {"onimushawayofthesword", {"", "onimushawayofthesword", "ASI/DLL", false, false}},
+        {"valormortis", {"", "valormortis", "UnrealPak", false, false}},
+        {"princeofpersiathelostcrown", {"", "princeofpersiathelostcrown", "BepInEx", false, false}},
+        {"thewolfamongus", {"", "thewolfamongus", "Generic", false, false}},
+        {"postalbraindamaged", {"", "postalbraindamaged", "BepInEx", false, false}},
+        {"gtasanandreas", {"", "gtasanandreas", "Recomp", false, false}},
+        {"gtasaps2recompiled", {"", "gtasanandreas", "Recomp", false, false}},
+        {"zelda64recomp", {"", "majorasmask", "Recomp", false, false}},
+        {"unleashedrecomp", {"", "sonicunleashed", "Recomp", false, false}},
+        // Online / Anti-cheat
+        {"fortnite", {"", "", "UnrealPak", false, true}},
+        {"counterstrike2", {"", "", "Generic", false, true}},
+        {"deadlock", {"", "", "Generic", false, true}},
+        {"pathofexile2", {"", "", "Generic", false, true}},
     };
     return map;
 }
@@ -390,6 +410,49 @@ void GameDiscovery::enrichMetadata(GameEntry *game) {
             game->thunderstoreSlug = info.thunderstoreSlug;
         if (game->nexusDomain.isEmpty())
             game->nexusDomain = info.nexusDomain;
+    }
+
+    // Polish lowercase game titles (e.g. "crimson moon" -> "Crimson Moon").
+    if (!game->title.isEmpty() && game->title == game->title.toLower()) {
+        QStringList words = game->title.split(' ', Qt::SkipEmptyParts);
+        for (QString &w : words)
+            w[0] = w[0].toUpper();
+        game->title = words.join(' ');
+    }
+
+    // Classify whether this game has mods available so the sidebar can split cleanly.
+    const bool hasTs = !game->thunderstoreSlug.isEmpty();
+    const bool hasNexus = !game->nexusDomain.isEmpty();
+    const bool hasWorkshop = matched && info.hasSteamWorkshop;
+    const bool antiCheat = matched && info.antiCheatOrOnline;
+
+    if (antiCheat) {
+        game->modsAvailable = false;
+        game->modHubLabel = QStringLiteral("Online / Anti-cheat");
+    } else if (hasTs && hasNexus) {
+        game->modsAvailable = true;
+        game->modHubLabel = QStringLiteral("1-click mods + Nexus");
+    } else if (hasTs) {
+        game->modsAvailable = true;
+        game->modHubLabel = QStringLiteral("1-click mods");
+    } else if (hasWorkshop && hasNexus) {
+        game->modsAvailable = true;
+        game->modHubLabel = QStringLiteral("Workshop + Nexus");
+    } else if (hasWorkshop) {
+        game->modsAvailable = true;
+        game->modHubLabel = QStringLiteral("Steam Workshop");
+    } else if (hasNexus) {
+        game->modsAvailable = true;
+        game->modHubLabel = QStringLiteral("Nexus Mods");
+    } else if (game->loaderType == "Recomp") {
+        game->modsAvailable = true;
+        game->modHubLabel = QStringLiteral("Recomp mods");
+    } else if (game->loaderType == "SwitchMod" || game->loaderType == "Emulator") {
+        game->modsAvailable = false;
+        game->modHubLabel = QStringLiteral("Console / Emulator");
+    } else {
+        game->modsAvailable = false;
+        game->modHubLabel = QStringLiteral("No mod hub yet");
     }
 
     if (game->activeProfile.isEmpty())

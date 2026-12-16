@@ -5,8 +5,7 @@
     <file>BadgePill.qml</file>
     <file>ModsPage.qml</file>
     <file>BrowsePage.qml</file>
-    <file>ConfigProtonPage.qml</file>
-    <file>SyncPage.qml</file>
+    <file>SettingsSharePage.qml</file>
     <file alias="modbox.svg">../share/modbox.svg</file>
     <file>i18n/en.json</file>
     <file>i18n/da.json</file>

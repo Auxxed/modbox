@@ -7,73 +7,33 @@ Item {
     id: page
     signal openInstallDialog()
 
+    property bool showMoreOptions: false
     readonly property bool searchFocused: searchField.activeFocus || communitySearchField.activeFocus
+    readonly property bool hasDirectStore: (backend.currentGame.thunderstoreSlug || "") !== ""
 
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 20
         spacing: 12
 
-        // Friendly reminder if user is browsing while Vanilla profile is active.
-        Rectangle {
-            Layout.fillWidth: true
-            visible: backend.activeProfile === "Vanilla"
-            implicitHeight: vanillaRow.implicitHeight + 16
-            radius: Math.min(4, theme.radius)
-            color: theme.colors.selection || "#2c2c2c"
-
-            RowLayout {
-                id: vanillaRow
-                anchors.fill: parent
-                anchors.margins: 8
-                spacing: 10
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 12
-                    text: qsTr("You are viewing the clean Vanilla profile. Switch to Default (or a custom profile) to install mods.")
-                }
-                AccentButton {
-                    text: qsTr("Switch to Default")
-                    highlighted: true
-                    onClicked: backend.selectProfile("Default")
-                }
-            }
-        }
-
-        // Source selector + search + sort
+        // Search & sort bar — only shown when this game has an in-app 1-click mod catalog
         RowLayout {
             Layout.fillWidth: true
+            visible: page.hasDirectStore || backend.storePackages.length > 0
             spacing: 8
-
-            AccentButton {
-                text: "Thunderstore"
-                highlighted: backend.storeSource === "thunderstore"
-                onClicked: {
-                    backend.storeSource = "thunderstore"
-                    backend.refreshStore(false)
-                }
-            }
-            AccentButton {
-                text: "Nexus Mods"
-                highlighted: backend.storeSource === "nexus"
-                onClicked: {
-                    backend.storeSource = "nexus"
-                    backend.refreshStore(false)
-                }
-            }
 
             TextField {
                 id: searchField
                 Layout.fillWidth: true
-                placeholderText: qsTr("Search mods...")
+                placeholderText: qsTr("Search mods for %1...").arg(backend.currentGame.title || "")
                 text: backend.storeQuery
                 onTextEdited: backend.storeQuery = text
             }
 
             ComboBox {
                 id: sortBox
-                model: [qsTr("Popular"), qsTr("Rating"), qsTr("Updated")]
+                Layout.preferredWidth: 150
+                model: [qsTr("Most popular"), qsTr("Top rated"), qsTr("Newest")]
                 currentIndex: backend.storeSort === "rating" ? 1 : (backend.storeSort === "updated" ? 2 : 0)
                 Material.roundedScale: theme.radius
                 onActivated: {
@@ -92,29 +52,29 @@ Item {
                 Material.roundedScale: theme.radius
                 onClicked: backend.refreshStore(true)
             }
+
+            Button {
+                visible: (backend.currentGame.nexusDomain || "") !== ""
+                text: qsTr("Also on Nexus ↗")
+                Material.roundedScale: theme.radius
+                onClicked: backend.openNexusPage()
+            }
         }
 
-        Label {
-            Layout.fillWidth: true
-            visible: backend.storeStatus !== "" && !backend.storeUnavailable
-            text: backend.storeStatus
-            color: theme.colors.muted || theme.foreground
-            font.pixelSize: 12
-            elide: Text.ElideRight
-        }
-
-        // Main package list OR friendly "Where to get mods" hub when unavailable
+        // Main browse area
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            clip: true
             radius: theme.radius
             color: theme.colors.lighter_background || theme.background
             border.color: theme.colors.selection || "#333333"
 
+            // Case 1: Live 1-click mod catalog (Thunderstore / Nexus API)
             ListView {
                 id: storeList
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: 10
                 clip: true
                 spacing: 8
                 visible: backend.storePackages.length > 0
@@ -123,7 +83,7 @@ Item {
                 delegate: Rectangle {
                     required property var modelData
                     width: ListView.view.width
-                    height: 86
+                    height: 82
                     radius: Math.min(4, theme.radius)
                     color: theme.background
                     border.color: theme.colors.selection || "#333333"
@@ -139,29 +99,19 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                spacing: 8
                                 Label {
                                     text: modelData.name
-                                    font.pixelSize: 14
+                                    font.pixelSize: 15
                                     font.bold: true
                                     elide: Text.ElideRight
                                 }
-                                BadgePill { text: "v" + modelData.latestVersion }
-                                BadgePill {
-                                    text: qsTr("%1 dl").arg(Number(modelData.downloads).toLocaleString(Qt.locale(), 'f', 0))
-                                    pillColor: theme.colors.selection || "#2a2a2a"
-                                    textColor: theme.colors.muted || theme.foreground
+                                Label {
+                                    text: qsTr("%1 downloads").arg(Number(modelData.downloads).toLocaleString(Qt.locale(), 'f', 0))
+                                    color: theme.colors.muted || theme.foreground
+                                    font.pixelSize: 11
                                 }
                                 Item { Layout.fillWidth: true }
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.owner + (modelData.dependencies && modelData.dependencies.length > 0
-                                      ? " · " + qsTr("%Ln deps", "", modelData.dependencies.length)
-                                      : "")
-                                color: theme.colors.muted || theme.foreground
-                                font.pixelSize: 11
                             }
 
                             Label {
@@ -171,38 +121,49 @@ Item {
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
                             }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("by %1 · v%2").arg(modelData.owner, modelData.latestVersion)
+                                color: theme.colors.muted || theme.foreground
+                                font.pixelSize: 11
+                            }
                         }
 
                         AccentButton {
-                            text: modelData.installed ? qsTr("Reinstall") : qsTr("Install")
+                            text: modelData.installed ? qsTr("Added ✓") : qsTr("Add")
                             highlighted: !modelData.installed
-                            enabled: !backend.busy && backend.activeProfile !== "Vanilla"
+                            enabled: !backend.busy
                             onClicked: backend.installStorePackage(modelData.fullName)
                         }
                     }
                 }
             }
 
-            // Friendly "Where to get mods" hub when game isn't on Thunderstore / no API key
+            // Case 2: Friendly Nexus Mods / Steam Workshop / Drag-and-Drop Hub
             Flickable {
                 anchors.fill: parent
                 anchors.margins: 24
                 visible: backend.storePackages.length === 0 && !backend.storeLoading
                 contentWidth: width
-                contentHeight: emptyCol.implicitHeight
+                contentHeight: hubCol.implicitHeight
                 clip: true
 
                 ColumnLayout {
-                    id: emptyCol
-                    width: Math.min(parent.width, 560)
+                    id: hubCol
+                    width: Math.min(parent.width, 500)
                     anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.max(0, Math.round((parent.height - implicitHeight) / 2))
                     spacing: 14
 
                     Label {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
-                        text: qsTr("Get mods for %1").arg(backend.currentGame.title || "")
-                        font.pixelSize: 19
+                        elide: Text.ElideRight
+                        text: Boolean(backend.currentGame.modsAvailable)
+                              ? qsTr("Get mods for %1").arg(backend.currentGame.title || "")
+                              : qsTr("No mod catalog for %1").arg(backend.currentGame.title || "")
+                        font.pixelSize: 20
                         font.bold: true
                     }
 
@@ -210,89 +171,98 @@ Item {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
+                        font.pixelSize: 13
                         color: theme.colors.muted || theme.foreground
-                        text: backend.storeUnavailable && backend.storeUnavailableReason !== ""
-                              ? backend.storeUnavailableReason
-                              : qsTr("Browse mods on Nexus Mods or Steam Workshop, drag-and-drop any downloaded .zip / .pak / .dll directly onto this window, or link a Thunderstore community below.")
+                        text: Boolean(backend.currentGame.modsAvailable)
+                              ? qsTr("1. Open the mod page below and download any mod you like.\n2. Drag the downloaded file right onto Modbox — we install and activate it for you automatically.")
+                              : qsTr("This game doesn't have a mod storefront (%1). If you have a mod file, just drag and drop it onto this window.").arg(backend.currentGame.modHubLabel || "")
                     }
 
-                    // Quick 1-click mod source buttons
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: 10
 
                         AccentButton {
-                            text: qsTr("Open on Nexus Mods")
+                            visible: (backend.currentGame.nexusDomain || "") !== ""
+                            text: qsTr("Browse on Nexus Mods ↗")
                             highlighted: true
                             onClicked: backend.openNexusPage()
                         }
 
                         Button {
-                            visible: backend.storeSource === "nexus" && backend.nexusApiKey === ""
-                            text: qsTr("Get Nexus API key")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.openNexusApiKeysPage()
-                        }
-
-                        Button {
-                            visible: (backend.currentGame.appId || "") !== "" && backend.currentGame.source === "Steam"
-                            text: qsTr("Steam Workshop")
+                            visible: (backend.currentGame.appId || "") !== "" && backend.currentGame.source === "Steam" && Boolean(backend.currentGame.modsAvailable)
+                            text: qsTr("Steam Workshop ↗")
                             Material.roundedScale: theme.radius
                             onClicked: backend.openSteamWorkshop()
                         }
 
                         Button {
-                            text: qsTr("Install file / URL")
+                            text: qsTr("Add downloaded file")
                             Material.roundedScale: theme.radius
                             onClicked: page.openInstallDialog()
                         }
                     }
 
-                    // Live Thunderstore community picker (398 verified communities)
+                    // Neat collapsible extra options so the main page stays uncluttered
+                    Button {
+                        Layout.alignment: Qt.AlignHCenter
+                        flat: true
+                        text: page.showMoreOptions
+                              ? qsTr("▾ Hide other mod sources")
+                              : qsTr("▸ Connect Thunderstore or Nexus API")
+                        onClicked: {
+                            page.showMoreOptions = !page.showMoreOptions
+                            if (page.showMoreOptions && backend.thunderstoreCommunities.length === 0)
+                                backend.loadThunderstoreCommunities()
+                        }
+                    }
+
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: pickerCol.implicitHeight + 24
+                        visible: page.showMoreOptions
+                        implicitHeight: moreCol.implicitHeight + 24
                         radius: Math.min(4, theme.radius)
                         color: theme.background
                         border.color: theme.colors.selection || "#333333"
 
                         ColumnLayout {
-                            id: pickerCol
+                            id: moreCol
                             anchors.fill: parent
                             anchors.margins: 12
-                            spacing: 8
+                            spacing: 10
 
                             RowLayout {
                                 Layout.fillWidth: true
+                                visible: (backend.currentGame.nexusDomain || "") !== ""
                                 spacing: 8
                                 Label {
-                                    text: qsTr("Link a Thunderstore community")
-                                    font.bold: true
-                                    font.pixelSize: 13
                                     Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: 12
+                                    text: backend.nexusApiKey !== ""
+                                          ? qsTr("Browse trending Nexus mods right inside Modbox:")
+                                          : qsTr("Want 1-click Nexus downloads? Paste your free Nexus API key in Share & Settings.")
                                 }
                                 Button {
-                                    visible: backend.thunderstoreCommunities.length === 0
-                                    text: qsTr("Load community list")
+                                    text: backend.nexusApiKey !== "" ? qsTr("Load Nexus mods") : qsTr("Get free key")
                                     Material.roundedScale: theme.radius
-                                    onClicked: backend.loadThunderstoreCommunities()
+                                    onClicked: {
+                                        if (backend.nexusApiKey !== "") {
+                                            backend.storeSource = "nexus"
+                                            backend.refreshStore(true)
+                                        } else {
+                                            backend.openNexusApiKeysPage()
+                                        }
+                                    }
                                 }
                             }
 
                             TextField {
                                 id: communitySearchField
                                 Layout.fillWidth: true
-                                placeholderText: qsTr("Search 390+ Thunderstore games (e.g. Palworld, Valheim, Lethal Company)...")
+                                placeholderText: qsTr("Search 390+ Thunderstore games...")
                                 text: backend.communityFilter
-                                onActiveFocusChanged: {
-                                    if (activeFocus && backend.thunderstoreCommunities.length === 0)
-                                        backend.loadThunderstoreCommunities()
-                                }
-                                onTextEdited: {
-                                    if (backend.thunderstoreCommunities.length === 0)
-                                        backend.loadThunderstoreCommunities()
-                                    backend.communityFilter = text
-                                }
+                                onTextEdited: backend.communityFilter = text
                             }
 
                             Flow {
@@ -301,7 +271,7 @@ Item {
                                 visible: backend.thunderstoreCommunities.length > 0
 
                                 Repeater {
-                                    model: backend.thunderstoreCommunities.slice(0, 12)
+                                    model: backend.thunderstoreCommunities.slice(0, 10)
                                     delegate: Button {
                                         required property var modelData
                                         text: modelData.name
@@ -327,7 +297,7 @@ Item {
                 }
                 Label {
                     Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Fetching catalog...")
+                    text: qsTr("Finding mods...")
                     font.pixelSize: 15
                     color: theme.colors.muted || theme.foreground
                 }

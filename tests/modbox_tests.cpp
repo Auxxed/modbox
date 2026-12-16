@@ -688,11 +688,11 @@ private slots:
         QCOMPARE(deployBtn->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
                  theme.accentForeground());
 
-        // Keyboard shortcuts: switch modes 1..4 and open/close help overlay.
+        // Keyboard shortcuts: switch tabs 1..3 and open/close help overlay.
+        QTest::keyClick(window, Qt::Key_2);
+        QCOMPARE(window->property("mode").toInt(), 1);
         QTest::keyClick(window, Qt::Key_3);
         QCOMPARE(window->property("mode").toInt(), 2);
-        QTest::keyClick(window, Qt::Key_4);
-        QCOMPARE(window->property("mode").toInt(), 3);
         QTest::keyClick(window, Qt::Key_1);
         QCOMPARE(window->property("mode").toInt(), 0);
 
