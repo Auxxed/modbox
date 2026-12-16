@@ -65,20 +65,30 @@ QStringList positionalArgs(const QStringList &args) {
     return pos;
 }
 
-bool findGame(const QList<GameEntry> &games, const QString &query, GameEntry *out) {
-    const QString q = query.trimmed().toLower();
+// An exact ID, Steam ID or title, or else a part of a title that fits one game only: these commands
+// change game folders, so a guess between two games is an error.
+bool findGame(const QList<GameEntry> &games, const QString &query, GameEntry *out, QTextStream &err) {
+    const QString q = query.trimmed();
+    QList<GameEntry> similar;
     for (const GameEntry &g : games) {
-        if (g.id.toLower() == q || g.appId == query.trimmed() || g.title.toLower() == q) {
+        if (!q.isEmpty() && (g.id.compare(q, Qt::CaseInsensitive) == 0 || g.appId == q || g.title.compare(q, Qt::CaseInsensitive) == 0)) {
             *out = g;
             return true;
         }
+        if (!q.isEmpty() && g.title.contains(q, Qt::CaseInsensitive))
+            similar.append(g);
     }
-    for (const GameEntry &g : games) {
-        if (g.title.toLower().contains(q) || g.id.toLower().contains(q)) {
-            *out = g;
-            return true;
-        }
+    if (similar.size() == 1) {
+        *out = similar.first();
+        return true;
     }
+    if (similar.isEmpty()) {
+        err << "Game not found: " << query << "\n";
+        return false;
+    }
+    err << "More than one game matches \"" << query << "\". Use the ID:\n";
+    for (const GameEntry &g : std::as_const(similar))
+        err << "  " << g.id << "\t" << g.title << "\n";
     return false;
 }
 
@@ -254,8 +264,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         const GameModState st = deployer.loadState(game.id);
@@ -278,8 +287,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         QString error;
@@ -317,8 +325,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         const QString prof = pos.size() >= 3 ? pos[2] : game.activeProfile;
@@ -349,8 +356,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         const DeployResult res = deployer.undeploy(game, arguments.contains("--unpatch-proton"));
@@ -367,8 +373,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         const GameModState st = deployer.loadState(game.id);
@@ -410,8 +415,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         const QString prof = optionValue(arguments, "--profile", game.activeProfile);
@@ -435,8 +439,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         }
         const QString sub = pos[1];
         GameEntry game;
-        if (!findGame(games, pos[2], &game)) {
-            err << "Game not found: " << pos[2] << "\n";
+        if (!findGame(games, pos[2], &game, err)) {
             return 1;
         }
         const QString filePath = pos[3];
@@ -484,8 +487,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         GameEntry game;
-        if (!findGame(games, pos[1], &game)) {
-            err << "Game not found: " << pos[1] << "\n";
+        if (!findGame(games, pos[1], &game, err)) {
             return 1;
         }
         const QString prof = optionValue(arguments, "--profile", game.activeProfile);

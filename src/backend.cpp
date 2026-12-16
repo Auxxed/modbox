@@ -210,6 +210,8 @@ void Backend::saveSettings() const {
         {"autoPatchProton", m_autoPatchProton},
         {"nexusApiKey", m_nexusApiKey},
     };
+    // It holds the Nexus key, so nobody else on this computer gets to read it.
+    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     out.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
     out.commit();
 }

@@ -1048,6 +1048,50 @@ private slots:
         QCOMPARE(friendProf->mods[0].name, QString("HDHud"));
     }
 
+    void commandsNeverGuessBetweenGames() {
+        QTemporaryDir dir;
+        QList<GameEntry> games;
+        for (const QString &name : {QStringLiteral("Portal"), QStringLiteral("Portal 2"), QStringLiteral("Portal Stories"), QStringLiteral("Hades")}) {
+            GameEntry g;
+            g.title = name;
+            g.id = "custom-" + QString(name).toLower().replace(' ', '-');
+            g.source = "Custom";
+            g.installPath = dir.filePath(name);
+            QDir().mkpath(g.installPath);
+            games << g;
+        }
+        QVERIFY(GameDiscovery::saveCustomGames(dir.filePath(".local/share/modbox/custom-games.json"), games));
+        auto run = [&](const QString &query) {
+            QProcess proc;
+            proc.setProcessEnvironment([&] {
+                QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                env.insert("HOME", dir.path());
+                env.remove("XDG_DATA_HOME");
+                return env;
+            }());
+            proc.start(MODBOX_BINARY, {"profiles", query, "--json", "--data-dir", dir.filePath("data")});
+            if (!proc.waitForFinished(10000) || proc.exitCode() != 0)
+                return "error: " + QString::fromUtf8(proc.readAllStandardError());
+            return QJsonDocument::fromJson(proc.readAllStandardOutput()).object().value("gameId").toString();
+        };
+        QCOMPARE(run("portal"), "custom-portal");            // an exact title beats the longer ones
+        QCOMPARE(run("had"), "custom-hades");                // a part that fits one game
+        QVERIFY(run("port").contains("custom-portal-2"));    // a part that fits several lists them
+        QVERIFY(run("port").startsWith("error: "));
+        QVERIFY(run("custom-portal-").startsWith("error: ")); // an old ID is not a part of a title
+        QVERIFY(run("").startsWith("error: "));
+    }
+
+    void onlyTheUserCanReadTheNexusKey() {
+        QTemporaryDir dir;
+        DiscoveryPaths paths;
+        Backend backend(paths, dir.filePath("data"));
+        backend.setNexusApiKey("secret");
+        const QFileInfo file(dir.filePath("data/settings.json"));
+        QVERIFY(file.exists());
+        QVERIFY(!(file.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther)));
+    }
+
     void cliRunsHeadlessWithJson() {
         QTemporaryDir dir;
         QProcess proc;
