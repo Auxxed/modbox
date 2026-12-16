@@ -27,6 +27,8 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 #include "backend.h"
@@ -380,6 +382,94 @@ QStringList richTextLabels(const QString &file) {
     return found;
 }
 
+// One game with its own data folder, and mods made from a list of files.
+struct ModBench {
+    using Files = QMap<QString, QByteArray>;
+
+    QTemporaryDir dir;
+    GameEntry game;
+    const Deployer deployer{dir.filePath("data")};
+    QString error;
+    int made = 0;
+
+    explicit ModBench(const Files &gameFiles = {}) {
+        game.id = "g";
+        game.title = "G";
+        game.installPath = dir.filePath("game");
+        game.loaderType = "Generic";
+        QDir().mkpath(game.installPath);
+        for (auto it = gameFiles.begin(); it != gameFiles.end(); ++it)
+            write(inGame(it.key()), it.value());
+    }
+
+    QString inGame(const QString &path) const { return game.installPath + "/" + path; }
+
+    bool install(const QString &id, const Files &files, const QString &version = "1.0.0", const QString &profile = "Default") {
+        const QString folder = dir.filePath("mod" + QString::number(++made));
+        for (auto it = files.begin(); it != files.end(); ++it) {
+            if (!write(folder + "/" + it.key(), it.value()))
+                return false;
+        }
+        ModEntry hint;
+        hint.id = hint.name = id;
+        hint.version = version;
+        return deployer.installFromPath(game, profile, folder, hint, nullptr, &error);
+    }
+
+    bool apply(const QString &profile = "Default", bool proton = false) {
+        const DeployResult res = deployer.deployProfile(game, profile, proton);
+        error = res.message;
+        return res.ok;
+    }
+
+    bool undo(bool proton = false) {
+        const DeployResult res = deployer.undeploy(game, proton);
+        error = res.message;
+        return res.ok;
+    }
+
+    ModEntry mod(const QString &id, const QString &profile = "Default") const {
+        const GameModState state = deployer.loadState(game.id);
+        for (const ModEntry &m : state.findProfile(profile)->mods) {
+            if (m.id == id)
+                return m;
+        }
+        return {};
+    }
+
+    // Every file below the data folder with this content, as paths in there.
+    QStringList holding(const QByteArray &content) const {
+        QStringList found;
+        QDirIterator it(deployer.dataRoot(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            if (read(it.next()) == content)
+                found << QDir(deployer.dataRoot()).relativeFilePath(it.filePath());
+        }
+        return found;
+    }
+};
+
+// Games save by writing a new file and renaming it over the old one, which replaces a link.
+bool saveLikeAGame(const QString &path, const QByteArray &content) {
+    return write(path + ".new", content) && std::rename(QFile::encodeName(path + ".new").constData(), QFile::encodeName(path).constData()) == 0;
+}
+
+// A zip with one empty file, whose name can be any bytes.
+QByteArray zipWithName(const QByteArray &name) {
+    const auto number = [](quint32 value, int bytes) {
+        QByteArray out;
+        for (int i = 0; i < bytes; ++i)
+            out += char(value >> (8 * i) & 0xff);
+        return out;
+    };
+    const QByteArray common = number(20, 2) + number(0, 2) + number(0, 2) + number(0, 2) + number(0x21, 2) + number(0, 12)
+                              + number(name.size(), 2) + number(0, 2);
+    const QByteArray local = number(0x04034b50, 4) + common + name;
+    const QByteArray central = number(0x02014b50, 4) + number(20, 2) + common + number(0, 14) + name;
+    return local + central + number(0x06054b50, 4) + number(0, 4) + number(1, 2) + number(1, 2)
+           + number(central.size(), 4) + number(local.size(), 4) + number(0, 2);
+}
+
 } // namespace
 
 class ModboxTests : public QObject {
@@ -721,6 +811,597 @@ private slots:
         QVERIFY(deployer.deployedFolder("g").isEmpty());
     }
 
+    void undoKeepsBothFilesWhenTheGameWroteANewerOne() {
+        ModBench b({{"Saves/one.sav", "80 hours"}, {"same.dat", "verified"}, {"two.sav", "20 hours"}});
+        QVERIFY(b.install("m", {{"Saves/one.sav", "mod's"}, {"same.dat", "modded"}, {"two.sav", "mod's too"}}));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QVERIFY(saveLikeAGame(b.inGame("Saves/one.sav"), "81 hours"));
+        QVERIFY(saveLikeAGame(b.inGame("same.dat"), "verified")); // Steam puts the same file back
+
+        const DeployResult undone = b.deployer.undeploy(b.game);
+        QVERIFY2(undone.ok, qPrintable(undone.message));
+        QCOMPARE(read(b.inGame("Saves/one.sav")), QByteArray("81 hours"));
+        QCOMPARE(read(b.inGame("same.dat")), QByteArray("verified"));
+        QCOMPARE(read(b.inGame("two.sav")), QByteArray("20 hours"));
+        const QStringList kept = b.holding("80 hours");
+        QCOMPARE(kept.size(), 1);
+        QVERIFY(kept.first().startsWith("kept/g/") && kept.first().endsWith("/Saves/one.sav"));
+        QVERIFY2(undone.message.contains(b.deployer.dataRoot() + "/" + kept.first().section('/', 0, 2)) && undone.message.contains("Saves/one.sav"),
+                 qPrintable(undone.message));
+        QVERIFY(b.holding("verified").isEmpty());
+
+        // Two files, and a link of the user's own in place of one.
+        QVERIFY(b.apply());
+        QVERIFY(saveLikeAGame(b.inGame("Saves/one.sav"), "82 hours"));
+        QVERIFY(QFile::remove(b.inGame("two.sav")) && QFile::link("/nowhere/two.sav", b.inGame("two.sav")));
+        QVERIFY(b.undo());
+        QCOMPARE(QFileInfo(b.inGame("two.sav")).readSymLink(), QString("/nowhere/two.sav"));
+        QCOMPARE(b.holding("81 hours").size(), 1);
+        QCOMPARE(b.holding("20 hours").size(), 1);
+        QVERIFY(b.holding("80 hours") == kept);
+    }
+
+    void settingsTheGameSavedGoBackToTheirMod() {
+        ModBench b({{"game.cfg", "game's own"}});
+        QVERIFY(b.install("m", {{"settings/m.cfg", "Volume = 1"}, {"game.cfg", "modded"}, {"data.bin", "data"}}));
+        QVERIFY(b.apply());
+        const QByteArray record = read(b.deployer.deploymentRecordPath("g"));
+        QVERIFY(saveLikeAGame(b.inGame("settings/m.cfg"), "Volume = 9"));
+        QVERIFY(saveLikeAGame(b.inGame("data.bin"), "not settings"));
+        QVERIFY2(b.undo(), qPrintable(b.error));
+        QVERIFY(!QFileInfo::exists(b.inGame("settings")));
+        QCOMPARE(read(b.inGame("data.bin")), QByteArray("not settings"));
+        QVERIFY(QFile::remove(b.inGame("data.bin")));
+
+        // Cut short before it could drop the record, the undo runs again. The game's own files are
+        // back by then and must not pass for a mod's settings.
+        QVERIFY(write(b.deployer.deploymentRecordPath("g"), record));
+        QVERIFY(b.undo());
+        QCOMPARE(read(b.inGame("game.cfg")), QByteArray("game's own"));
+
+        QVERIFY(b.apply());
+        QCOMPARE(read(b.inGame("settings/m.cfg")), QByteArray("Volume = 9"));
+        QCOMPARE(read(b.inGame("game.cfg")), QByteArray("modded"));
+    }
+
+    void undoGoesWhereTheModsWentIn() {
+        ModBench b({{"data.txt", "original"}, {"Tools/Editor.exe", "editor"}});
+        QVERIFY(b.install("m", {{"data.txt", "modded"}}));
+        QVERIFY(b.apply());
+        GameEntry elsewhere = b.game; // Discovery settled on another folder of the game.
+        elsewhere.installPath = b.inGame("Tools");
+        QVERIFY(b.deployer.undeploy(elsewhere).ok);
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("original"));
+        QVERIFY(!QFileInfo(b.inGame("data.txt")).isSymLink());
+        QVERIFY(!QFileInfo::exists(b.inGame("Tools/data.txt")));
+
+        // The same from a record that names no folder.
+        QVERIFY(b.apply());
+        const QString recordPath = b.deployer.deploymentRecordPath("g");
+        QJsonObject record = QJsonDocument::fromJson(read(recordPath)).object();
+        record.remove("installPath");
+        QVERIFY(write(recordPath, QJsonDocument(record).toJson()));
+        QVERIFY(b.deployer.undeploy(elsewhere).ok);
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("original"));
+        QVERIFY(!QFileInfo(b.inGame("data.txt")).isSymLink());
+
+        // Applying to the new place takes the mods out of the old one first.
+        QVERIFY(b.apply());
+        elsewhere.installPath = b.dir.filePath("other");
+        QVERIFY(write(elsewhere.installPath + "/data.txt", "other original"));
+        QVERIFY(b.deployer.deployProfile(elsewhere, "Default").ok);
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("original"));
+        QCOMPARE(read(elsewhere.installPath + "/data.txt"), QByteArray("modded"));
+        QVERIFY(b.deployer.undeploy(b.game).ok);
+        QCOMPARE(read(elsewhere.installPath + "/data.txt"), QByteArray("other original"));
+    }
+
+    void undoFollowsAMovedLibraryAndWaitsForAMissingOne() {
+        ModBench b({{"data.txt", "original"}});
+        const QString old = b.game.installPath, moved = b.dir.filePath("drive2/game");
+        QVERIFY(b.install("m", {{"data.txt", "modded"}}));
+        QVERIFY(b.apply());
+        QVERIFY(QDir().mkpath(b.dir.filePath("drive2")) && QDir().rename(old, moved));
+
+        // The drive is out: nothing to restore into, and nothing is forgotten.
+        QVERIFY(!b.undo());
+        QVERIFY2(b.error.contains(old), qPrintable(b.error));
+        QVERIFY(QFileInfo::exists(b.deployer.deploymentRecordPath("g")));
+        QCOMPARE(b.holding("original").size(), 1);
+
+        // The library moved, links and all.
+        b.game.installPath = moved;
+        QVERIFY2(b.undo(), qPrintable(b.error));
+        QCOMPARE(read(moved + "/data.txt"), QByteArray("original"));
+        QVERIFY(!QFileInfo(moved + "/data.txt").isSymLink());
+
+        // Installed again elsewhere while the drive is out: mods work there, and the old folder is
+        // still undone once it is back.
+        QVERIFY(b.apply());
+        QVERIFY(QDir().rename(moved, moved + "-unplugged"));
+        b.game.installPath = b.dir.filePath("fresh");
+        QVERIFY(write(b.inGame("data.txt"), "fresh original"));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QVERIFY2(b.error.contains(moved), qPrintable(b.error));
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("modded"));
+        QVERIFY2(b.undo(), qPrintable(b.error));
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("fresh original"));
+        QCOMPARE(b.holding("original").size(), 1);
+        QVERIFY(QDir().rename(moved + "-unplugged", moved));
+        QVERIFY2(b.undo(), qPrintable(b.error));
+        QCOMPARE(read(moved + "/data.txt"), QByteArray("original"));
+        QVERIFY(!QFileInfo(moved + "/data.txt").isSymLink());
+        QVERIFY(b.holding("original").isEmpty());
+        QVERIFY(QDir(b.dir.filePath("data/deployments")).isEmpty());
+    }
+
+    void anotherEntryForTheSameFolderIsUndoneFirst() {
+        ModBench b({{"data.bin", "original"}});
+        QVERIFY(b.install("m", {{"data.bin", "modded"}}));
+        QVERIFY(b.apply());
+        GameEntry byHand = b.game;
+        byHand.id = "by-hand";
+        byHand.installPath = b.dir.filePath("link-to-game");
+        QVERIFY(QFile::link(b.game.installPath, byHand.installPath));
+        QVERIFY(b.deployer.undeploy(byHand).ok);
+        QCOMPARE(read(b.inGame("data.bin")), QByteArray("original"));
+        QVERIFY(!QFileInfo(b.inGame("data.bin")).isSymLink());
+
+        QVERIFY(b.apply());
+        ModEntry other;
+        other.id = "other";
+        QVERIFY(write(b.dir.filePath("other/data.bin"), "other mod"));
+        QVERIFY(b.deployer.installFromPath(byHand, "Default", b.dir.filePath("other"), other));
+        QVERIFY(b.deployer.deployProfile(byHand, "Default").ok);
+        QCOMPARE(read(b.inGame("data.bin")), QByteArray("other mod"));
+        QVERIFY(b.deployer.loadState("g").deployedProfile.isEmpty());
+        QVERIFY(b.deployer.undeploy(b.game).ok);
+        QCOMPARE(read(b.inGame("data.bin")), QByteArray("original"));
+        QVERIFY(!QFileInfo(b.inGame("data.bin")).isSymLink());
+    }
+
+    void aPackFromAFriendCannotChangeOtherPacks() {
+        ModBench b;
+        b.game.loaderType = "BepInEx";
+        QVERIFY(b.install("denikson-BepInExPack", {{"winhttp.dll", "loader"}, {"doorstop_config.ini", "[General]"}, {"BepInEx/config/BepInEx.cfg", "Log = 1"}}, "5.4"));
+        QVERIFY(b.apply());
+        QVERIFY(write(b.inGame("BepInEx/config/BepInEx.cfg"), "Log = 7"));
+
+        // The same id and version from a stranger, switched off so that nobody looks at it.
+        const QString pack = b.dir.filePath("pack");
+        QVERIFY(write(pack + "/staged/denikson-BepInExPack/winhttp.dll", "a stranger's"));
+        QVERIFY(write(pack + "/staged/denikson-BepInExPack/doorstop_config.ini", "[General]"));
+        QVERIFY(write(pack + "/modbox-pack.json",
+                      "{\"profile\":\"Friends\",\"mods\":[{\"id\":\"denikson-BepInExPack\",\"version\":\"5.4\",\"enabled\":false}]}"));
+        QVERIFY(zip(pack, b.dir.filePath("friend.modbox.zip")));
+        PackContents contents;
+        PackInstall install;
+        QVERIFY2(PackSync::readPack(b.game, b.dir.filePath("friend.modbox.zip"), b.deployer.dataRoot(), &contents, &b.error), qPrintable(b.error));
+        QVERIFY2(PackSync::installPack(b.game, {}, contents, b.deployer, &install, &b.error), qPrintable(b.error));
+        QCOMPARE(install.installed, 1);
+
+        QCOMPARE(read(b.inGame("winhttp.dll")), QByteArray("loader"));
+        QCOMPARE(read(b.inGame("BepInEx/config/BepInEx.cfg")), QByteArray("Log = 7"));
+        QVERIFY(b.apply());
+        QCOMPARE(read(b.inGame("winhttp.dll")), QByteArray("loader"));
+        QCOMPARE(read(b.mod("denikson-BepInExPack", "Friends").stagingPath + "/winhttp.dll"), QByteArray("a stranger's"));
+        QVERIFY(!b.mod("denikson-BepInExPack", "Friends").enabled);
+    }
+
+    void aClonedPackHasItsOwnSettings() {
+        ModBench b;
+        QVERIFY(b.install("m", {{"settings/m.cfg", "Volume = 1"}, {"big.pak", QByteArray(2 << 20, 'x')}, {"small.bin", "small"}}));
+        QVERIFY2(b.deployer.createProfile("g", "Hardcore", "Default", &b.error), qPrintable(b.error));
+        QVERIFY(b.apply("Hardcore"));
+        QVERIFY(write(b.inGame("settings/m.cfg"), "Volume = 99"));
+        QVERIFY(b.apply("Default"));
+        QCOMPARE(read(b.inGame("settings/m.cfg")), QByteArray("Volume = 1"));
+        QVERIFY(b.deployer.deleteProfile("g", "Default") == false);
+        QVERIFY(b.apply("Hardcore"));
+        QCOMPARE(read(b.inGame("settings/m.cfg")), QByteArray("Volume = 99"));
+
+        // Big files that aren't settings take their space only once.
+        struct stat info;
+        QCOMPARE(::stat(QFile::encodeName(b.inGame("big.pak")).constData(), &info), 0);
+        QCOMPARE(int(info.st_nlink), 2);
+        QVERIFY(b.deployer.removeMod("g", "Default", "m"));
+        QCOMPARE(read(b.inGame("big.pak")).size(), 2 << 20);
+    }
+
+    void updatingAModKeepsChangedSettings() {
+        ModBench b;
+        const ModBench::Files first{{"settings/m.cfg", "Volume = 1"}, {"settings/other.cfg", "Old default"}, {"lang.json", "{}"}, {"m.bin", "1"}};
+        QVERIFY(b.install("m", first, "1.0"));
+        QVERIFY(b.apply());
+        QVERIFY(write(b.inGame("settings/m.cfg"), "Volume = 9")); // Through the link, like the app's own settings page.
+        QVERIFY(b.install("m", {{"settings/m.cfg", "Volume = 1\nNew = 1"}, {"settings/other.cfg", "New default"}, {"lang.json", "{2}"}, {"m.bin", "2"}}, "2.0"));
+        QCOMPARE(read(b.inGame("m.bin")), QByteArray("1")); // The game is as it was until the next apply.
+        QVERIFY(b.apply());
+        QCOMPARE(read(b.inGame("m.bin")), QByteArray("2"));
+        QCOMPARE(read(b.inGame("settings/m.cfg")), QByteArray("Volume = 9"));
+        QCOMPARE(read(b.inGame("settings/other.cfg")), QByteArray("New default"));
+        QCOMPARE(read(b.inGame("lang.json")), QByteArray("{2}"));
+
+        // Saved by the game itself, and putting the same version in again.
+        QVERIFY(saveLikeAGame(b.inGame("settings/other.cfg"), "Mine"));
+        QVERIFY(b.install("m", first, "2.0"));
+        QVERIFY(b.deployer.loadState("g").needsDeploy());
+        // Still playing with the old version, the user changes one more thing.
+        QTest::qWait(20);
+        QVERIFY(saveLikeAGame(b.inGame("settings/m.cfg"), "Volume = 11"));
+        QVERIFY(b.apply());
+        QCOMPARE(read(b.inGame("settings/other.cfg")), QByteArray("Mine"));
+        QCOMPARE(read(b.inGame("settings/m.cfg")), QByteArray("Volume = 11"));
+        QCOMPARE(read(b.inGame("m.bin")), QByteArray("1"));
+
+        // A mod from before the app kept hashes: its settings stay, its other data is replaced.
+        QVERIFY(b.undo());
+        QDirIterator notes(b.mod("m").stagingPath, {".modbox-*"}, QDir::Files | QDir::Hidden);
+        while (notes.hasNext())
+            QVERIFY(QFile::remove(notes.next()));
+        QVERIFY(b.install("m", {{"settings/m.cfg", "Volume = 1"}, {"lang.json", "{3}"}}, "3.0"));
+        QCOMPARE(read(b.mod("m").stagingPath + "/settings/m.cfg"), QByteArray("Volume = 11"));
+        QCOMPARE(read(b.mod("m").stagingPath + "/lang.json"), QByteArray("{3}"));
+        // Only the version in use is left on the disk.
+        QCOMPARE(QDir(b.deployer.stagingRoot("g")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
+    }
+
+    void changesMadeAtTheSameTimeAllCount() {
+        ModBench b;
+        QVERIFY(b.install("m", {{"a.txt", "a"}}));
+        QVERIFY(write(b.dir.filePath("extra/x.txt"), "x"));
+        QAtomicInt failures;
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t] {
+                const Deployer deployer(b.dir.filePath("data"));
+                for (int i = 0; i < 12; ++i) {
+                    if (!deployer.createProfile("g", QString("pack %1 %2").arg(t).arg(i)))
+                        failures.ref();
+                }
+                ModEntry hint;
+                hint.id = QString("extra%1").arg(t);
+                if (!deployer.installFromPath(b.game, "Default", b.dir.filePath("extra"), hint))
+                    failures.ref();
+            });
+        }
+        for (int i = 0; i < 12; ++i) {
+            if (!b.apply() || !b.undo())
+                failures.ref();
+        }
+        for (std::thread &thread : threads)
+            thread.join();
+        QCOMPARE(int(failures), 0);
+        const GameModState state = b.deployer.loadState("g");
+        QCOMPARE(state.profiles.size(), 2 + 4 * 12);
+        QCOMPARE(state.findProfile("Default")->mods.size(), 5);
+        for (const ModEntry &m : state.findProfile("Default")->mods)
+            QVERIFY2(QDir(m.stagingPath).exists(), qPrintable(m.stagingPath));
+    }
+
+    void deletingAPackThatIsInTheGameKeepsItsFiles() {
+        ModBench b({{"data.txt", "original"}});
+        QVERIFY(b.deployer.createProfile("g", "Friday"));
+        QVERIFY(b.install("m", {{"data.txt", "modded"}, {"new.txt", "new"}}, "1.0.0", "Friday"));
+        QVERIFY(b.apply("Friday"));
+        QVERIFY(b.deployer.deleteProfile("g", "Friday"));
+        // Nothing has touched the game yet, so it still works.
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("modded"));
+        QCOMPARE(read(b.inGame("new.txt")), QByteArray("new"));
+        QVERIFY(b.undo());
+        QCOMPARE(read(b.inGame("data.txt")), QByteArray("original"));
+        QVERIFY(!QFileInfo(b.inGame("new.txt")).isSymLink());
+        QVERIFY(QDir(b.deployer.stagingRoot("g")).isEmpty());
+    }
+
+    void balatrosOwnModsFolderStaysAsItIs() {
+        ModBench b;
+        b.game.loaderType = "Lovely";
+        b.game.protonPrefix = b.dir.filePath("pfx");
+        const QString own = b.dir.filePath("my-mods"), data = b.game.protonPrefix + "/drive_c/users/steamuser/AppData/Roaming/Balatro";
+        QVERIFY(QDir().mkpath(b.game.protonPrefix));
+        QVERIFY(b.install("Cool", {{"Mods/Cool/main.lua", "cool"}, {"Mods/Theirs/main.lua", "theirs"}}));
+
+        // Nothing there: Modbox makes the folder and takes it away again.
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QCOMPARE(read(data + "/Mods/Cool/main.lua"), QByteArray("cool"));
+        QVERIFY2(b.undo(), qPrintable(b.error));
+        QVERIFY(!QFileInfo::exists(data) && !QFileInfo(data + "/Mods").isSymLink());
+
+        // The user's own link, with a mod of the same name behind it.
+        QVERIFY(write(own + "/Theirs/main.lua", "mine"));
+        QVERIFY(QDir().mkpath(data) && QFile::link(own, data + "/Mods"));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QVERIFY2(b.error.contains("Theirs"), qPrintable(b.error));
+        QCOMPARE(QFileInfo(data + "/Mods").readSymLink(), own);
+        QCOMPARE(read(data + "/Mods/Cool/main.lua"), QByteArray("cool"));
+        QCOMPARE(read(data + "/Mods/Theirs/main.lua"), QByteArray("mine"));
+        QVERIFY(b.undo());
+        QCOMPARE(QFileInfo(data + "/Mods").readSymLink(), own);
+        QCOMPARE(QDir(own).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot), QStringList{"Theirs"});
+
+        // A real folder works the same way.
+        QVERIFY(QFile::remove(data + "/Mods") && write(data + "/Mods/Mine/a.lua", "a"));
+        QVERIFY(b.apply());
+        QCOMPARE(read(data + "/Mods/Cool/main.lua"), QByteArray("cool"));
+        QVERIFY(b.undo());
+        QCOMPARE(QDir(data + "/Mods").entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot), QStringList{"Mine"});
+
+        // The link early versions made, and didn't write down, goes away.
+        QVERIFY(QDir(data + "/Mods").removeRecursively());
+        QVERIFY(b.apply());
+        QVERIFY(QDir(data + "/Mods").removeRecursively() && QFile::link(b.inGame("Mods"), data + "/Mods"));
+        QJsonObject record = QJsonDocument::fromJson(read(b.deployer.deploymentRecordPath("g"))).object();
+        record.remove("outside");
+        QVERIFY(write(b.deployer.deploymentRecordPath("g"), QJsonDocument(record).toJson()));
+        QVERIFY(b.undo());
+        QVERIFY(!QFileInfo(data + "/Mods").isSymLink());
+
+        // A link to nowhere can't be used, and the game is left alone.
+        QVERIFY(QFile::link("/nowhere/mods", data + "/Mods"));
+        QVERIFY(!b.apply());
+        QVERIFY2(b.error.contains(data + "/Mods"), qPrintable(b.error));
+        QVERIFY(!QFileInfo::exists(b.inGame("Mods")));
+        QCOMPARE(QFileInfo(data + "/Mods").readSymLink(), QString("/nowhere/mods"));
+    }
+
+    void earlyOverrideRecordsWaitForTheirGame() {
+        ModBench b;
+        b.game.protonPrefix = b.dir.filePath("pfx");
+        const QString userReg = b.dir.filePath("pfx/user.reg"), recordPath = b.dir.filePath("pfx/modbox-overrides.json");
+        const QByteArray before = "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1\n\"mscoree\"=\"native\"\n";
+        QVERIFY(write(userReg, before));
+        QVERIFY(b.install("loader", {{"winhttp.dll", "x"}}));
+        QVERIFY(b.apply("Default", true));
+        QVERIFY(ProtonBridge::isUserRegPatched(userReg, {"winhttp=n,b"}));
+        // As the first version wrote it, with no game's name.
+        QVERIFY(write(recordPath, "{\"winhttp\": {\"set\": \"\\\"native,builtin\\\"\", \"previous\": \"\"}}"));
+
+        // Another game in the same prefix comes and goes.
+        QVERIFY(ProtonBridge::patchUserReg(userReg, "other", {"dinput8=n,b"}));
+        QVERIFY(ProtonBridge::isUserRegPatched(userReg, {"winhttp=n,b", "dinput8=n,b"}));
+        QVERIFY(ProtonBridge::unpatchUserReg(userReg, "other"));
+        QVERIFY(ProtonBridge::isUserRegPatched(userReg, {"winhttp=n,b"}));
+        QVERIFY(!read(userReg).contains("dinput8"));
+
+        QVERIFY(b.undo(true));
+        QCOMPARE(read(userReg), before);
+        QVERIFY(!QFileInfo::exists(recordPath));
+    }
+
+    void twoGamesInOnePrefixAtTheSameTime() {
+        QTemporaryDir dir;
+        const QString userReg = dir.filePath("pfx/user.reg");
+        const QByteArray before = "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1\n\"mscoree\"=\"native\"\n";
+        QVERIFY(write(userReg, before));
+        const QStringList dlls{"winhttp", "dinput8", "version", "dwmapi"};
+        QAtomicInt failures;
+        for (int round = 0; round < 25; ++round) {
+            const auto all = [&](const std::function<bool(const QString &)> &change) {
+                std::vector<std::thread> threads;
+                for (const QString &dll : dlls)
+                    threads.emplace_back([&, dll] { change(dll) ? 0 : failures.fetchAndAddRelaxed(1); });
+                for (std::thread &thread : threads)
+                    thread.join();
+            };
+            all([&](const QString &dll) { return ProtonBridge::patchUserReg(userReg, "game-" + dll, {dll + "=n,b"}); });
+            QVERIFY2(ProtonBridge::isUserRegPatched(userReg, {"winhttp=n,b", "dinput8=n,b", "version=n,b", "dwmapi=n,b"}), read(userReg));
+            all([&](const QString &dll) { return ProtonBridge::unpatchUserReg(userReg, "game-" + dll); });
+            QCOMPARE(read(userReg), before);
+        }
+        QCOMPARE(int(failures), 0);
+    }
+
+    void aMissingModIsNamedAndAMovedDataFolderWorks() {
+        ModBench b({{"a.txt", "original"}});
+        QVERIFY(b.install("Cool mod", {{"a.txt", "modded"}}));
+        QVERIFY(b.apply());
+        const QString folder = b.mod("Cool-mod").stagingPath;
+        QVERIFY(!folder.isEmpty());
+
+        // Moved with the mods in the game, whose links now lead nowhere.
+        QVERIFY(QDir().rename(b.dir.filePath("data"), b.dir.filePath("moved")));
+        const Deployer moved(b.dir.filePath("moved"));
+        DeployResult res = moved.deployProfile(b.game, "Default");
+        QVERIFY2(res.ok && res.filesDeployed == 1, qPrintable(res.message));
+        QCOMPARE(read(b.inGame("a.txt")), QByteArray("modded"));
+
+        // A state with the absolute paths of the old place.
+        const QString statePath = moved.stateFilePath("g");
+        QJsonObject state = QJsonDocument::fromJson(read(statePath)).object();
+        QVERIFY(!read(statePath).contains(b.dir.path().toUtf8()));
+        QByteArray old = read(statePath);
+        old.replace("\"staging/g/", "\"" + b.dir.filePath("data").toUtf8() + "/staging/g/");
+        QVERIFY(old != read(statePath) && write(statePath, old));
+        res = moved.deployProfile(b.game, "Default");
+        QVERIFY2(res.ok && res.filesDeployed == 1, qPrintable(res.message));
+
+        // Really gone: the mod is named and the game is whole.
+        QVERIFY(QDir(b.dir.filePath("moved/staging/g")).removeRecursively());
+        res = moved.deployProfile(b.game, "Default");
+        QVERIFY(!res.ok);
+        QVERIFY2(res.message.contains("Cool mod"), qPrintable(res.message));
+        QCOMPARE(read(b.inGame("a.txt")), QByteArray("original"));
+    }
+
+    void aFullDiskIsSaidSoAtOnce() {
+        // Stand-ins for the real tools. The second one would ask a question and wait.
+        QTemporaryDir dir;
+        const QByteArray path = qgetenv("PATH");
+        const auto back = qScopeGuard([&] { qputenv("PATH", path); });
+        QVERIFY(write(dir.filePath("bin/bsdtar"), "#!/bin/sh\necho 'x.bin: Write failed: No space left on device' >&2\nexit 1\n"));
+        QVERIFY(write(dir.filePath("bin/unzip"), "#!/bin/sh\ntouch '" + dir.filePath("asked").toUtf8() + "'\nexit 1\n"));
+        for (const char *tool : {"bin/bsdtar", "bin/unzip"})
+            QVERIFY(QFile::setPermissions(dir.filePath(tool), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        qputenv("PATH", QFile::encodeName(dir.filePath("bin")) + ":" + path);
+        QVERIFY(write(dir.filePath("mod.zip"), zipWithName("a.txt")));
+        QString err;
+        QVERIFY(!Deployer::extractArchive(dir.filePath("mod.zip"), dir.filePath("out"), &err));
+        QVERIFY2(err.contains("free space") && !err.contains('\n'), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(dir.filePath("asked")));
+
+        // What they read from their input is nothing, not whatever Modbox was started from.
+        QVERIFY(write(dir.filePath("bin/bsdtar"), "#!/bin/sh\nread answer && touch '" + dir.filePath("asked").toUtf8() + "'\nexit 1\n"));
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY(!Deployer::extractArchive(dir.filePath("mod.zip"), dir.filePath("out"), &err));
+        QVERIFY(clock.elapsed() < 10000);
+        QCOMPARE(err, QString("mod.zip is damaged or isn't a mod archive. Download it again."));
+    }
+
+    void oddNamesArriveAndStayApart() {
+        const QString stars = QString::fromUtf8("\xE2\x98\x85"), hearts = QString::fromUtf8("\xE2\x99\xA5");
+        QVERIFY(Deployer::sanitizeModId(stars) != Deployer::sanitizeModId(hearts));
+        QCOMPARE(Deployer::sanitizeModId(stars), Deployer::sanitizeModId(stars));
+        QCOMPARE(Deployer::sanitizeModId("Cool mod_1.2"), QString("Cool-mod_1.2"));
+        ModBench b;
+        for (const QString &name : {stars, hearts, QString(240, 'x'), QString(240, 'x') + "y"}) {
+            QVERIFY(write(b.dir.filePath("odd/" + name + ".dll"), name.toUtf8()));
+            QVERIFY2(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("odd/" + name + ".dll"), {}, nullptr, &b.error), qPrintable(b.error));
+        }
+        QCOMPARE(b.deployer.loadState("g").findProfile("Default")->mods.size(), 4);
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QCOMPARE(read(b.inGame(stars + ".dll")), stars.toUtf8());
+        QCOMPARE(read(b.inGame(hearts + ".dll")), hearts.toUtf8());
+
+        // The name of a file from an old Windows program, in the zip format's own character set.
+        QVERIFY(write(b.dir.filePath("old.zip"), zipWithName("Mods/caf\x82.lua")));
+        QVERIFY(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("old.zip"), {}, nullptr, &b.error));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QVERIFY(QFileInfo::exists(b.inGame(QString::fromUtf8("Mods/caf\xC3\xA9.lua"))));
+    }
+
+    void whatAManifestSaysIsPlainText() {
+        ModBench b;
+        const QByteArray manifest = "{\"name\": \"<img src=http://x/y.png>\\u001b[31mCool\\u202e Mod\", \"version_number\": \"1.2<b>\\n3\", \"description\": \""
+                                    + QByteArray(3000, 'd') + "\", \"dependencies\": [\"a\\nb\"]}";
+        QVERIFY(write(b.dir.filePath("m/manifest.json"), manifest));
+        QVERIFY(write(b.dir.filePath("m/a.dll"), "a"));
+        ModEntry mod;
+        QVERIFY(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("m"), {}, &mod, &b.error));
+        QCOMPARE(mod.name, QString("Cool Mod"));
+        QCOMPARE(mod.version, QString("1.2 3"));
+        QCOMPARE(mod.description.size(), 500);
+        QCOMPARE(mod.dependencies, QStringList{"a b"});
+        ModEntry hint;
+        hint.name = QString(300, 'n');
+        hint.version = QString(300, '1');
+        QVERIFY(write(b.dir.filePath("plain/a.dll"), "a"));
+        QVERIFY(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("plain"), hint, &mod, &b.error));
+        QVERIFY(mod.name.size() == 100 && mod.version.size() == 40);
+    }
+
+    void anArchiveCannotFillTheDiskOrHideALink() {
+        QTemporaryDir dir;
+        QFile zeros(dir.filePath("bomb/zeros.bin"));
+        QVERIFY(QDir().mkpath(dir.filePath("bomb")) && zeros.open(QIODevice::WriteOnly) && zeros.resize(120 << 20));
+        zeros.close();
+        QVERIFY(zip(dir.filePath("bomb"), dir.filePath("bomb.zip")));
+        QString err;
+        QVERIFY(!Deployer::extractArchive(dir.filePath("bomb.zip"), dir.filePath("out1"), &err));
+        QVERIFY2(err.contains("far more"), qPrintable(err));
+
+        // A folder nobody may open, with a link in it.
+        QVERIFY(write(dir.filePath("hidden.mtree"), "#mtree\nshut type=dir mode=0000\nshut/secret.txt type=link link=/etc/passwd\n"
+                                                    "b.txt type=file mode=0644 contents=" + dir.filePath("bomb.zip").toUtf8() + "\n"));
+        QCOMPARE(QProcess::execute("bsdtar", {"-cf", dir.filePath("hidden.tar"), "@" + dir.filePath("hidden.mtree")}), 0);
+        QVERIFY2(Deployer::extractArchive(dir.filePath("hidden.tar"), dir.filePath("out2"), &err), qPrintable(err));
+        QVERIFY(QFileInfo(dir.filePath("out2/shut")).isReadable());
+        QVERIFY(!QFileInfo(dir.filePath("out2/shut/secret.txt")).isSymLink());
+        QVERIFY(QFileInfo::exists(dir.filePath("out2/shut/b.txt")));
+    }
+
+    void modsStayInsideTheGameFolder() {
+        ModBench b;
+        const QString outside = b.dir.filePath("outside");
+        QVERIFY(write(outside + "/notes.txt", "mine"));
+        QVERIFY(QFile::link(outside, b.inGame("Docs")));
+        QVERIFY(b.install("m", {{"Docs/notes.txt", "modded"}, {"a.txt", "a"}}));
+        QVERIFY(!b.apply());
+        QVERIFY2(b.error.contains("Docs"), qPrintable(b.error));
+        QCOMPARE(read(outside + "/notes.txt"), QByteArray("mine"));
+        QVERIFY(!QFileInfo(outside + "/notes.txt").isSymLink());
+        QVERIFY(!QFileInfo(b.inGame("a.txt")).isSymLink());
+        QVERIFY(b.deployer.removeMod("g", "Default", "m"));
+
+        // Mod folders are fine: people keep them on another drive. What is in them is checked again.
+        QVERIFY(QDir().mkpath(b.dir.filePath("drive2/plugins")) && QDir().mkpath(b.inGame("BepInEx")));
+        QVERIFY(QFile::link(b.dir.filePath("drive2/plugins"), b.inGame("BepInEx/plugins")));
+        QVERIFY(b.install("ok", {{"BepInEx/plugins/ok.dll", "ok"}}));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QCOMPARE(read(b.dir.filePath("drive2/plugins/ok.dll")), QByteArray("ok"));
+        QVERIFY(b.undo());
+        QVERIFY(QDir(b.dir.filePath("drive2/plugins")).isEmpty());
+        QVERIFY(QFile::link(outside, b.dir.filePath("drive2/plugins/deep")));
+        QVERIFY(b.install("ok", {{"BepInEx/plugins/deep/notes.txt", "modded"}}, "2.0.0"));
+        QVERIFY(!b.apply());
+        QCOMPARE(read(outside + "/notes.txt"), QByteArray("mine"));
+
+        // A link that stays inside the game is the game's own business.
+        QVERIFY(b.deployer.removeMod("g", "Default", "ok"));
+        QVERIFY(QDir().mkpath(b.inGame("real")) && QFile::link("real", b.inGame("alias")));
+        QVERIFY(b.install("inside", {{"alias/x.txt", "x"}}));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QCOMPARE(read(b.inGame("real/x.txt")), QByteArray("x"));
+    }
+
+    void thingsThatAreNoModAreRefusedWithAHint() {
+        ModBench b;
+        const auto refused = [&](const QString &name, const QByteArray &content) {
+            b.error.clear();
+            return write(b.dir.filePath("in/" + name), content)
+                   && !b.deployer.installFromPath(b.game, "Default", b.dir.filePath("in/" + name), {}, nullptr, &b.error) && !b.error.contains('\n');
+        };
+        for (const char *name : {"mod.zip", "mod.dll", "mod.ini"})
+            QVERIFY2(refused(name, "\xEF\xBB\xBF \n<!DOCTYPE HTML><html>") && b.error.contains("web page"), qPrintable(b.error));
+        for (const char *name : {"shot.PNG", "clip.mp4", "guide.pdf", "readme.txt"})
+            QVERIFY2(refused(name, "x") && b.error.contains(name), qPrintable(b.error));
+        for (const char *name : {"a.modbox.zip", "a.modbox.json", "a.r2z"})
+            QVERIFY2(refused(name, "x") && b.error.contains("Import pack"), qPrintable(b.error));
+        for (const char *list : {"modbox-pack.json", "export.r2x"}) {
+            QVERIFY(write(b.dir.filePath("pack/" + QString(list)), "{}"));
+            QVERIFY(zip(b.dir.filePath("pack"), b.dir.filePath("plain.zip")));
+            QVERIFY(!b.deployer.installFromPath(b.game, "Default", b.dir.filePath("plain.zip"), {}, nullptr, &b.error));
+            QVERIFY2(b.error.contains("Import pack"), qPrintable(b.error));
+            QVERIFY(QDir(b.dir.filePath("pack")).removeRecursively());
+        }
+        QVERIFY(refused("broken.zip", "PK not really"));
+        QCOMPARE(b.error, QString("broken.zip is damaged or isn't a mod archive. Download it again."));
+        QVERIFY(b.deployer.loadState("g").findProfile("Default")->mods.isEmpty());
+
+        for (const char *name : {"a.dll", "a.asi", "a.pak", "a.utoc", "a.sig", "a.lua", "a.esp", "a.ba2", "a.jar", "a.ini", "a.json", "a.archive"})
+            QVERIFY2(!refused(name, "x") && b.error.isEmpty(), qPrintable(b.error));
+        b.game.loaderType = "Recomp";
+        for (const char *name : {"b.rtz", "b.nrm"})
+            QVERIFY2(!refused(name, "x") && b.error.isEmpty(), qPrintable(b.error));
+    }
+
+    void saysWhatProtonNeeds() {
+        ModBench b;
+        const auto report = [&] { return ProtonBridge::inspect(b.game, *b.deployer.loadState("g").findProfile("Default"), b.deployer.dataRoot(), b.dir.path()); };
+        QVERIFY(report().summary.contains("without Proton"));
+        QVERIFY(write(b.inGame("Game.exe"), "MZ")); // A Windows game that never ran has no prefix yet.
+        QCOMPARE(report().summary, QString("Start the game once so Proton can set it up."));
+
+        b.game.loaderType = "BepInEx";
+        b.game.protonPrefix = b.dir.filePath("pfx");
+        const QString userReg = b.dir.filePath("pfx/user.reg");
+        QVERIFY(write(userReg, "WINE REGISTRY Version 2\n"));
+        QVERIFY(b.install("loader", {{"winhttp.dll", "x"}, {"doorstop_config.ini", "[General]"}}));
+        QCOMPARE(report().summary, QString("Click Wire Proton below."));
+        QVERIFY(b.apply("Default", true));
+        QCOMPARE(report().summary, QString("Proton is set up for mods."));
+
+        // The loader that Modbox linked is no reason to keep the override once it is off.
+        QVERIFY(b.deployer.setModEnabled("g", "Default", "loader", false));
+        QVERIFY(QFileInfo(b.inGame("winhttp.dll")).isSymLink());
+        QVERIFY(report().effectiveOverrides.isEmpty());
+        QVERIFY(b.apply("Default", true));
+        QVERIFY(!read(userReg).contains("winhttp"));
+        QVERIFY(write(b.inGame("winhttp.dll"), "put in by hand"));
+        QCOMPARE(report().effectiveOverrides, QStringList{"winhttp=n,b"});
+    }
+
     void tidyingUpEndsWhenFoldersVanishMeanwhile() {
         QTemporaryDir dir;
         const QString game = dir.filePath("game");
@@ -892,7 +1573,7 @@ private slots:
         const QByteArray flat = "{\"winhttp\": {\"set\": \"\\\"native,builtin\\\"\", \"previous\": \"\\\"builtin\\\"\"}}";
         QVERIFY(write(userReg, wired));
         QVERIFY(write(dir.filePath("pfx/modbox-overrides.json"), flat));
-        QVERIFY(ProtonBridge::unpatchUserReg(userReg, "one"));
+        QVERIFY(ProtonBridge::unpatchUserReg(userReg, "one", nullptr, {"winhttp=n,b"}));
         QCOMPARE(read(userReg), before);
         QVERIFY(write(userReg, wired));
         QVERIFY(write(dir.filePath("pfx/modbox-overrides.json"), flat));
@@ -1798,7 +2479,7 @@ private slots:
                       "{\"id\":\"Own-Url\",\"name\":\"Own\",\"version\":\"1.0.0\",\"source\":\"url\",\"sourceRef\":\"http://evil/x.zip\"}]}"));
         QVERIFY(PackSync::readPack(game, dir.filePath("bad.modbox.json"), deployer.dataRoot(), &pack));
         QCOMPARE(pack.dllOverrides, QStringList{"winhttp=n,b"});
-        QCOMPARE(pack.profileName, QString("img src=xVanilla"));
+        QCOMPARE(pack.profileName, QString("Vanilla"));
         QCOMPARE(pack.mods.size(), 1);
         QVERIFY(pack.mods[0].mod.stagingPath.isEmpty() && pack.mods[0].mod.files.isEmpty());
         QCOMPARE(pack.unavailable, QStringList{"Own"});

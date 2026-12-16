@@ -34,11 +34,7 @@ constexpr qint64 kMaxListBytes = 4 * 1024 * 1024;       // export.r2x or modbox-
 constexpr qint64 kMaxCodeBytes = 64 * 1024 * 1024;      // A profile code as text
 constexpr qint64 kMaxR2zBytes = 20 * 1000 * 1000;       // What r2modman accepts as a code
 constexpr qint64 kMaxSettingBytes = 8 * 1024 * 1024;
-constexpr qint64 kUnpackAllowance = 64 * 1024 * 1024;   // A pack may unpack to this much...
-constexpr qint64 kMaxRatio = 50;                        // ...plus 50 times its own size
-constexpr qint64 kMaxFiles = 200000;
 constexpr qsizetype kMaxSettings = 3000;
-constexpr qint64 kKeepFree = 1024LL * 1024 * 1024;
 
 constexpr quint16 kSharePort = 47811; // Always the same one when it is free, so a firewall can allow it
 constexpr int kMaxClients = 16;
@@ -75,7 +71,7 @@ bool zipFolder(const QString &folder, const QString &destZip, QString *error) {
     QDir().mkpath(QFileInfo(destZip).absolutePath());
     QFile::remove(partial);
     const QStringList names = QDir(folder).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-    if (!runBsdtar(QStringList{"--format", "zip", "-L", "-cf", partial, "--"} + names, folder, error)) {
+    if (!runBsdtar(QStringList{"--format", "zip", "--exclude", ".modbox-shipped.json", "-L", "-cf", partial, "--"} + names, folder, error)) {
         QFile::remove(partial);
         return false;
     }
@@ -88,90 +84,39 @@ bool zipFolder(const QString &folder, const QString &destZip, QString *error) {
     return true;
 }
 
-// Unpacks an untrusted zip, stopping when it grows out of proportion, and drops everything that
-// is not a plain file or folder.
+// Unpacks an untrusted pack.
 bool unpack(const QString &zipPath, const QString &dest, QString *error) {
     QFile head(zipPath);
+    QString message;
     if (!head.open(QIODevice::ReadOnly) || !head.read(2).startsWith("PK")) {
-        if (error)
-            *error = PackSync::tr("This isn't a mod pack Modbox can read.");
-        return false;
-    }
-    const qint64 limit = kUnpackAllowance + kMaxRatio * head.size();
-    const auto tooBig = [&] {
-        qint64 bytes = 0, count = 0;
-        QDirIterator it(dest, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            it.next();
-            bytes += it.fileInfo().size();
-            if (++count > kMaxFiles || bytes > limit)
-                return true;
-        }
-        return QStorageInfo(dest).bytesAvailable() < kKeepFree;
-    };
-
-    QProcess proc;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("LC_ALL", "C.UTF-8");
-    proc.setProcessEnvironment(env);
-    proc.start("bsdtar", {"-xf", zipPath, "-C", dest});
-    bool stopped = !proc.waitForStarted(5000);
-    while (!stopped && !proc.waitForFinished(100) && proc.state() != QProcess::NotRunning) {
-        if (tooBig()) {
-            proc.kill();
-            proc.waitForFinished();
-            stopped = true;
+        message = PackSync::tr("This isn't a mod pack Modbox can read.");
+    } else {
+        switch (Deployer::unpack(zipPath, dest)) {
+        case Deployer::Unpacked::Yes:
+            return true;
+        case Deployer::Unpacked::TooBig:
+            message = PackSync::tr("This pack unpacks to far more than it should, so Modbox stopped.");
+            break;
+        case Deployer::Unpacked::DiskFull:
+            message = PackSync::tr("There isn't enough free space on the disk to unpack this pack.");
+            break;
+        case Deployer::Unpacked::Damaged:
+            message = PackSync::tr("This pack is damaged and can't be unpacked.");
+            break;
         }
     }
-    // Folders may come out read-only or unreadable, which would hide their size and protect links in them.
-    QProcess::execute("chmod", {"-R", "u+rwX", dest});
-    if (stopped || tooBig()) {
-        if (error)
-            *error = PackSync::tr("This pack unpacks to far more than it should, so Modbox stopped.");
-        return false;
-    }
-    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
-        if (error)
-            *error = PackSync::tr("This pack is damaged and can't be unpacked.");
-        return false;
-    }
-
-    QStringList unwanted;
-    QDirIterator it(dest, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        const QFileInfo info = it.fileInfo();
-        if (info.isSymLink() || (!info.isDir() && !info.isFile()))
-            unwanted << info.filePath();
-    }
-    for (const QString &path : std::as_const(unwanted)) {
-        if (!QFile::remove(path)) {
-            if (error)
-                *error = PackSync::tr("This pack is damaged and can't be unpacked.");
-            return false;
-        }
-    }
-    return true;
+    if (error)
+        *error = message;
+    return false;
 }
 
 // Text from a pack is shown on screen, where "<img src=...>" would otherwise load a picture.
 QString plain(const QString &text, int maxLength) {
-    QString out;
-    for (const QChar c : text) {
-        if (c == '<' || c == '>')
-            continue;
-        out += c.isPrint() ? c : QChar(' ');
-    }
-    return out.simplified().left(maxLength);
+    return Deployer::plainText(text, maxLength);
 }
 
 bool isPackSettings(const ModEntry &mod) {
     return mod.id.startsWith(Deployer::packSettingsPrefix());
-}
-
-bool isSettingsFile(const QString &path) {
-    static const QSet<QString> known = {"cfg", "ini", "toml", "json", "yml", "yaml", "xml", "txt", "conf", "properties", "csv"};
-    return known.contains(QFileInfo(path).suffix().toLower());
 }
 
 // Where a settings file from a pack belongs in the game folder, or "" when it doesn't. Profiles of
@@ -179,7 +124,7 @@ bool isSettingsFile(const QString &path) {
 QString settingsTarget(const GameEntry &game, const QString &packed) {
     const QString raw = QString(packed).replace('\\', '/');
     const QString rel = QDir::cleanPath(raw);
-    if (raw.startsWith('/') || raw.contains(':') || raw.split('/').contains("..") || !rel.contains('/') || !isSettingsFile(rel))
+    if (raw.startsWith('/') || raw.contains(':') || raw.split('/').contains("..") || !rel.contains('/') || !Deployer::isSettingsFile(rel))
         return {};
     const QString top = rel.section('/', 0, 0).toLower();
     if (top == "config")
@@ -661,7 +606,7 @@ bool PackSync::readPack(const GameEntry &game,
                     out->settings.insert(target, found);
                 else
                     ++out->skippedFiles;
-            else if (rel.contains('/') && !isSettingsFile(rel))
+            else if (rel.contains('/') && !Deployer::isSettingsFile(rel))
                 ++out->skippedFiles;
         }
         return true;
@@ -766,12 +711,14 @@ bool PackSync::installPack(const GameEntry &game,
     out->profileName = newProfileName(deployer.loadState(game.id), wanted);
     if (!deployer.createProfile(game.id, out->profileName, {}, error))
         return false;
-    if (!pack.dllOverrides.isEmpty()) {
-        GameModState state = deployer.loadState(game.id);
-        state.findProfile(out->profileName)->dllOverrides = pack.dllOverrides;
-        if (!deployer.saveState(state, error))
-            return false;
-    }
+    if (!pack.dllOverrides.isEmpty()
+        && !deployer.updateState(game.id, [&](GameModState &state) {
+               ProfileEntry *profile = state.findProfile(out->profileName);
+               if (profile)
+                   profile->dllOverrides = pack.dllOverrides;
+               return profile != nullptr;
+           }, error))
+        return false;
     for (const PackMod &m : pack.mods) {
         if (m.bundledDir.isEmpty()) {
             out->downloads << m;
@@ -804,8 +751,8 @@ bool PackSync::installDownloaded(const GameEntry &game,
 }
 
 int PackSync::finishPack(const GameEntry &game, const QString &profileName, const PackContents &pack, const Deployer &deployer) {
-    GameModState state = deployer.loadState(game.id);
-    ProfileEntry *profile = state.findProfile(profileName);
+    const GameModState before = deployer.loadState(game.id);
+    const ProfileEntry *profile = before.findProfile(profileName);
     if (!profile)
         return 0;
 
@@ -831,8 +778,6 @@ int PackSync::finishPack(const GameEntry &game, const QString &profileName, cons
         hint.source = QStringLiteral("local");
         if (count > 0 && !deployer.installFromPath(game, profileName, staged.path(), hint))
             count = 0;
-        state = deployer.loadState(game.id);
-        profile = state.findProfile(profileName);
     }
 
     // Downloads arrive after the mods the pack carried, so put everything back in the pack's order,
@@ -840,16 +785,21 @@ int PackSync::finishPack(const GameEntry &game, const QString &profileName, cons
     QHash<QString, qsizetype> place;
     for (const PackMod &m : pack.mods)
         place.insert(m.mod.id.toLower(), place.size());
-    std::stable_sort(profile->mods.begin(), profile->mods.end(), [&](const ModEntry &a, const ModEntry &b) {
-        const auto rank = [&](const ModEntry &m) {
-            const qsizetype last = place.size() + (isPackSettings(m) ? 1 : 0);
-            return std::make_pair(place.value(m.id.toLower(), last), m.priority);
-        };
-        return rank(a) < rank(b);
+    deployer.updateState(game.id, [&](GameModState &state) {
+        ProfileEntry *pack = state.findProfile(profileName);
+        if (!pack)
+            return false;
+        std::stable_sort(pack->mods.begin(), pack->mods.end(), [&](const ModEntry &a, const ModEntry &b) {
+            const auto rank = [&](const ModEntry &m) {
+                const qsizetype last = place.size() + (isPackSettings(m) ? 1 : 0);
+                return std::make_pair(place.value(m.id.toLower(), last), m.priority);
+            };
+            return rank(a) < rank(b);
+        });
+        for (qsizetype i = 0; i < pack->mods.size(); ++i)
+            pack->mods[i].priority = int(i + 1) * 10;
+        return true;
     });
-    for (qsizetype i = 0; i < profile->mods.size(); ++i)
-        profile->mods[i].priority = int(i + 1) * 10;
-    deployer.saveState(state);
     return count;
 }
 
