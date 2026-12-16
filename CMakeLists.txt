@@ -41,4 +41,6 @@ install(TARGETS modbox RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/modbox.desktop share/zz-modbox-nxm.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/io.github.auxxed.modbox.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(FILES share/modbox.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+# The bar plugin, to copy from there. Not in share/modbox: under ~/.local that is the app's data folder.
+install(DIRECTORY plugin DESTINATION ${CMAKE_INSTALL_DATADIR}/modbox-mod-manager)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/modbox)

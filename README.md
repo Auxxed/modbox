@@ -24,7 +24,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 | MelonLoader | Unity games such as Schedule I and BONELAB | Yes |
 | Lovely and Steamodded | Balatro | Yes |
 | UE4SS and `.pak` mods | Unreal games such as Palworld | Yes |
-| GDWeave, Northstar, Return of Modding and others | Webfishing, Titanfall 2, Risk of Rain Returns | Not yet |
+| SMAPI, SKSE, Mod Engine, GDWeave, Northstar and others | Stardew Valley, Skyrim, Elden Ring, Webfishing, Titanfall 2 | Not yet |
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 
@@ -75,13 +75,14 @@ Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers
 
 ## Bar plugin
 
-Shows which games have mods on, and switches a game between its packs from the Omarchy bar. It needs the app.
+Shows which games have mods on, and switches a game between its packs from the Omarchy bar. It comes with the app:
 
 ```bash
-cp -r plugin ~/.config/omarchy/plugins/auxxed.modbox
-omarchy plugin validate ~/.config/omarchy/plugins/auxxed.modbox
+cp -r /usr/share/modbox-mod-manager/plugin ~/.config/omarchy/plugins/auxxed.modbox
 omarchy bar put auxxed.modbox --section right
 ```
+
+If you built Modbox yourself, the plugin is in `~/.local/share/modbox-mod-manager/plugin`.
 
 ## Command line
 
@@ -91,8 +92,8 @@ Every command works without a window, and `--json` gives output for scripts. A g
 modbox list
 modbox status --json
 modbox install "PlateUp!" ~/Downloads/some-mod.zip
-modbox switch "PlateUp!" Vanilla --deploy --auto-proton
-modbox deploy "Palworld" Default --auto-proton
+modbox switch "PlateUp!" Original --deploy --auto-proton
+modbox deploy "Palworld" Modded --auto-proton
 modbox undeploy "Palworld" --unpatch-proton
 modbox snapshot export "PlateUp!" ~/Desktop/coop.modbox.zip
 modbox snapshot import "PlateUp!" ~/Desktop/coop.modbox.zip --profile "Co-op"
