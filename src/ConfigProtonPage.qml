@@ -167,7 +167,7 @@ Item {
                         }
                         ComboBox {
                             id: loaderBox
-                            model: ["BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "Generic"]
+                            model: ["BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
                             currentIndex: Math.max(0, model.indexOf(backend.currentGame.loaderType || "Generic"))
                             Material.roundedScale: theme.radius
                         }
@@ -198,6 +198,13 @@ Item {
                             echoMode: TextInput.Password
                             placeholderText: qsTr("Nexus Mods personal API key (stored locally)")
                             text: backend.nexusApiKey
+                        }
+                        Button {
+                            text: qsTr("Get API key")
+                            Material.roundedScale: theme.radius
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Open Nexus Mods API Keys page in your browser")
+                            onClicked: backend.openNexusApiKeysPage()
                         }
                         Button {
                             text: qsTr("Save key")

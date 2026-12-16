@@ -35,24 +35,83 @@ Item {
         anchors.margins: 20
         spacing: 12
 
+        // Clear banner whenever staged changes haven't been deployed to the game folder yet.
+        Rectangle {
+            Layout.fillWidth: true
+            visible: backend.needsDeploy
+            implicitHeight: pendingRow.implicitHeight + 16
+            radius: Math.min(4, theme.radius)
+            color: theme.colors.selection || "#2c2c2c"
+            border.color: theme.accent
+
+            RowLayout {
+                id: pendingRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 10
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    text: backend.activeProfile === "Vanilla"
+                          ? qsTr("Vanilla is selected, but modded files are still active in the game folder. Click Deploy to restore clean vanilla files.")
+                          : qsTr("Your mod list has unapplied changes. Click Deploy to link enabled mods into the game folder safely.")
+                }
+                AccentButton {
+                    text: qsTr("Deploy now")
+                    highlighted: true
+                    onClicked: backend.deployActiveProfile()
+                }
+            }
+        }
+
+        // Friendly banner when on Vanilla so users immediately know how to start modding.
+        Rectangle {
+            Layout.fillWidth: true
+            visible: backend.activeProfile === "Vanilla" && !backend.needsDeploy
+            implicitHeight: vanillaInfoRow.implicitHeight + 16
+            radius: Math.min(4, theme.radius)
+            color: theme.colors.lighter_background || theme.background
+            border.color: theme.colors.selection || "#333333"
+
+            RowLayout {
+                id: vanillaInfoRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 10
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.colors.muted || theme.foreground
+                    text: qsTr("Vanilla keeps your game folder completely stock. Switch to Default or create a profile to add mods.")
+                }
+                AccentButton {
+                    text: qsTr("Switch to Default")
+                    highlighted: true
+                    onClicked: backend.selectProfile("Default")
+                }
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             spacing: 10
 
             Label {
-                text: qsTr("Load order")
+                text: qsTr("Installed mods")
                 font.pixelSize: 15
                 font.bold: true
             }
             Label {
-                text: qsTr("Higher priority wins conflicts")
+                text: qsTr("Toggle on/off · higher priority wins conflicts · drag & drop files anywhere")
                 color: theme.colors.muted || theme.foreground
                 font.pixelSize: 12
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
             Button {
-                text: qsTr("Add local / URL")
+                text: qsTr("Add file / URL")
                 enabled: backend.activeProfile !== "Vanilla"
                 Material.roundedScale: theme.radius
                 onClicked: page.openInstallDialog()
@@ -67,6 +126,7 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            clip: true
             radius: theme.radius
             color: theme.colors.lighter_background || theme.background
             border.color: theme.colors.selection || "#333333"
@@ -130,7 +190,7 @@ Item {
                                     text: "v" + modelData.version
                                 }
                                 BadgePill {
-                                    text: modelData.installKind
+                                    text: modelData.kindLabel || modelData.installKind
                                     pillColor: theme.colors.selection || "#2a2a2a"
                                     textColor: theme.colors.muted || theme.foreground
                                 }
@@ -145,9 +205,12 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: modelData.author !== ""
-                                      ? qsTr("%1 · %2 files · priority %3").arg(modelData.author).arg(modelData.files ? modelData.files.length : 0).arg(modelData.priority)
-                                      : qsTr("%1 files · priority %2").arg(modelData.files ? modelData.files.length : 0).arg(modelData.priority)
+                                text: {
+                                    const fileText = qsTr("%Ln files", "", modelData.files ? modelData.files.length : 0)
+                                    return modelData.author !== ""
+                                           ? qsTr("%1 · %2 · priority %3").arg(modelData.author, fileText).arg(modelData.priority)
+                                           : qsTr("%1 · priority %2").arg(fileText).arg(modelData.priority)
+                                }
                                 color: theme.colors.muted || theme.foreground
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
@@ -157,48 +220,83 @@ Item {
                         ToolButton {
                             text: "↑"
                             enabled: index > 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Load earlier")
                             onClicked: backend.moveMod(modelData.id, -1)
                         }
                         ToolButton {
                             text: "↓"
                             enabled: index < backend.mods.length - 1
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Load later (higher priority)")
                             onClicked: backend.moveMod(modelData.id, 1)
                         }
                         ToolButton {
                             text: "×"
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Remove mod from profile")
                             onClicked: backend.removeMod(modelData.id)
                         }
                     }
                 }
             }
 
-            ColumnLayout {
-                anchors.centerIn: parent
+            // Friendly 3-step getting-started empty state (scrolls cleanly in small tiles)
+            Flickable {
+                anchors.fill: parent
+                anchors.margins: 16
                 visible: backend.mods.length === 0
-                spacing: 8
-                width: Math.min(parent.width - 48, 420)
+                contentWidth: width
+                contentHeight: emptyModsCol.implicitHeight
+                clip: true
 
-                Label {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: backend.activeProfile === "Vanilla"
-                          ? qsTr("Clean Vanilla profile")
-                          : qsTr("No mods in this profile yet")
-                    font.pixelSize: 18
-                    font.bold: true
-                }
-                Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    color: theme.colors.muted || theme.foreground
-                    text: backend.activeProfile === "Vanilla"
-                          ? qsTr("Deploying Vanilla restores all backed-up originals and reverts Modbox Proton overrides.")
-                          : qsTr("Press I to install a local archive, .pak, .dll, or URL — or press 2 to browse Thunderstore and Nexus.")
+                ColumnLayout {
+                    id: emptyModsCol
+                    width: Math.min(parent.width, 460)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.max(0, Math.round((parent.height - implicitHeight) / 2))
+                    spacing: 10
+
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        text: backend.activeProfile === "Vanilla"
+                              ? qsTr("Clean Vanilla profile")
+                              : qsTr("No mods in %1 yet").arg(backend.activeProfile)
+                        font.pixelSize: 17
+                        font.bold: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: theme.colors.muted || theme.foreground
+                        text: backend.activeProfile === "Vanilla"
+                              ? qsTr("Deploying Vanilla restores all backed-up originals and reverts Modbox Proton overrides.")
+                              : qsTr("1. Browse online or drag & drop any .zip, .7z, .pak, or .dll onto this window.\n2. Click Deploy to symlink mods safely (originals are backed up automatically).\n3. Click Launch to play — or switch back to Vanilla anytime.")
+                    }
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: backend.activeProfile !== "Vanilla"
+                        spacing: 10
+                        AccentButton {
+                            text: qsTr("Browse mods")
+                            highlighted: true
+                            onClicked: page.openBrowseTab()
+                        }
+                        Button {
+                            text: qsTr("Install local file")
+                            Material.roundedScale: theme.radius
+                            onClicked: page.openInstallDialog()
+                        }
+                    }
                 }
             }
         }
 
-        // Compact selected mod file & conflict inspector.
+        // Selected mod file & conflict inspector.
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: inspectorCol.implicitHeight + 20
@@ -234,7 +332,7 @@ Item {
                             return ""
                         const files = m.files || []
                         const preview = files.slice(0, 4).join(", ") + (files.length > 4 ? " ..." : "")
-                        return qsTr("Targets: %1").arg(preview.length > 0 ? preview : qsTr("(none)"))
+                        return qsTr("Deploys to: %1").arg(preview.length > 0 ? preview : qsTr("(none)"))
                     }
                 }
             }

@@ -53,6 +53,16 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
+    // Handle nxm:// mod download links passed by the browser via xdg-mime.
+    for (int i = 1; i < arguments.size(); ++i) {
+        if (arguments[i].startsWith("nxm://", Qt::CaseInsensitive)) {
+            QTimer::singleShot(150, &backend, [&backend, link = arguments[i]]() {
+                backend.handleNxmLink(link);
+            });
+            break;
+        }
+    }
+
     // `omarchy agent look app` runs the app offscreen with these set.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');

@@ -7,8 +7,8 @@ ApplicationWindow {
     id: win
     width: 1120
     height: 740
-    minimumWidth: 820
-    minimumHeight: 540
+    minimumWidth: 640
+    minimumHeight: 400
     visible: true
     title: qsTr("Modbox")
     color: theme.background
@@ -21,6 +21,21 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // 0: Mods, 1: Browse, 2: Config & Proton, 3: Packs & Sync
     property int mode: 0
+
+    onModeChanged: {
+        if (mode === 1 && backend.games.length > 0 && backend.storePackages.length === 0
+            && !backend.storeLoading && !backend.storeUnavailable) {
+            backend.refreshStore(false)
+        }
+    }
+
+    Connections {
+        target: backend
+        function onSelectionChanged() {
+            if (win.mode === 1 && backend.games.length > 0 && !backend.storeLoading)
+                backend.refreshStore(false)
+        }
+    }
 
     readonly property bool typing: gameFilterField.activeFocus
                                    || addGameDialog.opened
@@ -67,9 +82,9 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // Left Sidebar: Game library
+                // Left Sidebar: Game library (scales down cleanly when tiled)
                 Rectangle {
-                    Layout.preferredWidth: 290
+                    Layout.preferredWidth: Math.min(270, Math.max(180, Math.round(win.width * 0.27)))
                     Layout.fillHeight: true
                     color: theme.colors.lighter_background || theme.background
 
@@ -172,7 +187,7 @@ ApplicationWindow {
                                         }
                                         Label {
                                             Layout.fillWidth: true
-                                            text: qsTr("%1 · %2 mods").arg(modelData.activeProfile).arg(modelData.enabledModCount)
+                                            text: qsTr("%1 · %2").arg(modelData.activeProfile, qsTr("%Ln mods", "", modelData.enabledModCount))
                                             font.pixelSize: 11
                                             color: theme.colors.muted || theme.foreground
                                             elide: Text.ElideRight
@@ -251,6 +266,20 @@ ApplicationWindow {
                                                        : (theme.colors.selection || "#2a2a2a")
                                             textColor: backend.protonReport.prefixPatched ? "#111111" : theme.foreground
                                         }
+                                        BadgePill {
+                                            visible: backend.needsDeploy || backend.deployedProfile !== ""
+                                            text: backend.needsDeploy
+                                                  ? qsTr("Not deployed")
+                                                  : (backend.deployedProfile === "Vanilla" ? qsTr("Clean Vanilla") : qsTr("Live"))
+                                            pillColor: backend.needsDeploy
+                                                       ? (theme.colors.yellow || "#e5c07b")
+                                                       : (backend.deployedProfile === "Vanilla"
+                                                          ? (theme.colors.selection || "#2a2a2a")
+                                                          : (theme.colors.green || theme.accent))
+                                            textColor: (backend.needsDeploy || backend.deployedProfile !== "Vanilla")
+                                                       ? "#111111"
+                                                       : theme.foreground
+                                        }
                                         Item { Layout.fillWidth: true }
                                     }
 
@@ -263,12 +292,24 @@ ApplicationWindow {
                                     }
                                 }
 
+                                Button {
+                                    text: qsTr("Folder")
+                                    Material.roundedScale: theme.radius
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Open game installation folder")
+                                    onClicked: backend.openGameFolder()
+                                }
+
                                 AccentButton {
                                     objectName: "deployButton"
-                                    text: backend.deployedProfile === backend.activeProfile && backend.deployedProfile !== ""
-                                          ? qsTr("Redeploy")
-                                          : qsTr("Deploy")
+                                    text: backend.needsDeploy
+                                          ? qsTr("Deploy")
+                                          : (backend.deployedProfile === backend.activeProfile && backend.deployedProfile !== ""
+                                             ? qsTr("Redeploy")
+                                             : qsTr("Deploy"))
                                     highlighted: true
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Safely symlink enabled mods into the game folder (D)")
                                     onClicked: backend.deployActiveProfile()
                                 }
 
@@ -276,6 +317,8 @@ ApplicationWindow {
                                     objectName: "launchButton"
                                     text: qsTr("Launch")
                                     Material.roundedScale: theme.radius
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Deploy active profile and launch the game (L)")
                                     onClicked: backend.launchCurrentGame()
                                 }
                             }
@@ -318,9 +361,9 @@ ApplicationWindow {
                             }
 
                             // Mode Tab Strip
-                            RowLayout {
+                            Flow {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 Repeater {
                                     model: [
@@ -338,7 +381,6 @@ ApplicationWindow {
                                         onClicked: win.mode = index
                                     }
                                 }
-                                Item { Layout.fillWidth: true }
                             }
                         }
                     }
@@ -360,13 +402,12 @@ ApplicationWindow {
                         ModsPage {
                             id: modsPage
                             onOpenInstallDialog: installModDialog.open()
-                            onOpenBrowseTab: {
-                                win.mode = 1
-                                if (backend.storePackages.length === 0 && !backend.storeLoading)
-                                    backend.refreshStore(false)
-                            }
+                            onOpenBrowseTab: win.mode = 1
                         }
-                        BrowsePage { id: browsePage }
+                        BrowsePage {
+                            id: browsePage
+                            onOpenInstallDialog: installModDialog.open()
+                        }
                         ConfigProtonPage { id: configProtonPage }
                         SyncPage { id: syncPage }
                     }
@@ -433,6 +474,49 @@ ApplicationWindow {
                 }
             }
         }
+
+        // Full-window drag-and-drop installer for .zip, .7z, .pak, .dll, .asi, and .modbox.zip files.
+        DropArea {
+            id: dropArea
+            anchors.fill: parent
+            enabled: backend.games.length > 0
+            onDropped: function(drop) {
+                if (drop.hasUrls)
+                    backend.handleDroppedUrls(drop.urls)
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                visible: dropArea.containsDrag
+                color: Qt.rgba(0, 0, 0, 0.72)
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 420
+                    height: 140
+                    radius: theme.radius
+                    color: theme.background
+                    border.color: theme.accent
+                    border.width: 2
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("Drop to install into %1").arg(backend.currentGame.title || "")
+                            font.pixelSize: 18
+                            font.bold: true
+                        }
+                        Label {
+                            Layout.alignment: Qt.AlignHCenter
+                            color: theme.colors.muted || theme.foreground
+                            text: qsTr("Supports .zip, .7z, .pak, .dll, .asi, folders, and .modbox.zip packs")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Dialog 1: Add Custom / Recomp Game
@@ -471,7 +555,7 @@ ApplicationWindow {
             ComboBox {
                 id: addLoaderBox
                 Layout.fillWidth: true
-                model: ["Recomp", "BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Generic"]
+                model: ["Recomp", "BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "SwitchMod", "Emulator", "Generic"]
                 Material.roundedScale: theme.radius
             }
             TextField { id: addSlugField; Layout.fillWidth: true; placeholderText: qsTr("Thunderstore slug (optional)") }

@@ -4,8 +4,18 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 
 #include "models.h"
+
+struct ThunderstoreCommunity {
+    QString identifier;
+    QString name;
+
+    QVariantMap toVariantMap() const {
+        return {{"identifier", identifier}, {"name", name}};
+    }
+};
 
 class StoreClient : public QObject {
     Q_OBJECT
@@ -15,6 +25,10 @@ public:
 
     // Parse raw Thunderstore v1 package array JSON into sorted StorePackage entries.
     static QList<StorePackage> parseThunderstoreCatalog(const QByteArray &jsonBytes);
+
+    // Parse Thunderstore /api/experimental/community/ page JSON.
+    static QList<ThunderstoreCommunity> parseThunderstoreCommunities(const QByteArray &jsonBytes,
+                                                                     QString *nextLinkOut = nullptr);
 
     // Parse Nexus v1 mod array JSON into StorePackage entries.
     static QList<StorePackage> parseNexusCatalog(const QByteArray &jsonBytes, const QString &domain);
@@ -27,23 +41,32 @@ public:
     // Parse "Namespace-Name-1.2.3" dependency string into "Namespace-Name".
     static QString stripVersionFromDepString(const QString &depString);
 
-    // Filter & sort a catalog in memory.
+    // Friendly classification of HTTP errors so 503 ("No cache available") never shows raw server errors.
+    static bool isUnavailableCommunityError(int httpStatus, const QByteArray &body);
+
+    // Filter & sort a catalog in memory (hides mod-manager self-packages like r2modman/Gale by default).
     static QList<StorePackage> filterAndSort(const QList<StorePackage> &catalog,
                                              const QString &query,
                                              const QString &sortBy,
-                                             bool hideDeprecated = true);
+                                             bool hideDeprecated = true,
+                                             bool hideModManagers = true);
 
+    void fetchThunderstoreCommunities(bool forceRefresh = false);
     void fetchThunderstoreCatalog(const QString &communitySlug, bool forceRefresh = false);
     void fetchNexusTrending(const QString &nexusDomain, const QString &apiKey);
     void downloadToFile(const QString &url, const QString &destPath, const QVariantMap &context = {});
 
 signals:
+    void communitiesReady(const QList<ThunderstoreCommunity> &communities);
     void catalogReady(const QString &source, const QString &community, const QList<StorePackage> &packages);
+    void catalogUnavailable(const QString &source, const QString &community, const QString &reason);
     void catalogError(const QString &source, const QString &message);
     void downloadFinished(const QString &destPath, const QVariantMap &context);
     void downloadError(const QString &url, const QString &message, const QVariantMap &context);
 
 private:
+    void fetchCommunitiesPage(const QUrl &url, QList<ThunderstoreCommunity> accumulated, int pagesLeft);
+
     QString m_cacheRoot;
     QNetworkAccessManager m_nam;
 };

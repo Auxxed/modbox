@@ -21,14 +21,19 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profileStateChanged)
     Q_PROPERTY(QString activeProfile READ activeProfile NOTIFY profileStateChanged)
     Q_PROPERTY(QString deployedProfile READ deployedProfile NOTIFY profileStateChanged)
+    Q_PROPERTY(bool needsDeploy READ needsDeploy NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
+    Q_PROPERTY(QVariantList thunderstoreCommunities READ thunderstoreCommunities NOTIFY communitiesChanged)
+    Q_PROPERTY(QString communityFilter READ communityFilter WRITE setCommunityFilter NOTIFY communitiesChanged)
     Q_PROPERTY(QString storeSource READ storeSource WRITE setStoreSource NOTIFY storeChanged)
     Q_PROPERTY(QString storeQuery READ storeQuery WRITE setStoreQuery NOTIFY storeChanged)
     Q_PROPERTY(QString storeSort READ storeSort WRITE setStoreSort NOTIFY storeChanged)
     Q_PROPERTY(bool storeLoading READ storeLoading NOTIFY storeChanged)
+    Q_PROPERTY(bool storeUnavailable READ storeUnavailable NOTIFY storeChanged)
+    Q_PROPERTY(QString storeUnavailableReason READ storeUnavailableReason NOTIFY storeChanged)
     Q_PROPERTY(QString storeStatus READ storeStatus NOTIFY storeChanged)
 
     Q_PROPERTY(QStringList configFiles READ configFiles NOTIFY configChanged)
@@ -61,10 +66,14 @@ public:
     QVariantList profiles() const;
     QString activeProfile() const;
     QString deployedProfile() const;
+    bool needsDeploy() const;
     QVariantList mods() const;
     QVariantMap protonReport() const;
 
     QVariantList storePackages() const;
+    QVariantList thunderstoreCommunities() const;
+    QString communityFilter() const { return m_communityFilter; }
+    void setCommunityFilter(const QString &filter);
     QString storeSource() const { return m_storeSource; }
     void setStoreSource(const QString &source);
     QString storeQuery() const { return m_storeQuery; }
@@ -72,6 +81,8 @@ public:
     QString storeSort() const { return m_storeSort; }
     void setStoreSort(const QString &sort);
     bool storeLoading() const { return m_storeLoading; }
+    bool storeUnavailable() const { return m_storeUnavailable; }
+    QString storeUnavailableReason() const { return m_storeUnavailableReason; }
     QString storeStatus() const { return m_storeStatus; }
 
     QStringList configFiles() const { return m_configFiles; }
@@ -123,6 +134,16 @@ public:
     // Storefront actions
     Q_INVOKABLE void refreshStore(bool forceRefresh = false);
     Q_INVOKABLE void installStorePackage(const QString &fullName);
+    Q_INVOKABLE void loadThunderstoreCommunities();
+    Q_INVOKABLE void setGameThunderstoreSlug(const QString &slug);
+
+    // Desktop shortcuts & drag-and-drop
+    Q_INVOKABLE void openGameFolder();
+    Q_INVOKABLE void openNexusPage();
+    Q_INVOKABLE void openNexusApiKeysPage();
+    Q_INVOKABLE void openSteamWorkshop();
+    Q_INVOKABLE void handleDroppedUrls(const QList<QUrl> &urls);
+    Q_INVOKABLE void handleNxmLink(const QString &nxmUrl);
 
     // Proton & config actions
     Q_INVOKABLE void patchProtonPrefix();
@@ -144,6 +165,7 @@ signals:
     void selectionChanged();
     void profileStateChanged();
     void storeChanged();
+    void communitiesChanged();
     void configChanged();
     void syncChanged();
     void settingsChanged();
@@ -174,10 +196,14 @@ private:
     ProtonReport m_protonReport;
 
     QList<StorePackage> m_rawCatalog;
+    QList<ThunderstoreCommunity> m_communities;
+    QString m_communityFilter;
     QString m_storeSource = QStringLiteral("thunderstore");
     QString m_storeQuery;
     QString m_storeSort = QStringLiteral("downloads");
     bool m_storeLoading = false;
+    bool m_storeUnavailable = false;
+    QString m_storeUnavailableReason;
     QString m_storeStatus;
 
     QStringList m_configFiles;

@@ -5,13 +5,43 @@ import QtQuick.Layouts
 
 Item {
     id: page
-    readonly property bool searchFocused: searchField.activeFocus
+    signal openInstallDialog()
+
+    readonly property bool searchFocused: searchField.activeFocus || communitySearchField.activeFocus
 
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 20
         spacing: 12
 
+        // Friendly reminder if user is browsing while Vanilla profile is active.
+        Rectangle {
+            Layout.fillWidth: true
+            visible: backend.activeProfile === "Vanilla"
+            implicitHeight: vanillaRow.implicitHeight + 16
+            radius: Math.min(4, theme.radius)
+            color: theme.colors.selection || "#2c2c2c"
+
+            RowLayout {
+                id: vanillaRow
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 10
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    text: qsTr("You are viewing the clean Vanilla profile. Switch to Default (or a custom profile) to install mods.")
+                }
+                AccentButton {
+                    text: qsTr("Switch to Default")
+                    highlighted: true
+                    onClicked: backend.selectProfile("Default")
+                }
+            }
+        }
+
+        // Source selector + search + sort
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -36,7 +66,7 @@ Item {
             TextField {
                 id: searchField
                 Layout.fillWidth: true
-                placeholderText: qsTr("Filter packages...")
+                placeholderText: qsTr("Search mods...")
                 text: backend.storeQuery
                 onTextEdited: backend.storeQuery = text
             }
@@ -66,13 +96,14 @@ Item {
 
         Label {
             Layout.fillWidth: true
-            visible: backend.storeStatus !== ""
+            visible: backend.storeStatus !== "" && !backend.storeUnavailable
             text: backend.storeStatus
             color: theme.colors.muted || theme.foreground
             font.pixelSize: 12
             elide: Text.ElideRight
         }
 
+        // Main package list OR friendly "Where to get mods" hub when unavailable
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -86,12 +117,13 @@ Item {
                 anchors.margins: 8
                 clip: true
                 spacing: 8
+                visible: backend.storePackages.length > 0
                 model: backend.storePackages
 
                 delegate: Rectangle {
                     required property var modelData
                     width: ListView.view.width
-                    height: 84
+                    height: 86
                     radius: Math.min(4, theme.radius)
                     color: theme.background
                     border.color: theme.colors.selection || "#333333"
@@ -151,31 +183,153 @@ Item {
                 }
             }
 
+            // Friendly "Where to get mods" hub when game isn't on Thunderstore / no API key
+            Flickable {
+                anchors.fill: parent
+                anchors.margins: 24
+                visible: backend.storePackages.length === 0 && !backend.storeLoading
+                contentWidth: width
+                contentHeight: emptyCol.implicitHeight
+                clip: true
+
+                ColumnLayout {
+                    id: emptyCol
+                    width: Math.min(parent.width, 560)
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 14
+
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: qsTr("Get mods for %1").arg(backend.currentGame.title || "")
+                        font.pixelSize: 19
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: theme.colors.muted || theme.foreground
+                        text: backend.storeUnavailable && backend.storeUnavailableReason !== ""
+                              ? backend.storeUnavailableReason
+                              : qsTr("Browse mods on Nexus Mods or Steam Workshop, drag-and-drop any downloaded .zip / .pak / .dll directly onto this window, or link a Thunderstore community below.")
+                    }
+
+                    // Quick 1-click mod source buttons
+                    RowLayout {
+                        Layout.alignment: Qt.AlignHCenter
+                        spacing: 10
+
+                        AccentButton {
+                            text: qsTr("Open on Nexus Mods")
+                            highlighted: true
+                            onClicked: backend.openNexusPage()
+                        }
+
+                        Button {
+                            visible: backend.storeSource === "nexus" && backend.nexusApiKey === ""
+                            text: qsTr("Get Nexus API key")
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.openNexusApiKeysPage()
+                        }
+
+                        Button {
+                            visible: (backend.currentGame.appId || "") !== "" && backend.currentGame.source === "Steam"
+                            text: qsTr("Steam Workshop")
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.openSteamWorkshop()
+                        }
+
+                        Button {
+                            text: qsTr("Install file / URL")
+                            Material.roundedScale: theme.radius
+                            onClicked: page.openInstallDialog()
+                        }
+                    }
+
+                    // Live Thunderstore community picker (398 verified communities)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: pickerCol.implicitHeight + 24
+                        radius: Math.min(4, theme.radius)
+                        color: theme.background
+                        border.color: theme.colors.selection || "#333333"
+
+                        ColumnLayout {
+                            id: pickerCol
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    text: qsTr("Link a Thunderstore community")
+                                    font.bold: true
+                                    font.pixelSize: 13
+                                    Layout.fillWidth: true
+                                }
+                                Button {
+                                    visible: backend.thunderstoreCommunities.length === 0
+                                    text: qsTr("Load community list")
+                                    Material.roundedScale: theme.radius
+                                    onClicked: backend.loadThunderstoreCommunities()
+                                }
+                            }
+
+                            TextField {
+                                id: communitySearchField
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("Search 390+ Thunderstore games (e.g. Palworld, Valheim, Lethal Company)...")
+                                text: backend.communityFilter
+                                onActiveFocusChanged: {
+                                    if (activeFocus && backend.thunderstoreCommunities.length === 0)
+                                        backend.loadThunderstoreCommunities()
+                                }
+                                onTextEdited: {
+                                    if (backend.thunderstoreCommunities.length === 0)
+                                        backend.loadThunderstoreCommunities()
+                                    backend.communityFilter = text
+                                }
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                visible: backend.thunderstoreCommunities.length > 0
+
+                                Repeater {
+                                    model: backend.thunderstoreCommunities.slice(0, 12)
+                                    delegate: Button {
+                                        required property var modelData
+                                        text: modelData.name
+                                        Material.roundedScale: theme.radius
+                                        implicitHeight: 30
+                                        onClicked: backend.setGameThunderstoreSlug(modelData.identifier)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Loading state
             ColumnLayout {
                 anchors.centerIn: parent
-                visible: backend.storePackages.length === 0
+                visible: backend.storeLoading
                 spacing: 8
-                width: Math.min(parent.width - 48, 420)
-
-                Label {
+                BusyIndicator {
                     Layout.alignment: Qt.AlignHCenter
-                    text: backend.storeLoading ? qsTr("Fetching catalog...") : qsTr("Ready to browse mods")
-                    font.pixelSize: 17
-                    font.bold: true
+                    running: backend.storeLoading
                 }
                 Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("Fetching catalog...")
+                    font.pixelSize: 15
                     color: theme.colors.muted || theme.foreground
-                    text: qsTr("Click Refresh to load packages for this game's Thunderstore community or Nexus Mods domain. Dependencies install automatically.")
-                }
-                AccentButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Load catalog now")
-                    highlighted: true
-                    enabled: !backend.storeLoading
-                    onClicked: backend.refreshStore(false)
                 }
             }
         }

@@ -208,7 +208,8 @@ private slots:
         QCOMPARE(games[0].loaderType, QString("Recomp"));
         QCOMPARE(games[1].title, QString("PlateUp!"));
         QCOMPARE(games[1].loaderType, QString("BepInEx"));
-        QCOMPARE(games[1].thunderstoreSlug, QString("plateup"));
+        QVERIFY(games[1].thunderstoreSlug.isEmpty());
+        QCOMPARE(games[1].nexusDomain, QString("plateup"));
         QVERIFY(games[1].isProton);
     }
 
@@ -244,8 +245,9 @@ private slots:
         QVERIFY2(deployer.installFromPath(game, "Default", modA, hintA, nullptr, &err), qPrintable(err));
         QVERIFY2(deployer.installFromPath(game, "Default", modB, hintB, nullptr, &err), qPrintable(err));
 
-        // Conflict should be detected on both mods.
+        // Conflict should be detected on both mods, and state should report unapplied changes.
         const GameModState st = deployer.loadState(game.id);
+        QVERIFY(st.needsDeploy());
         const ProfileEntry *def = st.findProfile("Default");
         QVERIFY(def);
         QCOMPARE(def->mods.size(), 2);
@@ -257,6 +259,7 @@ private slots:
         QVERIFY2(res.ok, qPrintable(res.message));
         QCOMPARE(res.backupsCreated, 1);
         QCOMPARE(res.conflictsResolved, 1);
+        QVERIFY(!deployer.loadState(game.id).needsDeploy());
 
         QFile deployedHero(gameDir + "/Data/Textures/hero.txt");
         QVERIFY(deployedHero.open(QIODevice::ReadOnly));
@@ -370,6 +373,29 @@ private slots:
         QCOMPARE(chain[0].fullName, QString("denikson-BepInExPack"));
         QCOMPARE(chain[1].fullName, QString("dev-CoreLib"));
         QCOMPARE(chain[2].fullName, QString("auxxed-AwesomeMod"));
+
+        // Verify 503 "No cache available" is classified cleanly and mod managers are filtered out.
+        QVERIFY(StoreClient::isUnavailableCommunityError(503, "{\"error\": \"No cache available\"}"));
+        QVERIFY(StoreClient::isUnavailableCommunityError(404, ""));
+        QVERIFY(!StoreClient::isUnavailableCommunityError(200, "[]"));
+
+        QList<StorePackage> withMgr = catalog;
+        StorePackage mgr;
+        mgr.fullName = "ebkr-r2modman";
+        mgr.name = "r2modman";
+        mgr.downloads = 9999999;
+        withMgr.append(mgr);
+        const QList<StorePackage> filtered = StoreClient::filterAndSort(withMgr, "", "downloads");
+        QCOMPARE(filtered.size(), 3);
+
+        QString nextLink;
+        const QByteArray commJson =
+            "{\"pagination\":{\"next_link\":\"https://thunderstore.io/next\"},"
+            "\"results\":[{\"identifier\":\"palworld\",\"name\":\"Palworld\"}]}";
+        const QList<ThunderstoreCommunity> comms = StoreClient::parseThunderstoreCommunities(commJson, &nextLink);
+        QCOMPARE(comms.size(), 1);
+        QCOMPARE(comms[0].identifier, QString("palworld"));
+        QCOMPARE(nextLink, QString("https://thunderstore.io/next"));
     }
 
     void configEditorParsesAndSavesPreservingComments() {

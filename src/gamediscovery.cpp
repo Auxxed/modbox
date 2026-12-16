@@ -23,20 +23,22 @@ struct KnownGameInfo {
 };
 
 const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
+    // Only include verified live Thunderstore community slugs so Browse never hits 503s.
     static const QHash<QString, KnownGameInfo> map = {
         {"1966720", {"lethal-company", "lethalcompany", "BepInEx"}},
         {"632360", {"riskofrain2", "riskofrain2", "BepInEx"}},
         {"892970", {"valheim", "valheim", "BepInEx"}},
-        {"1623730", {"palworld", "palworld", "UE4SS"}},
-        {"1599600", {"plateup", "plateup", "BepInEx"}},
-        {"1794680", {"vampire-survivors", "vampiresurvivors", "BepInEx"}},
+        {"1623730", {"palworld", "palworld", "UnrealPak"}},
+        {"1599600", {"", "plateup", "BepInEx"}},
+        {"1794680", {"", "vampiresurvivors", "BepInEx"}},
         {"1627720", {"", "liesofp", "UnrealPak"}},
         {"2881650", {"content-warning", "contentwarning", "BepInEx"}},
         {"3241660", {"repo", "repo", "BepInEx"}},
         {"1366540", {"dyson-sphere-program", "dysonsphereprogram", "BepInEx"}},
         {"264710", {"subnautica", "subnautica", "BepInEx"}},
         {"493520", {"gtfo", "gtfo", "BepInEx"}},
-        {"367520", {"hollow-knight", "hollowknight", "BepInEx"}},
+        {"367520", {"", "hollowknight", "BepInEx"}},
+        {"1030300", {"hollow-knight-silksong", "hollowknightsilksong", "BepInEx"}},
         {"1229490", {"ultrakill", "ultrakill", "BepInEx"}},
         {"1557740", {"rounds", "rounds", "BepInEx"}},
         {"794260", {"outward", "outward", "BepInEx"}},
@@ -52,7 +54,7 @@ const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
         {"1245620", {"", "eldenring", "ASI/DLL"}},
         {"1942280", {"brotato", "brotato", "Generic"}},
         {"1092790", {"inscryption", "inscryption", "BepInEx"}},
-        {"646570", {"slay-the-spire", "slaythespire", "Generic"}},
+        {"646570", {"", "slaythespire", "Generic"}},
         {"2694490", {"", "pathofexile2", "Generic"}},
         {"1422450", {"", "deadlock", "Generic"}},
     };
@@ -64,9 +66,9 @@ const QHash<QString, KnownGameInfo> &knownByNormalizedTitle() {
         {"lethalcompany", {"lethal-company", "lethalcompany", "BepInEx"}},
         {"riskofrain2", {"riskofrain2", "riskofrain2", "BepInEx"}},
         {"valheim", {"valheim", "valheim", "BepInEx"}},
-        {"palworld", {"palworld", "palworld", "UE4SS"}},
-        {"plateup", {"plateup", "plateup", "BepInEx"}},
-        {"vampiresurvivors", {"vampire-survivors", "vampiresurvivors", "BepInEx"}},
+        {"palworld", {"palworld", "palworld", "UnrealPak"}},
+        {"plateup", {"", "plateup", "BepInEx"}},
+        {"vampiresurvivors", {"", "vampiresurvivors", "BepInEx"}},
         {"liesofp", {"", "liesofp", "UnrealPak"}},
         {"thewitcher3", {"", "witcher3", "REDengine"}},
         {"witcher3", {"", "witcher3", "REDengine"}},
@@ -106,6 +108,117 @@ QString findProtonPrefix(const QStringList &steamLibraries, const QString &appId
             return pfx;
     }
     return {};
+}
+
+QString parseLutrisYamlField(const QString &yamlPath, const QString &fieldName) {
+    QFile f(yamlPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    const QRegularExpression re(QStringLiteral("^\\s*%1:\\s*(.+)$").arg(QRegularExpression::escape(fieldName)),
+                                QRegularExpression::MultilineOption);
+    const QRegularExpressionMatch m = re.match(QString::fromUtf8(f.readAll()));
+    if (!m.hasMatch())
+        return {};
+    QString val = m.captured(1).trimmed();
+    if ((val.startsWith('\'') && val.endsWith('\'')) || (val.startsWith('"') && val.endsWith('"')))
+        val = val.mid(1, val.size() - 2);
+    return val;
+}
+
+QString resolveGameRootFromExeDir(const QString &exeDir) {
+    QDir d(exeDir);
+    if (!d.exists())
+        return exeDir;
+    // Walk up past Binaries/Win64 or bin/x64 or platform/steam if parent contains Engine/ or Content/Paks.
+    QDir probe = d;
+    for (int depth = 0; depth < 3; ++depth) {
+        if (probe.exists("Engine") || probe.exists("BepInEx") || probe.exists("r6") || probe.exists("bin"))
+            return QDir::cleanPath(probe.absolutePath());
+        if (!probe.cdUp())
+            break;
+    }
+    return QDir::cleanPath(exeDir);
+}
+
+QString findLutrisYaml(const QString &lutrisDbPath, const QString &configPath) {
+    if (configPath.isEmpty())
+        return {};
+    const QString dbDir = QFileInfo(lutrisDbPath).absolutePath();
+    const QStringList candidates = {
+        dbDir + "/games/" + configPath + ".yml",
+        QDir::homePath() + "/.local/share/lutris/games/" + configPath + ".yml",
+        QDir::homePath() + "/.config/lutris/games/" + configPath + ".yml",
+    };
+    for (const QString &c : candidates) {
+        if (QFileInfo::exists(c))
+            return c;
+    }
+    return {};
+}
+
+QList<GameEntry> scanSteamShortcutsVdf(const QString &steamRoot, const QStringList &libraries) {
+    QList<GameEntry> results;
+    QDir userdata(steamRoot + "/userdata");
+    if (!userdata.exists())
+        return results;
+
+    for (const QString &uid : userdata.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        QFile f(userdata.filePath(uid + "/config/shortcuts.vdf"));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray raw = f.readAll();
+        // Binary VDF stores string fields as 0x01 <Key>\0 <Value>\0.
+        auto extractAll = [&](const QByteArray &keyLower) {
+            QStringList vals;
+            int pos = 0;
+            while (pos < raw.size()) {
+                const int idx = raw.indexOf('\x01', pos);
+                if (idx < 0)
+                    break;
+                const int keyEnd = raw.indexOf('\x00', idx + 1);
+                if (keyEnd < 0)
+                    break;
+                const QByteArray key = raw.mid(idx + 1, keyEnd - idx - 1).toLower();
+                const int valEnd = raw.indexOf('\x00', keyEnd + 1);
+                if (valEnd < 0)
+                    break;
+                if (key == keyLower)
+                    vals << QString::fromUtf8(raw.mid(keyEnd + 1, valEnd - keyEnd - 1));
+                pos = valEnd + 1;
+            }
+            return vals;
+        };
+
+        const QStringList names = extractAll("appname");
+        const QStringList dirs = extractAll("startdir");
+        const QStringList exes = extractAll("exe");
+        const int count = std::min(names.size(), std::min(dirs.size(), exes.size()));
+        for (int i = 0; i < count; ++i) {
+            QString title = names[i].trimmed();
+            QString startDir = dirs[i].trimmed();
+            QString exe = exes[i].trimmed();
+            startDir.remove('"');
+            exe.remove('"');
+            if (title.isEmpty())
+                continue;
+            QString installDir = QDir(startDir).exists() ? startDir : QFileInfo(exe).absolutePath();
+            installDir = resolveGameRootFromExeDir(installDir);
+            if (installDir.isEmpty() || !QDir(installDir).exists())
+                continue;
+
+            GameEntry g;
+            g.id = GameDiscovery::makeGameId("steam-shortcut", title);
+            g.title = title;
+            g.source = QStringLiteral("Steam");
+            g.installPath = installDir;
+            g.executable = exe;
+            g.isProton = exe.endsWith(".exe", Qt::CaseInsensitive);
+            Q_UNUSED(libraries);
+            GameDiscovery::enrichMetadata(&g);
+            results.append(g);
+        }
+    }
+    return results;
 }
 
 QString slugify(const QString &input) {
@@ -323,6 +436,7 @@ QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
             results.append(game);
         }
     }
+    results.append(scanSteamShortcutsVdf(steamRoot, libraries));
     return results;
 }
 
@@ -372,7 +486,7 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                     game.title = title;
                     game.source = isAbsoluteShortcut ? QStringLiteral("Omakade") : QStringLiteral("Steam");
                     game.appId = appId;
-                    game.installPath = fullPath;
+                    game.installPath = resolveGameRootFromExeDir(fullPath);
                     game.coverPath = coverPath;
                     game.protonPrefix = findProtonPrefix(steamLibs, appId);
                     game.isProton = !game.protonPrefix.isEmpty();
@@ -400,7 +514,7 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                 }
             }
 
-            // Lutris games tracked by Omakade
+            // Lutris games tracked by Omakade (with direct directory)
             if (q.exec("SELECT slug, name, directory, cover_path FROM lutris_games WHERE hidden = 0")) {
                 while (q.next()) {
                     const QString slug = q.value(0).toString();
@@ -412,8 +526,98 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                     game.id = makeGameId("lutris", slug.isEmpty() ? name : slug);
                     game.title = name;
                     game.source = QStringLiteral("Lutris");
-                    game.installPath = dir;
+                    game.installPath = resolveGameRootFromExeDir(dir);
                     game.coverPath = q.value(3).toString();
+                    game.customLaunchCommand = slug.isEmpty() ? QString() : QStringLiteral("lutris lutris:rungame/") + slug;
+                    enrichMetadata(&game);
+                    results.append(game);
+                }
+            }
+
+            // Epic Games tracked by Omakade
+            if (q.exec("SELECT game_id, record FROM epic_games WHERE hidden = 0")) {
+                while (q.next()) {
+                    const QString gameId = q.value(0).toString();
+                    const QJsonObject rec = QJsonDocument::fromJson(q.value(1).toString().toUtf8()).object();
+                    QString dir = QDir::cleanPath(rec.value("directory").toString());
+                    if (dir.isEmpty() || !QDir(dir).exists()) {
+                        const QString fallback = QDir::homePath() + "/Games/" + gameId;
+                        if (QDir(fallback).exists())
+                            dir = fallback;
+                    }
+                    if (gameId.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
+                        continue;
+                    GameEntry game;
+                    game.id = makeGameId("epic", gameId);
+                    game.title = rec.value("title").toString(gameId);
+                    game.source = QStringLiteral("Epic");
+                    game.installPath = resolveGameRootFromExeDir(dir);
+                    game.coverPath = rec.value("coverPath").toString();
+                    enrichMetadata(&game);
+                    results.append(game);
+                }
+            }
+
+            // Nintendo Switch games (Ryujinx & Lichii) tracked by Omakade
+            auto addSwitchGame = [&](const QString &sourceName, const QString &name, const QString &romPath,
+                                     const QString &titleId, const QString &coverPath) {
+                if (name.isEmpty())
+                    return;
+                QString modTarget;
+                if (!titleId.isEmpty() && QDir(QDir::homePath() + "/.config/Ryujinx").exists()) {
+                    modTarget = QDir::homePath() + "/.config/Ryujinx/mods/contents/" + titleId.toLower();
+                    QDir().mkpath(modTarget);
+                } else if (!romPath.isEmpty() && QFileInfo::exists(romPath)) {
+                    modTarget = QFileInfo(romPath).absolutePath();
+                } else {
+                    return;
+                }
+                GameEntry game;
+                game.id = makeGameId("switch", titleId.isEmpty() ? name : titleId);
+                game.title = name;
+                game.source = sourceName;
+                game.installPath = modTarget;
+                game.coverPath = coverPath;
+                game.loaderType = QStringLiteral("SwitchMod");
+                enrichMetadata(&game);
+                results.append(game);
+            };
+
+            if (q.exec("SELECT name, path, title_id, cover_path FROM ryujinx_games WHERE hidden = 0")) {
+                while (q.next()) {
+                    addSwitchGame(QStringLiteral("Ryujinx"), q.value(0).toString(), q.value(1).toString(),
+                                  q.value(2).toString(), q.value(3).toString());
+                }
+            }
+            if (q.exec("SELECT name, path, title_id, cover_path FROM lichii_games WHERE hidden = 0")) {
+                while (q.next()) {
+                    addSwitchGame(QStringLiteral("Switch"), q.value(0).toString(), q.value(1).toString(),
+                                  q.value(2).toString(), q.value(3).toString());
+                }
+            }
+
+            // PlayStation 2 games (PCSX2) tracked by Omakade (HD texture packs & patches)
+            if (q.exec("SELECT name, path, serial, cover_path FROM pcsx2_games WHERE hidden = 0")) {
+                while (q.next()) {
+                    const QString name = q.value(0).toString();
+                    const QString romPath = q.value(1).toString();
+                    const QString serial = q.value(2).toString();
+                    if (name.isEmpty() || (!QFileInfo::exists(romPath) && serial.isEmpty()))
+                        continue;
+                    QString modTarget;
+                    if (!serial.isEmpty() && QDir(QDir::homePath() + "/.config/PCSX2").exists()) {
+                        modTarget = QDir::homePath() + "/.config/PCSX2/textures/" + serial;
+                        QDir().mkpath(modTarget);
+                    } else {
+                        modTarget = QFileInfo(romPath).absolutePath();
+                    }
+                    GameEntry game;
+                    game.id = makeGameId("pcsx2", serial.isEmpty() ? name : serial);
+                    game.title = name;
+                    game.source = QStringLiteral("PCSX2");
+                    game.installPath = modTarget;
+                    game.coverPath = q.value(3).toString();
+                    game.loaderType = QStringLiteral("Emulator");
                     enrichMetadata(&game);
                     results.append(game);
                 }
@@ -464,19 +668,36 @@ QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath) {
         db.setConnectOptions("QSQLITE_OPEN_READONLY");
         if (db.open()) {
             QSqlQuery q(db);
-            if (q.exec("SELECT slug, name, directory, runner FROM games WHERE installed = 1")) {
+            if (q.exec("SELECT slug, name, directory, runner, configpath FROM games WHERE installed = 1")) {
                 while (q.next()) {
                     const QString slug = q.value(0).toString();
                     const QString name = q.value(1).toString();
-                    const QString dir = QDir::cleanPath(q.value(2).toString());
+                    QString dir = QDir::cleanPath(q.value(2).toString());
+                    const QString runner = q.value(3).toString();
+                    const QString configPath = q.value(4).toString();
+
+                    QString exePath;
+                    QString winePrefix;
+                    const QString yamlPath = findLutrisYaml(dbPath, configPath);
+                    if (!yamlPath.isEmpty()) {
+                        exePath = parseLutrisYamlField(yamlPath, "exe");
+                        winePrefix = parseLutrisYamlField(yamlPath, "prefix");
+                        if (dir.isEmpty() && !exePath.isEmpty())
+                            dir = QFileInfo(exePath).absolutePath();
+                    }
+
                     if (name.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
                         continue;
+
                     GameEntry game;
                     game.id = makeGameId("lutris", slug.isEmpty() ? name : slug);
                     game.title = name;
                     game.source = QStringLiteral("Lutris");
-                    game.installPath = dir;
-                    game.isProton = q.value(3).toString().contains("wine", Qt::CaseInsensitive);
+                    game.installPath = resolveGameRootFromExeDir(dir);
+                    game.executable = exePath;
+                    game.protonPrefix = (!winePrefix.isEmpty() && QDir(winePrefix).exists()) ? winePrefix : QString();
+                    game.isProton = runner.contains("wine", Qt::CaseInsensitive) || !game.protonPrefix.isEmpty();
+                    game.customLaunchCommand = slug.isEmpty() ? QString() : QStringLiteral("lutris lutris:rungame/") + slug;
                     enrichMetadata(&game);
                     results.append(game);
                 }

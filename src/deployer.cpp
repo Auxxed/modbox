@@ -101,6 +101,44 @@ const ProfileEntry *GameModState::findProfile(const QString &name) const {
     return nullptr;
 }
 
+QString GameModState::profileFingerprint(const ProfileEntry &profile) {
+    if (profile.isVanilla)
+        return QStringLiteral("vanilla");
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    h.addData(profile.name.toUtf8());
+    QList<ModEntry> sorted = profile.mods;
+    std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
+        return a.priority < b.priority;
+    });
+    for (const ModEntry &m : sorted) {
+        h.addData("|");
+        h.addData(m.id.toUtf8());
+        h.addData(m.enabled ? ":1:" : ":0:");
+        h.addData(QByteArray::number(m.priority));
+        h.addData(m.version.toUtf8());
+    }
+    return QString::fromLatin1(h.result().toHex().left(16));
+}
+
+bool GameModState::needsDeploy() const {
+    const ProfileEntry *active = findProfile(activeProfile);
+    if (!active)
+        return false;
+    if (deployedProfile.isEmpty()) {
+        // Fresh game with zero enabled mods doesn't need an action yet.
+        if (active->isVanilla)
+            return false;
+        for (const ModEntry &m : active->mods) {
+            if (m.enabled)
+                return true;
+        }
+        return false;
+    }
+    if (deployedProfile != activeProfile)
+        return true;
+    return deployedFingerprint != profileFingerprint(*active);
+}
+
 QJsonObject GameModState::toJson() const {
     QJsonArray profArr;
     for (const ProfileEntry &p : profiles)
@@ -109,6 +147,7 @@ QJsonObject GameModState::toJson() const {
         {"gameId", gameId},
         {"activeProfile", activeProfile},
         {"deployedProfile", deployedProfile},
+        {"deployedFingerprint", deployedFingerprint},
         {"thunderstoreSlugOverride", thunderstoreSlugOverride},
         {"nexusDomainOverride", nexusDomainOverride},
         {"loaderTypeOverride", loaderTypeOverride},
@@ -122,6 +161,7 @@ GameModState GameModState::fromJson(const QJsonObject &obj) {
     s.gameId = obj.value("gameId").toString();
     s.activeProfile = obj.value("activeProfile").toString("Default");
     s.deployedProfile = obj.value("deployedProfile").toString();
+    s.deployedFingerprint = obj.value("deployedFingerprint").toString();
     s.thunderstoreSlugOverride = obj.value("thunderstoreSlugOverride").toString();
     s.nexusDomainOverride = obj.value("nexusDomainOverride").toString();
     s.loaderTypeOverride = obj.value("loaderTypeOverride").toString();
@@ -530,6 +570,17 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    if (game.loaderType == "SwitchMod") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("switch_mod");
+        for (const QString &f : stagedFiles) {
+            if (isMetadataBoilerplateFile(f))
+                continue;
+            map.insert(f, modId + "/" + f);
+        }
+        return map;
+    }
+
     if (detectedKindOut)
         *detectedKindOut = QStringLiteral("root");
     for (const QString &f : stagedFiles) {
@@ -807,6 +858,7 @@ DeployResult Deployer::undeploy(const GameEntry &game, bool unpatchProton) const
 
     GameModState state = loadState(game.id);
     state.deployedProfile.clear();
+    state.deployedFingerprint.clear();
     saveState(state);
 
     res.ok = true;
@@ -839,6 +891,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         if (autoPatchProton && !game.protonPrefix.isEmpty())
             ProtonBridge::unpatchUserReg(game.protonPrefix + "/user.reg");
         state.deployedProfile = profile->name;
+        state.deployedFingerprint = GameModState::profileFingerprint(*profile);
         saveState(state);
         res.ok = true;
         res.message = QStringLiteral("Switched to clean Vanilla profile.");
@@ -937,6 +990,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         ProtonBridge::patchUserReg(proton.userRegPath, proton.effectiveOverrides);
 
     state.deployedProfile = profile->name;
+    state.deployedFingerprint = GameModState::profileFingerprint(*profile);
     saveState(state);
 
     res.ok = true;

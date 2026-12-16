@@ -17,6 +17,19 @@
 #include <algorithm>
 #include <memory>
 
+namespace {
+
+bool isModManagerPackage(const StorePackage &pkg) {
+    static const QSet<QString> managers = {
+        "ebkr-r2modman",
+        "ebkr-r2modmanplus",
+        "kesomannen-galemodmanager",
+    };
+    return managers.contains(pkg.fullName.toLower());
+}
+
+} // namespace
+
 StoreClient::StoreClient(const QString &cacheRoot, QObject *parent)
     : QObject(parent),
       m_cacheRoot(cacheRoot.isEmpty()
@@ -31,11 +44,35 @@ QString StoreClient::stripVersionFromDepString(const QString &depString) {
     const int lastDash = trimmed.lastIndexOf('-');
     if (lastDash <= 0)
         return trimmed;
-    // Thunderstore format is Owner-PackageName-Major.Minor.Patch
     const QString suffix = trimmed.mid(lastDash + 1);
     if (!suffix.isEmpty() && suffix[0].isDigit())
         return trimmed.left(lastDash);
     return trimmed;
+}
+
+bool StoreClient::isUnavailableCommunityError(int httpStatus, const QByteArray &body) {
+    if (httpStatus == 404 || httpStatus == 503)
+        return true;
+    const QByteArray lower = body.toLower();
+    return lower.contains("no cache available") || lower.contains("not found");
+}
+
+QList<ThunderstoreCommunity> StoreClient::parseThunderstoreCommunities(const QByteArray &jsonBytes,
+                                                                       QString *nextLinkOut) {
+    QList<ThunderstoreCommunity> out;
+    const QJsonObject obj = QJsonDocument::fromJson(jsonBytes).object();
+    if (nextLinkOut)
+        *nextLinkOut = obj.value("pagination").toObject().value("next_link").toString();
+
+    for (const QJsonValue &val : obj.value("results").toArray()) {
+        const QJsonObject c = val.toObject();
+        ThunderstoreCommunity item;
+        item.identifier = c.value("identifier").toString();
+        item.name = c.value("name").toString();
+        if (!item.identifier.isEmpty() && !item.name.isEmpty())
+            out.append(item);
+    }
+    return out;
 }
 
 QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &jsonBytes) {
@@ -145,11 +182,14 @@ QList<StorePackage> StoreClient::resolveDependencies(const QList<StorePackage> &
 QList<StorePackage> StoreClient::filterAndSort(const QList<StorePackage> &catalog,
                                                const QString &query,
                                                const QString &sortBy,
-                                               bool hideDeprecated) {
+                                               bool hideDeprecated,
+                                               bool hideModManagers) {
     const QString needle = query.trimmed().toLower();
     QList<StorePackage> filtered;
     for (const StorePackage &pkg : catalog) {
         if (hideDeprecated && pkg.deprecated)
+            continue;
+        if (hideModManagers && needle.isEmpty() && isModManagerPackage(pkg))
             continue;
         if (!needle.isEmpty()) {
             const bool match = pkg.name.toLower().contains(needle)
@@ -178,10 +218,72 @@ QList<StorePackage> StoreClient::filterAndSort(const QList<StorePackage> &catalo
     return filtered;
 }
 
+void StoreClient::fetchThunderstoreCommunities(bool forceRefresh) {
+    const QString cachePath = m_cacheRoot + "/thunderstore-communities.json";
+    if (!forceRefresh) {
+        QFileInfo fi(cachePath);
+        if (fi.exists() && fi.lastModified().secsTo(QDateTime::currentDateTime()) < 86400) {
+            QFile cached(cachePath);
+            if (cached.open(QIODevice::ReadOnly)) {
+                QList<ThunderstoreCommunity> items;
+                for (const QJsonValue &v : QJsonDocument::fromJson(cached.readAll()).array()) {
+                    const QJsonObject o = v.toObject();
+                    items.append({o.value("identifier").toString(), o.value("name").toString()});
+                }
+                if (!items.isEmpty()) {
+                    emit communitiesReady(items);
+                    return;
+                }
+            }
+        }
+    }
+    fetchCommunitiesPage(QUrl("https://thunderstore.io/api/experimental/community/"), {}, 8);
+}
+
+void StoreClient::fetchCommunitiesPage(const QUrl &url, QList<ThunderstoreCommunity> accumulated, int pagesLeft) {
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1 (Omarchy Linux)").arg(MODBOX_VERSION));
+    req.setTransferTimeout(15000);
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, accumulated, pagesLeft, locker]() mutable {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            if (!accumulated.isEmpty())
+                emit communitiesReady(accumulated);
+            return;
+        }
+        QString nextLink;
+        accumulated.append(parseThunderstoreCommunities(reply->readAll(), &nextLink));
+        if (!nextLink.isEmpty() && pagesLeft > 1) {
+            fetchCommunitiesPage(QUrl(nextLink), accumulated, pagesLeft - 1);
+            return;
+        }
+        std::sort(accumulated.begin(), accumulated.end(), [](const ThunderstoreCommunity &a, const ThunderstoreCommunity &b) {
+            return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+        });
+
+        QJsonArray arr;
+        for (const ThunderstoreCommunity &c : accumulated)
+            arr.append(QJsonObject{{"identifier", c.identifier}, {"name", c.name}});
+        const QString cachePath = m_cacheRoot + "/thunderstore-communities.json";
+        QDir().mkpath(QFileInfo(cachePath).absolutePath());
+        QSaveFile out(cachePath);
+        out.setDirectWriteFallback(false);
+        if (out.open(QIODevice::WriteOnly)) {
+            out.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+            out.commit();
+        }
+        emit communitiesReady(accumulated);
+    });
+}
+
 void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool forceRefresh) {
     const QString slug = communitySlug.trimmed().toLower();
     if (slug.isEmpty()) {
-        emit catalogError(QStringLiteral("thunderstore"), QStringLiteral("No Thunderstore community configured for this game."));
+        emit catalogUnavailable(QStringLiteral("thunderstore"), QString(),
+                                QStringLiteral("This game doesn't have a Thunderstore community linked yet."));
         return;
     }
 
@@ -206,12 +308,31 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
     QNetworkReply *reply = m_nam.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, slug, cachePath, locker]() {
         reply->deleteLater();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray payload = reply->readAll();
+
         if (reply->error() != QNetworkReply::NoError) {
+            if (isUnavailableCommunityError(httpStatus, payload)) {
+                emit catalogUnavailable(
+                    QStringLiteral("thunderstore"),
+                    slug,
+                    QStringLiteral("Thunderstore doesn't have an active mod catalog for '%1'. Use Nexus Mods, Steam Workshop, or drag-and-drop a downloaded mod instead.").arg(slug));
+                return;
+            }
             emit catalogError(QStringLiteral("thunderstore"),
-                              QStringLiteral("Thunderstore request failed: ") + reply->errorString());
+                              QStringLiteral("Could not reach Thunderstore right now (%1). Check your connection or install a local archive.").arg(reply->errorString()));
             return;
         }
-        const QByteArray payload = reply->readAll();
+
+        const QList<StorePackage> parsed = parseThunderstoreCatalog(payload);
+        if (parsed.isEmpty()) {
+            emit catalogUnavailable(
+                QStringLiteral("thunderstore"),
+                slug,
+                QStringLiteral("No mods are currently listed in the '%1' Thunderstore community.").arg(slug));
+            return;
+        }
+
         QDir().mkpath(QFileInfo(cachePath).absolutePath());
         QSaveFile out(cachePath);
         out.setDirectWriteFallback(false);
@@ -219,18 +340,20 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
             out.write(payload);
             out.commit();
         }
-        emit catalogReady(QStringLiteral("thunderstore"), slug, parseThunderstoreCatalog(payload));
+        emit catalogReady(QStringLiteral("thunderstore"), slug, parsed);
     });
 }
 
 void StoreClient::fetchNexusTrending(const QString &nexusDomain, const QString &apiKey) {
     const QString domain = nexusDomain.trimmed().toLower();
     if (domain.isEmpty()) {
-        emit catalogError(QStringLiteral("nexus"), QStringLiteral("No Nexus Mods domain configured for this game."));
+        emit catalogUnavailable(QStringLiteral("nexus"), QString(),
+                                QStringLiteral("Set a Nexus Mods game domain in Config & Proton to browse Nexus Mods here."));
         return;
     }
     if (apiKey.trimmed().isEmpty()) {
-        emit catalogError(QStringLiteral("nexus"), QStringLiteral("Add a Nexus Mods API key in Settings to browse Nexus."));
+        emit catalogUnavailable(QStringLiteral("nexus"), domain,
+                                QStringLiteral("Add your free Nexus Mods personal API key in Config & Proton — or click Open on Nexus Mods to download and drop mods directly into Modbox."));
         return;
     }
 
@@ -244,12 +367,24 @@ void StoreClient::fetchNexusTrending(const QString &nexusDomain, const QString &
     QNetworkReply *reply = m_nam.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, domain, locker]() {
         reply->deleteLater();
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
+            if (httpStatus == 401 || httpStatus == 403) {
+                emit catalogUnavailable(QStringLiteral("nexus"), domain,
+                                        QStringLiteral("Nexus Mods rejected the API key. Double-check it in Config & Proton, or open Nexus in your browser."));
+                return;
+            }
+            if (isUnavailableCommunityError(httpStatus, body)) {
+                emit catalogUnavailable(QStringLiteral("nexus"), domain,
+                                        QStringLiteral("No Nexus Mods page found for '%1'.").arg(domain));
+                return;
+            }
             emit catalogError(QStringLiteral("nexus"),
-                              QStringLiteral("Nexus Mods request failed: ") + reply->errorString());
+                              QStringLiteral("Could not reach Nexus Mods right now (%1).").arg(reply->errorString()));
             return;
         }
-        emit catalogReady(QStringLiteral("nexus"), domain, parseNexusCatalog(reply->readAll(), domain));
+        emit catalogReady(QStringLiteral("nexus"), domain, parseNexusCatalog(body, domain));
     });
 }
 

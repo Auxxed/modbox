@@ -10,6 +10,7 @@ struct GameModState {
     QString gameId;
     QString activeProfile = QStringLiteral("Default");
     QString deployedProfile;
+    QString deployedFingerprint;
     QString thunderstoreSlugOverride;
     QString nexusDomainOverride;
     QString loaderTypeOverride;
@@ -18,6 +19,8 @@ struct GameModState {
 
     ProfileEntry *findProfile(const QString &name);
     const ProfileEntry *findProfile(const QString &name) const;
+    static QString profileFingerprint(const ProfileEntry &profile);
+    bool needsDeploy() const;
     QJsonObject toJson() const;
     static GameModState fromJson(const QJsonObject &obj);
 };

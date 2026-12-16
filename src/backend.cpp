@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QDir>
 #include <QEventLoopLocker>
 #include <QFile>
@@ -11,11 +12,13 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QUrl>
+#include <QUrlQuery>
 #include <algorithm>
 #include <memory>
 
@@ -31,18 +34,38 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
     m_settingsPath = m_deployer.dataRoot() + "/settings.json";
     loadSettings();
 
+    connect(&m_store, &StoreClient::communitiesReady, this,
+            [this](const QList<ThunderstoreCommunity> &communities) {
+                m_communities = communities;
+                emit communitiesChanged();
+            });
+
     connect(&m_store, &StoreClient::catalogReady, this,
             [this](const QString &source, const QString &, const QList<StorePackage> &packages) {
                 m_storeLoading = false;
+                m_storeUnavailable = false;
+                m_storeUnavailableReason.clear();
                 m_rawCatalog = packages;
-                m_storeStatus = tr("%1 packages loaded from %2").arg(packages.size()).arg(source);
+                m_storeStatus = tr("%1 mods available on %2").arg(packages.size()).arg(source);
+                emit storeChanged();
+            });
+
+    connect(&m_store, &StoreClient::catalogUnavailable, this,
+            [this](const QString &, const QString &, const QString &reason) {
+                m_storeLoading = false;
+                m_storeUnavailable = true;
+                m_storeUnavailableReason = reason;
+                m_rawCatalog.clear();
+                m_storeStatus.clear();
                 emit storeChanged();
             });
 
     connect(&m_store, &StoreClient::catalogError, this, [this](const QString &, const QString &message) {
         m_storeLoading = false;
+        m_storeUnavailable = true;
+        m_storeUnavailableReason = message;
         m_rawCatalog.clear();
-        m_storeStatus = message;
+        m_storeStatus.clear();
         emit storeChanged();
     });
 
@@ -213,6 +236,10 @@ QString Backend::deployedProfile() const {
     return m_currentState.deployedProfile;
 }
 
+bool Backend::needsDeploy() const {
+    return m_currentState.needsDeploy();
+}
+
 QVariantList Backend::mods() const {
     QVariantList out;
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
@@ -222,8 +249,20 @@ QVariantList Backend::mods() const {
     std::sort(sorted.begin(), sorted.end(), [](const ModEntry &a, const ModEntry &b) {
         return a.priority < b.priority;
     });
-    for (const ModEntry &m : sorted)
-        out.append(m.toVariantMap());
+    auto friendlyKind = [](const QString &k) {
+        if (k == "unreal_pak") return QStringLiteral("Unreal .pak");
+        if (k == "bepinex") return QStringLiteral("BepInEx");
+        if (k == "ue4ss") return QStringLiteral("UE4SS");
+        if (k == "asi_dll") return QStringLiteral("DLL / ASI");
+        if (k == "recomp") return QStringLiteral("Recomp");
+        if (k == "switch_mod") return QStringLiteral("Switch Mod");
+        return QStringLiteral("Game Root");
+    };
+    for (const ModEntry &m : sorted) {
+        QVariantMap map = m.toVariantMap();
+        map.insert("kindLabel", friendlyKind(m.installKind));
+        out.append(map);
+    }
     return out;
 }
 
@@ -256,6 +295,30 @@ QVariantList Backend::configFields() const {
     return out;
 }
 
+QVariantList Backend::thunderstoreCommunities() const {
+    const QString needle = m_communityFilter.trimmed().toLower();
+    QVariantList out;
+    int count = 0;
+    for (const ThunderstoreCommunity &c : m_communities) {
+        if (!needle.isEmpty()
+            && !c.name.toLower().contains(needle)
+            && !c.identifier.toLower().contains(needle)) {
+            continue;
+        }
+        out.append(c.toVariantMap());
+        if (++count >= 40)
+            break;
+    }
+    return out;
+}
+
+void Backend::setCommunityFilter(const QString &filter) {
+    if (m_communityFilter == filter)
+        return;
+    m_communityFilter = filter;
+    emit communitiesChanged();
+}
+
 void Backend::setSelectedGameIndex(int index) {
     const QList<GameEntry> list = filteredGames();
     if (list.isEmpty()) {
@@ -271,6 +334,8 @@ void Backend::setSelectedGameIndex(int index) {
     m_selectedGameIndex = clamped;
     m_rawCatalog.clear();
     m_storeStatus.clear();
+    m_storeUnavailable = false;
+    m_storeUnavailableReason.clear();
     reloadCurrentGameState();
     emit selectionChanged();
     emit storeChanged();
@@ -293,6 +358,8 @@ void Backend::setStoreSource(const QString &source) {
     m_storeSource = source;
     m_rawCatalog.clear();
     m_storeStatus.clear();
+    m_storeUnavailable = false;
+    m_storeUnavailableReason.clear();
     emit storeChanged();
 }
 
@@ -711,12 +778,167 @@ void Backend::refreshStore(bool forceRefresh) {
     if (!g)
         return;
     m_storeLoading = true;
+    m_storeUnavailable = false;
+    m_storeUnavailableReason.clear();
     m_storeStatus = tr("Loading catalog...");
     emit storeChanged();
     if (m_storeSource == "nexus")
         m_store.fetchNexusTrending(g->nexusDomain, m_nexusApiKey);
     else
         m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, forceRefresh);
+}
+
+void Backend::loadThunderstoreCommunities() {
+    if (m_communities.isEmpty())
+        m_store.fetchThunderstoreCommunities(false);
+}
+
+void Backend::setGameThunderstoreSlug(const QString &slug) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    GameModState st = m_deployer.loadState(g->id);
+    st.thunderstoreSlugOverride = slug.trimmed().toLower();
+    m_deployer.saveState(st);
+    reloadCurrentGameState();
+    m_storeSource = QStringLiteral("thunderstore");
+    refreshStore(false);
+    setStatus(tr("Linked Thunderstore community: %1").arg(st.thunderstoreSlugOverride));
+}
+
+void Backend::openGameFolder() {
+    const GameEntry *g = selectedGame();
+    if (!g || g->installPath.isEmpty())
+        return;
+    QDesktopServices::openUrl(QUrl::fromLocalFile(g->installPath));
+}
+
+void Backend::openNexusPage() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const QString url = !g->nexusDomain.isEmpty()
+                            ? QStringLiteral("https://www.nexusmods.com/%1").arg(g->nexusDomain)
+                            : QStringLiteral("https://www.nexusmods.com/search/?gsearch=%1&gsearchtype=games")
+                                  .arg(QString::fromUtf8(QUrl::toPercentEncoding(g->title)));
+    QDesktopServices::openUrl(QUrl(url));
+}
+
+void Backend::openNexusApiKeysPage() {
+    QDesktopServices::openUrl(QUrl("https://next.nexusmods.com/settings/api-keys"));
+}
+
+void Backend::openSteamWorkshop() {
+    const GameEntry *g = selectedGame();
+    if (!g || g->appId.isEmpty())
+        return;
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://steamcommunity.com/app/%1/workshop/").arg(g->appId)));
+}
+
+void Backend::handleNxmLink(const QString &nxmUrl) {
+    // Format: nxm://<domain>/mods/<modId>/files/<fileId>?key=...&expires=...
+    const QUrl u(nxmUrl.trimmed());
+    if (u.scheme().compare("nxm", Qt::CaseInsensitive) != 0)
+        return;
+
+    const QString domain = u.host().toLower();
+    static const QRegularExpression pathRe(QStringLiteral("^/mods/(\\d+)/files/(\\d+)"));
+    const QRegularExpressionMatch m = pathRe.match(u.path());
+    if (!m.hasMatch()) {
+        setStatus(tr("Unrecognized nxm:// link format."), true);
+        return;
+    }
+    const QString modId = m.captured(1);
+    const QString fileId = m.captured(2);
+
+    // Auto-select matching game if installed.
+    const QList<GameEntry> list = filteredGames();
+    for (int i = 0; i < list.size(); ++i) {
+        if (list[i].nexusDomain.compare(domain, Qt::CaseInsensitive) == 0) {
+            setSelectedGameIndex(i);
+            break;
+        }
+    }
+
+    if (m_nexusApiKey.trimmed().isEmpty()) {
+        setStatus(tr("Add your Nexus Mods API key in Config & Proton to download nxm:// links automatically."), true);
+        return;
+    }
+
+    const QUrlQuery q(u);
+    QUrl apiUrl(QStringLiteral("https://api.nexusmods.com/v1/games/%1/mods/%2/files/%3/download_link.json")
+                    .arg(domain, modId, fileId));
+    QUrlQuery apiQuery;
+    if (q.hasQueryItem("key"))
+        apiQuery.addQueryItem("key", q.queryItemValue("key"));
+    if (q.hasQueryItem("expires"))
+        apiQuery.addQueryItem("expires", q.queryItemValue("expires"));
+    apiUrl.setQuery(apiQuery);
+
+    setBusy(true);
+    setStatus(tr("Resolving Nexus Mods download link..."));
+    QNetworkRequest req(apiUrl);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setRawHeader("apikey", m_nexusApiKey.trimmed().toUtf8());
+    req.setTransferTimeout(15000);
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, domain, modId, fileId, locker]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            setBusy(false);
+            setStatus(tr("Nexus download link failed: %1").arg(reply->errorString()), true);
+            return;
+        }
+        const QJsonArray arr = QJsonDocument::fromJson(reply->readAll()).array();
+        if (arr.isEmpty()) {
+            setBusy(false);
+            setStatus(tr("Nexus returned no download mirrors for this file."), true);
+            return;
+        }
+        const QString dlUrl = arr.first().toObject().value("URI").toString();
+        const QString dest = m_deployer.dataRoot() + "/downloads/nexus-" + domain + "-" + modId + "-" + fileId + ".zip";
+        setStatus(tr("Downloading Nexus mod #%1...").arg(modId));
+        m_store.downloadToFile(dlUrl, dest, {{"kind", "url_mod"}, {"url", dlUrl}});
+    });
+}
+
+void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
+    const GameEntry *g = selectedGame();
+    if (!g || urls.isEmpty())
+        return;
+
+    // If user drops a mod while on Vanilla, automatically switch to Default so it just works!
+    if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
+        m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
+        reloadCurrentGameState();
+    }
+
+    int installedCount = 0;
+    QString lastName;
+    for (const QUrl &u : urls) {
+        const QString path = u.isLocalFile() ? u.toLocalFile() : u.toString();
+        if (path.endsWith(".modbox.zip", Qt::CaseInsensitive) || path.endsWith(".modbox.json", Qt::CaseInsensitive)
+            || path.endsWith(".r2z", Qt::CaseInsensitive)) {
+            importUniversalPack(path);
+            return;
+        }
+        ModEntry installed;
+        QString err;
+        if (m_deployer.installFromPath(*g, m_currentState.activeProfile, path, ModEntry{}, &installed, &err)) {
+            ++installedCount;
+            lastName = installed.name;
+        } else {
+            setStatus(err, true);
+            return;
+        }
+    }
+    reloadCurrentGameState();
+    if (installedCount == 1)
+        setStatus(tr("Added %1 — click Deploy when ready to activate in game.").arg(lastName));
+    else if (installedCount > 1)
+        setStatus(tr("Added %1 mods — click Deploy when ready to activate in game.").arg(installedCount));
 }
 
 void Backend::installStorePackage(const QString &fullName) {
