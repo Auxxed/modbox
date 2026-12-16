@@ -1,11 +1,25 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
-    <file>AccentButton.qml</file>
-    <file>BadgePill.qml</file>
     <file>ModsPage.qml</file>
     <file>BrowsePage.qml</file>
     <file>SettingsSharePage.qml</file>
+    <file>AccentButton.qml</file>
+    <file>AntiCheatWarning.qml</file>
+    <file>AskDialog.qml</file>
+    <file>BadgePill.qml</file>
+    <file>ButtonRow.qml</file>
+    <file>Choice.qml</file>
+    <file>Field.qml</file>
+    <file>FilePicker.qml</file>
+    <file>FittingPage.qml</file>
+    <file>GameRow.qml</file>
+    <file>ListRow.qml</file>
+    <file>PageTab.qml</file>
+    <file>Panel.qml</file>
+    <file>Picture.qml</file>
+    <file>Segments.qml</file>
+    <file>SetupCard.qml</file>
     <file alias="modbox.svg">../share/modbox.svg</file>
     <file>data/thunderstore.json</file>
     <file>i18n/en.json</file>

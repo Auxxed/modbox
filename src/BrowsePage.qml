@@ -7,53 +7,36 @@ Item {
     id: page
     signal openInstallDialog()
 
-    readonly property bool searchFocused: searchField.activeFocus
-    readonly property bool hasDirectStore: (backend.currentGame.thunderstoreSlug || "") !== ""
+    readonly property bool hasThunderstore: (backend.currentGame.thunderstoreSlug || "") !== ""
+    readonly property bool hasNexus: (backend.currentGame.nexusDomain || "") !== ""
+    readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
+    // No mods to offer here: the middle of the page says why.
+    readonly property bool unsupported: backend.setupStep === "unsupported"
+    readonly property bool closed: blocked || unsupported
+    readonly property bool narrow: width < 620
 
-    ColumnLayout {
+    readonly property bool noResults: !closed && !backend.storeLoading && !backend.storeUnavailable
+                                      && backend.storePackages.length === 0 && backend.storeQuery.trim() !== ""
+
+    // 1234567 as 1.2M
+    function shortCount(count) {
+        const n = Number(count || 0)
+        const [part, unit] = n >= 999500 ? [n / 1e6, "M"] : n >= 1000 ? [n / 1e3, "k"] : [n, ""]
+        return part.toLocaleString(Qt.locale(), "f", unit !== "" && part < 99.95 ? 1 : 0) + unit
+    }
+    function fullCount(count) {
+        return Number(count || 0).toLocaleString(Qt.locale(), "f", 0)
+    }
+
+    FittingPage {
         anchors.fill: parent
-        anchors.margins: 20
         spacing: 12
 
-        // 1-Click Mod Setup banner when the game hasn't had its mod loader / Proton configured yet.
-        Rectangle {
+        AntiCheatWarning { Layout.fillWidth: true }
+
+        SetupCard {
             Layout.fillWidth: true
-            visible: Boolean(backend.currentGame.modsAvailable) && !backend.modSetupReady
-            implicitHeight: browseSetupRow.implicitHeight + 20
-            radius: Math.min(4, theme.radius)
-            color: theme.colors.lighter_background || theme.background
-            border.color: theme.accent
-
-            RowLayout {
-                id: browseSetupRow
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 12
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label {
-                        text: qsTr("Set up %1 for mods first").arg(backend.currentGame.title || "")
-                        font.pixelSize: 13
-                        font.bold: true
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 11
-                        color: theme.colors.muted || theme.foreground
-                        text: backend.modSetupSummary
-                    }
-                }
-
-                AccentButton {
-                    text: backend.busy ? qsTr("Setting up...") : qsTr("1-Click Mod Setup")
-                    highlighted: true
-                    enabled: !backend.busy
-                    onClicked: backend.runOneClickSetup()
-                }
-            }
+            visible: wanted && !page.unsupported
         }
 
         // Only a link made by hand can point at another game, so always say so and offer the way back.
@@ -64,72 +47,84 @@ Item {
 
             Label {
                 Layout.fillWidth: true
+                horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
                 text: qsTr("%1 was linked by hand to the Thunderstore page for %2. If that is a different game, unlink it.")
                           .arg(backend.currentGame.title || "").arg(backend.linkedCommunity)
+                textFormat: Text.PlainText
             }
-            Button {
+            AccentButton {
                 objectName: "unlinkButton"
                 text: qsTr("Unlink")
-                Material.roundedScale: theme.radius
                 onClicked: backend.unlinkThunderstore()
             }
         }
 
-        // Search & sort bar — only shown when this game has an in-app 1-click mod catalog
-        RowLayout {
+        // Where to look, what for, and in which order
+        GridLayout {
             Layout.fillWidth: true
-            visible: page.hasDirectStore || backend.storePackages.length > 0
-            spacing: 8
+            visible: !page.closed && (page.hasThunderstore || page.hasNexus)
+            columns: page.narrow ? 1 : 3
+            columnSpacing: 8
+            rowSpacing: 8
 
-            Button {
-                visible: backend.storeSource === "nexus"
-                text: qsTr("Back")
-                Material.roundedScale: theme.radius
-                onClicked: {
-                    backend.storeSource = "thunderstore"
-                    if (page.hasDirectStore)
-                        backend.refreshStore(false)
+            Segments {
+                objectName: "storeSwitch"
+                visible: page.hasThunderstore && page.hasNexus
+                Layout.fillWidth: page.narrow
+                options: [
+                    { key: "thunderstore", label: "Thunderstore" },
+                    { key: "nexus", label: "Nexus Mods" }
+                ]
+                current: backend.storeSource
+                onPicked: key => {
+                    backend.storeSource = key
+                    backend.refreshStore(false)
                 }
             }
 
-            TextField {
-                id: searchField
+            Field {
+                objectName: "storeSearch"
                 Layout.fillWidth: true
-                placeholderText: qsTr("Search mods for %1...").arg(backend.currentGame.title || "")
+                placeholderText: qsTr("Search mods...")
                 text: backend.storeQuery
                 onTextEdited: backend.storeQuery = text
             }
 
-            ComboBox {
-                id: sortBox
-                Layout.preferredWidth: 150
-                model: [qsTr("Most popular"), qsTr("Top rated"), qsTr("Newest")]
-                currentIndex: backend.storeSort === "rating" ? 1 : (backend.storeSort === "updated" ? 2 : 0)
-                Material.roundedScale: theme.radius
-                onActivated: {
-                    if (currentIndex === 1)
-                        backend.storeSort = "rating"
-                    else if (currentIndex === 2)
-                        backend.storeSort = "updated"
-                    else
-                        backend.storeSort = "downloads"
+            RowLayout {
+                spacing: 4
+
+                Choice {
+                    readonly property var keys: ["downloads", "rating", "updated"]
+                    Layout.preferredWidth: 168
+                    Layout.fillWidth: page.narrow
+                    model: [qsTr("Most popular"), qsTr("Top rated"), qsTr("Newest")]
+                    currentIndex: Math.max(0, keys.indexOf(backend.storeSort))
+                    onActivated: backend.storeSort = keys[currentIndex]
                 }
-            }
 
-            Button {
-                text: backend.storeLoading ? qsTr("Loading...") : qsTr("Refresh")
-                enabled: !backend.storeLoading
-                Material.roundedScale: theme.radius
-                onClicked: backend.refreshStore(true)
-            }
+                AccentButton {
+                    objectName: "refreshStoreButton"
+                    flat: true
+                    text: "↻"
+                    enabled: !backend.storeLoading
+                    Accessible.name: qsTr("Refresh")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Refresh")
+                    onClicked: backend.refreshStore(true)
+                }
 
-            Button {
-                visible: (backend.currentGame.nexusDomain || "") !== ""
-                text: qsTr("Also on Nexus ↗")
-                Material.roundedScale: theme.radius
-                onClicked: backend.openNexusPage()
+                AccentButton {
+                    objectName: "nexusPageButton"
+                    visible: page.hasNexus
+                    flat: true
+                    text: "↗"
+                    Accessible.name: qsTr("Browse on Nexus Mods ↗")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Browse on Nexus Mods ↗")
+                    onClicked: backend.openNexusPage()
+                }
             }
         }
 
@@ -137,33 +132,57 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: 200
             clip: true
-            radius: theme.radius
-            color: theme.colors.lighter_background || theme.background
-            border.color: theme.colors.selection || "#333333"
+            radius: Math.min(8, theme.radius)
+            color: theme.panel
+            border.color: theme.hairline
 
             // Case 1: Live 1-click mod catalog (Thunderstore / Nexus API)
             ListView {
                 id: storeList
+                objectName: "storeList"
                 anchors.fill: parent
                 anchors.margins: 10
                 clip: true
                 spacing: 8
-                visible: backend.storePackages.length > 0
-                model: backend.storePackages
+                visible: backend.storePackages.length > 0 && !page.closed
 
-                delegate: Rectangle {
-                    required property var modelData
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                // Counted rather than handed the list: adding a mod would rebuild it and scroll to the top.
+                readonly property var packages: {
+                    backend.mods // Adding or removing one changes what the buttons here say
+                    return backend.storePackages
+                }
+                readonly property string first: packages.length > 0 ? packages[0].fullName : ""
+                onFirstChanged: positionViewAtBeginning()
+                model: packages.length
+
+                delegate: ListRow {
+                    id: storeRow
+                    required property int index
+                    readonly property var modelData: storeList.packages[index] || {
+                        name: "", owner: "", latestVersion: "", description: "", downloads: 0
+                    }
                     width: ListView.view.width
-                    height: 82
-                    radius: Math.min(4, theme.radius)
-                    color: theme.background
-                    border.color: theme.colors.selection || "#333333"
+                    height: 88
+                    restingColor: theme.background
+                    hovered: hover.hovered
+                    border.color: hovered ? theme.outline : theme.hairline
+
+                    HoverHandler { id: hover }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 12
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 12
                         spacing: 12
+
+                        Picture {
+                            url: storeRow.modelData.iconUrl || ""
+                            side: page.narrow ? 44 : 56
+                        }
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -173,71 +192,107 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Label {
-                                    text: modelData.name
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: Math.ceil(implicitWidth)
+                                    text: storeRow.modelData.name
+                                    textFormat: Text.PlainText
                                     font.pixelSize: 15
                                     font.bold: true
                                     elide: Text.ElideRight
                                 }
-                                Label {
-                                    text: qsTr("%1 downloads").arg(Number(modelData.downloads).toLocaleString(Qt.locale(), 'f', 0))
-                                    color: theme.colors.muted || theme.foreground
-                                    font.pixelSize: 11
+                                BadgePill {
+                                    visible: !page.narrow // Then it goes with the author
+                                    text: "↓ " + page.shortCount(storeRow.modelData.downloads)
+                                    hint: qsTr("%1 downloads").arg(page.fullCount(storeRow.modelData.downloads))
+                                    surface: storeRow.surface
                                 }
-                                Item { Layout.fillWidth: true }
+                                BadgePill {
+                                    visible: (storeRow.modelData.ratingScore || 0) > 0 && !page.narrow
+                                    text: "★ " + page.shortCount(storeRow.modelData.ratingScore)
+                                    hint: qsTr("%1 people like it").arg(page.fullCount(storeRow.modelData.ratingScore))
+                                    surface: storeRow.surface
+                                }
+                                Item { Layout.fillWidth: true; Layout.maximumWidth: 1 }
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: modelData.description
-                                color: theme.colors.dark_foreground || theme.foreground
+                                horizontalAlignment: Text.AlignLeft
+                                text: storeRow.modelData.description || ""
+                                textFormat: Text.PlainText
+                                color: theme.readable(theme.secondaryText, storeRow.surface)
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
+                                maximumLineCount: 1
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("by %1 · v%2").arg(modelData.owner, modelData.latestVersion)
-                                color: theme.colors.muted || theme.foreground
+                                horizontalAlignment: Text.AlignLeft
+                                text: (page.narrow ? "↓ " + page.shortCount(storeRow.modelData.downloads) + " · " : "") + (storeRow.modelData.latestVersion
+                                      ? qsTr("by %1 · v%2").arg(storeRow.modelData.owner).arg(storeRow.modelData.latestVersion)
+                                      : qsTr("by %1").arg(storeRow.modelData.owner))
+                                textFormat: Text.PlainText
+                                color: theme.readable(theme.secondaryText, storeRow.surface)
                                 font.pixelSize: 11
+                                elide: Text.ElideRight
                             }
                         }
 
-                        // Nexus only starts downloads from its own site; they come back as nxm:// links.
+                        // Without a key, Nexus only starts downloads from its own site; they come back as nxm:// links.
                         AccentButton {
-                            readonly property bool onNexus: modelData.source === "nexus"
-                            text: modelData.installed ? qsTr("Added ✓") : onNexus ? qsTr("Get on Nexus ↗") : qsTr("Add")
-                            highlighted: !modelData.installed
-                            enabled: !backend.busy
-                            onClicked: onNexus ? Qt.openUrlExternally(modelData.packageUrl + "?tab=files")
-                                               : backend.installStorePackage(modelData.fullName)
+                            readonly property bool onNexus: storeRow.modelData.source === "nexus"
+                            readonly property bool done: Boolean(storeRow.modelData.installed) && !storeRow.modelData.updateAvailable
+                            text: done ? qsTr("Added ✓")
+                                  : onNexus && backend.nexusApiKey === "" ? (page.narrow ? qsTr("Nexus ↗") : qsTr("Get on Nexus ↗"))
+                                  : storeRow.modelData.updateAvailable ? qsTr("Update") : qsTr("Add")
+                            highlighted: !done
+                            leftPadding: page.narrow ? 12 : 20
+                            enabled: !done && !backend.busy
+                            onClicked: onNexus ? backend.installNexusMod(storeRow.modelData.packageUrl, storeRow.modelData.fullName, storeRow.modelData.name)
+                                               : backend.installStorePackage(storeRow.modelData.fullName)
                         }
                     }
                 }
             }
 
+            // A search without results is no reason to send anyone to a website.
+            Label {
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 40)
+                visible: page.noResults
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: theme.secondaryText
+                text: qsTr("No mods match your search.")
+            }
+
             // Case 2: Friendly Nexus Mods / Steam Workshop / Drag-and-Drop Hub
             Flickable {
+                id: hub
                 anchors.fill: parent
-                anchors.margins: 24
-                visible: backend.storePackages.length === 0 && !backend.storeLoading
+                anchors.margins: 20
+                visible: page.closed || (backend.storePackages.length === 0 && !backend.storeLoading && !page.noResults)
                 contentWidth: width
                 contentHeight: hubCol.implicitHeight
                 clip: true
 
                 ColumnLayout {
                     id: hubCol
-                    width: Math.min(parent.width, 500)
+                    readonly property bool canMod: Boolean(backend.currentGame.modsAvailable)
+                    width: Math.min(parent.width, 560)
                     anchors.horizontalCenter: parent.horizontalCenter
-                    y: Math.max(0, Math.round((parent.height - implicitHeight) / 2))
+                    y: Math.max(0, Math.round((hub.height - implicitHeight) / 2))
                     spacing: 14
 
                     Label {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
-                        text: Boolean(backend.currentGame.modsAvailable)
-                              ? qsTr("Get mods for %1").arg(backend.currentGame.title || "")
-                              : qsTr("No mod catalog for %1").arg(backend.currentGame.title || "")
+                        text: (page.blocked ? qsTr("No mods for %1")
+                               : page.unsupported ? qsTr("Modbox can't set up %1")
+                               : hubCol.canMod ? qsTr("Get mods for %1") : qsTr("No mod site for %1")).arg(backend.currentGame.title || "")
+                        textFormat: Text.PlainText
                         font.pixelSize: 20
                         font.bold: true
                     }
@@ -247,70 +302,70 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                         font.pixelSize: 13
-                        color: theme.colors.muted || theme.foreground
-                        text: Boolean(backend.currentGame.modsAvailable)
-                              ? qsTr("1. Open the mod page below and download any mod you like.\n2. Drag the downloaded file right onto Modbox — we install and activate it for you automatically.")
-                              : qsTr("This game doesn't have a mod storefront (%1). If you have a mod file, just drag and drop it onto this window.").arg(backend.currentGame.modHubLabel || "")
+                        color: theme.secondaryText
+                        text: page.unsupported ? backend.unsupportedReason
+                              : page.blocked
+                              ? qsTr("%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.").arg(backend.currentGame.title || "")
+                              : hubCol.canMod
+                                ? qsTr("1. Open the mod page below and download any mod you like.\n2. Drag the downloaded file right onto Modbox — we install and activate it for you automatically.")
+                                : qsTr("Modbox doesn't know where to find mods for this game. If you have a mod file, drop it onto this window.")
+                        textFormat: Text.PlainText
                     }
 
-                    RowLayout {
+                    ButtonRow {
                         Layout.alignment: Qt.AlignHCenter
-                        spacing: 10
+                        visible: !page.closed || (page.unsupported && Boolean(backend.currentGame.hasSteamWorkshop))
+                        room: hubCol.width
 
                         AccentButton {
-                            visible: (backend.currentGame.nexusDomain || "") !== ""
+                            Layout.fillWidth: true
+                            visible: page.hasNexus && !page.closed
                             text: qsTr("Browse on Nexus Mods ↗")
                             highlighted: true
                             onClicked: backend.openNexusPage()
                         }
 
-                        Button {
-                            visible: (backend.currentGame.appId || "") !== "" && backend.currentGame.source === "Steam" && Boolean(backend.currentGame.modsAvailable)
+                        AccentButton {
+                            Layout.fillWidth: true
+                            visible: Boolean(backend.currentGame.hasSteamWorkshop)
                             text: qsTr("Steam Workshop ↗")
-                            Material.roundedScale: theme.radius
                             onClicked: backend.openSteamWorkshop()
                         }
 
-                        Button {
+                        AccentButton {
+                            Layout.fillWidth: true
+                            visible: !page.closed
                             text: qsTr("Add downloaded file")
-                            Material.roundedScale: theme.radius
                             onClicked: page.openInstallDialog()
                         }
                     }
 
                     Label {
                         Layout.fillWidth: true
-                        visible: text !== ""
+                        visible: text !== "" && !page.closed
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap
                         font.pixelSize: 12
                         text: backend.storeUnavailableReason
+                        textFormat: Text.PlainText
                     }
 
-                    RowLayout {
+                    Label {
                         Layout.fillWidth: true
-                        visible: (backend.currentGame.nexusDomain || "") !== ""
-                        spacing: 8
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 12
-                            text: backend.nexusApiKey !== ""
-                                  ? qsTr("See what's trending on Nexus for %1 without leaving Modbox:").arg(backend.currentGame.title || "")
-                                  : qsTr("Want 1-click Nexus downloads? Paste your free Nexus API key in Share & Settings.")
-                        }
-                        Button {
-                            text: backend.nexusApiKey !== "" ? qsTr("Show trending mods") : qsTr("Get free key")
-                            Material.roundedScale: theme.radius
-                            onClicked: {
-                                if (backend.nexusApiKey !== "") {
-                                    backend.storeSource = "nexus"
-                                    backend.refreshStore(true)
-                                } else {
-                                    backend.openNexusApiKeysPage()
-                                }
-                            }
-                        }
+                        Layout.topMargin: 6
+                        visible: getKey.visible
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: theme.secondaryText
+                        text: qsTr("Want 1-click Nexus downloads? Paste your free Nexus API key in Share & Settings.")
+                    }
+                    AccentButton {
+                        id: getKey
+                        Layout.alignment: Qt.AlignHCenter
+                        visible: page.hasNexus && !page.closed && backend.nexusApiKey === ""
+                        text: qsTr("Get free key")
+                        onClicked: backend.openNexusApiKeysPage()
                     }
                 }
             }
@@ -318,7 +373,7 @@ Item {
             // Loading state
             ColumnLayout {
                 anchors.centerIn: parent
-                visible: backend.storeLoading
+                visible: backend.storeLoading && backend.storePackages.length === 0 && !page.closed
                 spacing: 8
                 BusyIndicator {
                     Layout.alignment: Qt.AlignHCenter
@@ -328,7 +383,7 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                     text: qsTr("Finding mods...")
                     font.pixelSize: 15
-                    color: theme.colors.muted || theme.foreground
+                    color: theme.secondaryText
                 }
             }
         }

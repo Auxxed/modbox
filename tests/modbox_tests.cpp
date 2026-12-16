@@ -155,6 +155,60 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
     return nullptr;
 }
 
+// The real window over a backend with its own empty home.
+struct AppWindow {
+    QTemporaryDir dir;
+    Translator translator{dir.path() + "/language"};
+    Theme theme{dir.path()};
+    Backend backend;
+    QStringList warnings;
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+
+    AppWindow() : backend(paths(), dir.filePath("data"), true) {
+        QCoreApplication::installTranslator(&translator);
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+    }
+    ~AppWindow() { QCoreApplication::removeTranslator(&translator); }
+
+    DiscoveryPaths paths() const {
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        return paths;
+    }
+    bool addGame(const QString &title, const QString &loader = "BepInEx", const QString &slug = "demo") {
+        return QDir().mkpath(dir.filePath(title)) && backend.addCustomGame(title, dir.filePath(title), loader, slug, "", "");
+    }
+    bool addMod(const QString &name, const QStringList &files) {
+        for (const QString &file : files)
+            if (!write(dir.filePath("mods/" + name + "/" + file), "x"))
+                return false;
+        return backend.installLocalMod(dir.filePath("mods/" + name));
+    }
+    bool show() {
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window || !QTest::qWaitForWindowExposed(window))
+            return false;
+        window->requestActivate();
+        return QTest::qWaitForWindowActive(window);
+    }
+    QQuickItem *find(const QString &name) const { return item(window->contentItem(), name); }
+    QObject *dialog(const QString &name) const { return window->findChild<QObject *>(name); }
+    bool isOn(const QString &name) const {
+        for (const QVariant &mod : backend.mods())
+            if (mod.toMap().value("name") == name)
+                return mod.toMap().value("enabled").toBool();
+        return false;
+    }
+};
+
 QString fakeHyprctl(const QString &directory) {
     const QString command = directory + "/hyprctl";
     write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
@@ -263,6 +317,67 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
                 ++i;
             }
         }
+    }
+    return found;
+}
+
+// Omarchy's own themes: accent, background, foreground, lighter_background, selection, muted, red,
+// green and yellow of each.
+const char stockThemes[] = R"(
+    anduril-bluechip #3d7bff #0a0b0c #d6d4cd #1a1c1e #12254d #4d4f52 #d8414f #8fa67a #ba9f80
+    catppuccin-latte #1e66f5 #eff1f5 #4c4f69 #dce0e8 #ccd0da #acb0be #d20f39 #40a02b #df8e1d
+    catppuccin       #89b4fa #1e1e2e #cdd6f4 #313244 #45475a #585b70 #f38ba8 #a6e3a1 #f9e2af
+    ethereal         #7d82d9 #060b1e #ffcead #131a3a #252e56 #6d7db6 #ed5b5a #92a593 #e9bb4f
+    everforest       #7fbbb3 #2d353b #d3c6aa #343f44 #3d484d #475258 #e67e80 #a7c080 #dbbc7f
+    flexoki-light    #205ea6 #fffcf0 #100f0f #e6e4d9 #cecdc3 #b7b5ac #d14d41 #879a39 #d0a215
+    gruvbox          #7daea3 #282828 #d4be98 #3c3836 #504945 #665c54 #ea6962 #a9b665 #d8a657
+    hackerman        #82fb9c #0b0c16 #ddf7ff #151828 #1f253a #2d3450 #50f872 #4fe88f #50f7d4
+    jade-horse       #8bcbb1 #142620 #dfede5 #203b31 #2b5147 #64887b #d88d91 #8bcbb1 #c5cc91
+    kanagawa         #dcd7ba #1f1f28 #dcd7ba #223249 #363646 #54546d #c34043 #76946a #c0a36e
+    last-horizon     #b59790 #0c0b0c #fafcfb #0c0b0c #584e51 #584e51 #c38b7b #87a9b0 #6b5e73
+    lumon            #8bc9eb #16242d #d6e2ee #1b2d40 #243d56 #304860 #4d86b0 #5e95bc #6fa4c9
+    lupine           #3264eb #fafafa #212121 #f5f5f5 #d0d0d0 #9e9e9e #c900c4 #4a2fd0 #026fde
+    matte-black      #e68e0d #121212 #bebebe #1e1e1e #2a2a2a #333333 #d35f5f #ffc107 #b91c1c
+    miasma           #78824b #222222 #c2c2b0 #2c2c2c #383838 #666666 #685742 #5f875f #b36d43
+    nord             #81a1c1 #2e3440 #d8dee9 #3b4252 #434c5e #4c566a #bf616a #a3be8c #ebcb8b
+    retro-82         #faa968 #05182e #f6dcac #0a2540 #134e5a #2a6b78 #f85525 #028391 #e97b3c
+    ristretto        #f38d70 #2c2525 #e6d9db #3d2f2a #403e41 #72696a #fd6883 #adda78 #f9cc6c
+    rose-pine        #56949f #faf4ed #575279 #f2e9e1 #dfdad9 #cecacd #b4637a #286983 #ea9d34
+    solitude         #798186 #101315 #cacccc #101315 #343d41 #4b4e55 #565d60 #9fa5a9 #d9dbdc
+    starship         #ff9f0a #1c1c1e #f5f5f7 #2c2c2e #3a3a3c #8e8e93 #ff5f4a #ff9f0a #ffc27a
+    tokyo-night      #7aa2f7 #1a1b26 #a9b1d6 #24283b #292e42 #414868 #f7768e #9ece6a #e0af68
+    vantablack       #8d8d8d #000000 #ffffff #1a1a1a #1a1a1a #7a7a7a #a4a4a4 #b6b6b6 #cecece
+    white            #6e6e6e #ffffff #000000 #c0c0c0 #c0c0c0 #808080 #2a2a2a #3a3a3a #4a4a4a
+)";
+
+// Every Label or Text in a QML file that could show text from outside Modbox as rich text: a mod's
+// description with an <img> in it would fetch that picture. Fixed texts are fine.
+QStringList richTextLabels(const QString &file) {
+    QString source = QString::fromUtf8(contents(file));
+    source.remove(QRegularExpression("(?m)^\\s*//.*$"));
+    static const QRegularExpression string(R"re("(?:[^"\\\n]|\\.)*")re");
+    static const QRegularExpression fixedText(R"re((?m)^\s*text:\s*(qsTr\()?"(?:[^"\\\n]|\\.)*"\)?\s*$)re");
+    static const QRegularExpression plain(R"re((?m)^\s*textFormat:\s*Text\.PlainText\s*$)re");
+    static const QRegularExpression label(R"re(\b(Label|Text|TextArea|TextEdit)\s*\{)re");
+    // The same text with its strings blanked, so that a brace in one doesn't count.
+    QString blank = source;
+    for (auto it = string.globalMatch(source); it.hasNext();) {
+        const auto match = it.next();
+        blank.replace(match.capturedStart(), match.capturedLength(), QString(match.capturedLength(), ' '));
+    }
+    QStringList found;
+    for (auto it = label.globalMatch(blank); it.hasNext();) {
+        const auto match = it.next();
+        int depth = 1;
+        qsizetype end = match.capturedEnd();
+        QString own; // Without the items inside it
+        for (; end < blank.size() && depth > 0; ++end) {
+            depth += blank[end] == '{' ? 1 : blank[end] == '}' ? -1 : 0;
+            if (depth == 1)
+                own += source[end];
+        }
+        if (!own.contains(plain) && !own.contains(fixedText))
+            found << QString("%1:%2").arg(QFileInfo(file).fileName()).arg(source.left(match.capturedStart()).count('\n') + 1);
     }
     return found;
 }
@@ -2922,6 +3037,35 @@ private slots:
         QVERIFY(QString::fromUtf8(f.readAll()).contains("## Enables console window"));
     }
 
+    void hugeSettingsFilesStayUsable() {
+        QTemporaryDir dir;
+        const QString configs = dir.filePath("game/BepInEx/config");
+        QVERIFY(QDir().mkpath(configs));
+        QByteArray huge = "[Items]\n";
+        for (int i = 0; i < 100000; ++i)
+            huge += "Item" + QByteArray::number(i) + " = " + QByteArray::number(i) + "\n";
+        QVERIFY(write(configs + "/com.mod.huge.cfg", huge));
+        QVERIFY(write(configs + "/BepInEx.cfg", "[Logging.Console]\nEnabled = false\n"));
+        QVERIFY(write(configs + "/zz.mod.cfg", "[A]\nB = 1\n"));
+
+        const QList<ConfigField> fields = ConfigEditor::parseConfigFile(configs + "/com.mod.huge.cfg");
+        QCOMPARE(fields.size(), ConfigEditor::maxFields);
+        // Saving one of them keeps the settings that aren't shown.
+        QString err;
+        QVERIFY2(ConfigEditor::updateConfigValue(configs + "/com.mod.huge.cfg", "Items", "Item3", "7", &err), qPrintable(err));
+        QCOMPARE(contents(configs + "/com.mod.huge.cfg"), QByteArray(huge).replace("Item3 = 3\n", "Item3 = 7\n"));
+
+        // The loader's own file comes after those of the mods.
+        GameEntry game;
+        game.id = "demo";
+        game.installPath = dir.filePath("game");
+        game.loaderType = "BepInEx";
+        QStringList files;
+        for (const QString &path : ConfigEditor::discoverConfigFiles(game, ProfileEntry{}))
+            files << QFileInfo(path).fileName();
+        QCOMPARE(files, QStringList({"com.mod.huge.cfg", "zz.mod.cfg", "BepInEx.cfg"}));
+    }
+
     void packSyncRoundTripsABundleOverTheNetwork() {
         QTemporaryDir dir;
         const QString gameDir = dir.filePath("recomp-game");
@@ -3664,6 +3808,72 @@ private slots:
         QVERIFY(theme.light());
     }
 
+    void textReadsInEveryStockTheme() {
+        QStringList problems;
+        const QStringList keys{"accent", "background", "foreground", "lighter_background", "selection", "muted", "red", "green", "yellow"};
+        const QStringList rows = QString::fromLatin1(stockThemes).split('\n', Qt::SkipEmptyParts);
+        QVERIFY(rows.size() >= 24);
+        for (const QString &row : rows) {
+            const QStringList values = row.simplified().split(' ');
+            QCOMPARE(values.size(), keys.size() + 1);
+            QTemporaryDir dir;
+            QVERIFY(QDir(dir.path()).mkpath("theme"));
+            QByteArray toml;
+            for (int i = 0; i < keys.size(); ++i)
+                toml += keys[i].toLatin1() + " = \"" + values[i + 1].toLatin1() + "\"\n";
+            QVERIFY(write(dir.path() + "/theme/colors.toml", toml));
+            const Theme theme(dir.path());
+            const QColor green = theme.colors().value("green").value<QColor>();
+
+            const auto reads = [&](const char *what, const QColor &text, const QColor &surface, double least) {
+                if (const double got = Theme::contrast(text, surface); got < least)
+                    problems << QString("%1: %2 is %3 on %4, needs %5").arg(values[0], what).arg(got, 0, 'f', 2).arg(surface.name()).arg(least);
+            };
+            for (const QColor &surface : {theme.panel(), theme.background()}) {
+                reads("secondaryText", theme.secondaryText(), surface, 4.5);
+                reads("accentText", theme.accentText(), surface, 4.5);
+                reads("foreground", theme.foreground(), surface, 4.5);
+                reads("the edge of a button", theme.outline(), surface, 1.45);
+            }
+            // The badges, the message bar and the main button are filled.
+            for (const char *fill : {"green", "yellow", "red", "accent", "selection"}) {
+                const QColor surface = theme.colors().value(fill).value<QColor>();
+                reads(fill, Theme::textOn(surface), surface, 4.5);
+            }
+            // ListRow.qml, BadgePill.qml and the header lay a little of one color over another.
+            const auto tint = [](const QColor &base, const QColor &over, float part) {
+                return QColor::fromRgbF(base.redF() + (over.redF() - base.redF()) * part, base.greenF() + (over.greenF() - base.greenF()) * part,
+                                        base.blueF() + (over.blueF() - base.blueF()) * part);
+            };
+            for (const QColor &ground : {theme.panel(), theme.background()}) {
+                const QColor picked = tint(ground, theme.accent(), .2f);
+                reads("foreground on the picked row", Theme::readable(theme.foreground(), picked), picked, 4.5);
+                reads("secondaryText on the picked row", Theme::readable(theme.secondaryText(), picked), picked, 4.5);
+                reads("green on the picked row", Theme::readable(green, picked), picked, 4.5);
+                reads("the mark of the picked row", theme.accent(), picked, 1.8);
+                reads("foreground on a button", theme.foreground(), tint(ground, theme.foreground(), .14f), 4.5);
+                const QColor pill = tint(ground, theme.foreground(), .09f);
+                reads("a badge", Theme::readable(theme.secondaryText(), pill), pill, 4.5);
+            }
+            const QColor overPicture = tint(theme.background(), theme.light() ? Qt::black : Qt::white, theme.light() ? .07f : .13f);
+            reads("the title over the picture", theme.foreground(), overPicture, 4.5);
+            reads("secondaryText over the picture", Theme::readable(theme.secondaryText(), overPicture), overPicture, 4.5);
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void textFromOutsideIsNeverRichText() {
+        const QDir sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absoluteDir();
+        QStringList found;
+        for (const QFileInfo &file : sources.entryInfoList({"*.qml"}, QDir::Files))
+            found << richTextLabels(file.filePath());
+        QVERIFY2(found.isEmpty(), qPrintable("needs textFormat: Text.PlainText: " + found.join(", ")));
+
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("Bad.qml"), "Label {\n    text: mod.name\n}\nLabel {\n    text: qsTr(\"}\")\n}\n"));
+        QCOMPARE(richTextLabels(dir.filePath("Bad.qml")), QStringList{"Bad.qml:1"});
+    }
+
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
         QTemporaryDir dir, hypr;
         const QString command = fakeHyprctl(hypr.path());
@@ -3829,6 +4039,290 @@ private slots:
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
+    }
+
+    void onlyTheMarkedModIsFlippedAndLoadersAskFirst() {
+        AppWindow app;
+        QVERIFY(app.addGame("Demo"));
+        QVERIFY2(app.addMod("BepInEx_win_x64", {"winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.Preloader.dll"}), qPrintable(app.backend.statusMessage()));
+        QVERIFY2(app.addMod("BiggerBags", {"plugins/bags.dll"}), qPrintable(app.backend.statusMessage()));
+        QVERIFY(app.show());
+        QVERIFY(app.isOn("BepInEx_win_x64") && app.isOn("BiggerBags"));
+
+        // Space used to flip the first mod, whatever the window was showing.
+        QTest::keyClick(app.window, Qt::Key_3);
+        QTest::keyClick(app.window, Qt::Key_Space);
+        QTest::keyClick(app.window, Qt::Key_1);
+        QTest::keyClick(app.window, Qt::Key_Space);
+        QVERIFY(app.isOn("BepInEx_win_x64") && app.isOn("BiggerBags"));
+
+        auto *list = app.find("modList");
+        QVERIFY(list);
+        list->forceActiveFocus();
+        list->setProperty("currentIndex", 0);
+        QTest::keyClick(app.window, Qt::Key_Down);
+        QCOMPARE(list->property("currentIndex").toInt(), 1);
+        QTest::keyClick(app.window, Qt::Key_Space);
+        QVERIFY(!app.isOn("BiggerBags"));
+        QCOMPARE(list->property("currentIndex").toInt(), 1); // Still the marked one
+        QVERIFY(list->hasActiveFocus());
+        QTest::keyClick(app.window, Qt::Key_Space);
+        QVERIFY(app.isOn("BiggerBags"));
+
+        // Nothing loads without the loader, so that one is a question. Enter says no.
+        QObject *question = app.dialog("modQuestion");
+        QVERIFY(question);
+        QTest::keyClick(app.window, Qt::Key_Up);
+        QTest::keyClick(app.window, Qt::Key_Space);
+        QTRY_VERIFY(question->property("opened").toBool());
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QVERIFY(app.isOn("BepInEx_win_x64"));
+        QTest::keyClick(app.window, Qt::Key_Delete);
+        QTRY_VERIFY(question->property("opened").toBool());
+        QMetaObject::invokeMethod(question, "submit");
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QCOMPARE(app.backend.mods().size(), 1);
+        QTRY_VERIFY(list->hasActiveFocus()); // Ready for the next key
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void aFormThatFailsKeepsWhatWasTyped() {
+        AppWindow app;
+        QVERIFY(app.addGame("Demo"));
+        QVERIFY(app.show());
+        QObject *form = app.dialog("addGameDialog");
+        QObject *path = app.dialog("addPathField");
+        QVERIFY(form && path);
+
+        QTest::keyClick(app.window, Qt::Key_A);
+        QTRY_VERIFY(form->property("opened").toBool());
+        path->setProperty("text", app.dir.filePath("not there"));
+        QMetaObject::invokeMethod(form, "submit");
+        QTest::qWait(50);
+        QVERIFY(form->property("opened").toBool());
+        QCOMPARE(path->property("text").toString(), app.dir.filePath("not there"));
+        QVERIFY(form->property("failed").toBool());
+        QVERIFY(!app.backend.statusMessage().isEmpty());
+
+        QVERIFY(QDir().mkpath(app.dir.filePath("Little Game")));
+        path->setProperty("text", app.dir.filePath("Little Game"));
+        QMetaObject::invokeMethod(form, "submit");
+        QTRY_VERIFY(!form->property("visible").toBool());
+        QCOMPARE(app.backend.currentGame().value("title").toString(), QString("Little Game"));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void theArrowsStayOnTheGamesInView() {
+        AppWindow app;
+        QVERIFY(app.addGame("Alpha"));
+        QVERIFY(app.addGame("Beta"));
+        QVERIFY(app.addGame("Zeta", "Generic", "")); // No site has mods for it, so it's in the folded group
+        app.backend.selectGameById(app.backend.moddableGames()[0].toMap().value("id").toString());
+        QCOMPARE(app.backend.moddableGames().size(), 2);
+        QVERIFY(app.show());
+
+        for (int i = 0; i < 4; ++i)
+            QTest::keyClick(app.window, Qt::Key_Down);
+        QCOMPARE(app.backend.currentGame().value("title").toString(), QString("Beta"));
+        for (int i = 0; i < 4; ++i)
+            QTest::keyClick(app.window, Qt::Key_Up);
+        QCOMPARE(app.backend.currentGame().value("title").toString(), QString("Alpha"));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void picturesFromStrangersOnlyComeOverHttps() {
+        QTemporaryDir dir;
+        Theme theme{dir.path()};
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        QQmlComponent component(&engine, QUrl("qrc:/Picture.qml"));
+        const std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        QObject *image = object->findChild<QObject *>("picture");
+        QVERIFY(image);
+        QVERIFY(image->property("asynchronous").toBool());
+        QVERIFY(image->property("sourceSize").toSize().width() <= 128);
+
+        for (const char *refused : {"http://example.org/a.png", "file:///etc/passwd", "data:image/png;base64,AAAA", "/etc/passwd", "qrc:/modbox.svg", "ftp://example.org/a.png"}) {
+            object->setProperty("url", refused);
+            QVERIFY2(image->property("source").toUrl().isEmpty(), refused);
+        }
+        object->setProperty("url", "https://127.0.0.1:1/a.png");
+        QCOMPARE(image->property("source").toUrl(), QUrl("https://127.0.0.1:1/a.png"));
+        object->setProperty("wanted", false);
+        QVERIFY(image->property("source").toUrl().isEmpty());
+
+        // A cover's path can hold anything a file name can.
+        const QString path = dir.filePath("100% #1? cover.png");
+        QImage cover(300, 450, QImage::Format_RGB32);
+        cover.fill(Qt::red);
+        QVERIFY(cover.save(path));
+        object->setProperty("path", path);
+        object->setProperty("wanted", true);
+        QTRY_COMPARE(image->property("status").toInt(), 1); // Image.Ready
+        QCOMPARE(image->property("source").toUrl().toLocalFile(), path);
+        QCOMPARE(image->property("implicitWidth").toInt(), 72);
+    }
+
+    void onlyCoversNearTheViewLoad() {
+        AppWindow app;
+        const QString cover = app.dir.filePath("cover.png");
+        QImage image(60, 90, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        QVERIFY(image.save(cover));
+        QJsonArray games;
+        for (int i = 0; i < 200; ++i) {
+            QVERIFY(QDir(app.dir.path()).mkpath(QString("games/%1").arg(i)));
+            games << QJsonObject{{"id", QString("custom-%1").arg(i)}, {"title", QString("Game %1").arg(i, 3, 10, QChar('0'))}, {"source", "Custom"},
+                                 {"installPath", app.dir.filePath(QString("games/%1").arg(i))}, {"loaderType", "BepInEx"},
+                                 {"thunderstoreSlug", "demo"}, {"coverPath", cover}};
+        }
+        QVERIFY(write(app.dir.filePath("custom.json"), QJsonDocument(games).toJson()));
+        app.backend.rescanGames();
+        QTRY_COMPARE(app.backend.moddableGames().size(), 200);
+        QVERIFY(app.show());
+
+        QQuickItem *list = app.find("gameList");
+        QVERIFY(list);
+        const auto loading = [&] {
+            int count = 0;
+            QList<QQuickItem *> items{list};
+            while (!items.isEmpty()) {
+                QQuickItem *next = items.takeLast();
+                items << next->childItems();
+                count += next->objectName() == "picture" && !next->property("source").toUrl().isEmpty();
+            }
+            return count;
+        };
+        QTRY_VERIFY(loading() > 5);
+        QVERIFY2(loading() < 40, qPrintable(QString::number(loading())));
+        list->setProperty("contentY", 6000);
+        QTRY_VERIFY(loading() > 5);
+        QVERIFY2(loading() < 40, qPrintable(QString::number(loading())));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void movingAModTakesTheMarkAlong() {
+        AppWindow app;
+        QVERIFY(app.addGame("Demo"));
+        for (const QString name : {"Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"})
+            QVERIFY(app.addMod(name, {name + ".dll"}));
+        QVERIFY(app.show());
+        const auto order = [&] {
+            QString letters;
+            for (const QVariant &mod : app.backend.mods())
+                letters += mod.toMap().value("name").toString().at(0);
+            return letters;
+        };
+        QCOMPARE(order(), QString("ABCDEF"));
+        QQuickItem *list = app.find("modList");
+        QVERIFY(list);
+        list->forceActiveFocus();
+        list->setProperty("currentIndex", 0);
+
+        QTest::keyClick(app.window, Qt::Key_Up, Qt::AltModifier); // Already at the top
+        QCOMPARE(order(), QString("ABCDEF"));
+        QTest::keyClick(app.window, Qt::Key_Down, Qt::AltModifier);
+        QTest::keyClick(app.window, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(order(), QString("BCADEF"));
+        QCOMPARE(list->property("currentIndex").toInt(), 2);
+
+        // While searching, the list is only a part of the order, so nothing moves.
+        QQuickItem *filter = app.find("modFilter");
+        QVERIFY(filter && filter->isVisible());
+        filter->setProperty("text", "a"); // Bravo, Charlie, Alpha, Delta
+        QTRY_COMPARE(list->property("count").toInt(), 4);
+        list->forceActiveFocus();
+        QTest::keyClick(app.window, Qt::Key_Down, Qt::AltModifier);
+        QCOMPARE(order(), QString("BCADEF"));
+        filter->setProperty("text", "nothing like it");
+        QTRY_COMPARE(list->property("count").toInt(), 0);
+        QVERIFY(filter->isVisible());
+
+        // Another game starts without the search.
+        QVERIFY(app.addGame("Other"));
+        QTRY_COMPARE(filter->property("text").toString(), QString());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void thePickedModSiteStaysForThisGame() {
+        AppWindow app;
+        app.backend.setThunderstoreUrl("http://127.0.0.1:1");
+        app.backend.setNexusUrl("http://127.0.0.1:1");
+        for (const QString name : {"Alpha", "Beta"}) {
+            QVERIFY(QDir().mkpath(app.dir.filePath(name)));
+            QVERIFY(app.backend.addCustomGame(name, app.dir.filePath(name), "BepInEx", name.toLower(), name.toLower(), ""));
+        }
+        QVERIFY(QDir().mkpath(app.dir.filePath("Gamma")));
+        QVERIFY(app.backend.addCustomGame("Gamma", app.dir.filePath("Gamma"), "BepInEx", "", "gamma", ""));
+        app.backend.selectGameById("custom-alpha");
+        QVERIFY(app.show());
+        QTest::keyClick(app.window, Qt::Key_2);
+        QTRY_COMPARE(app.backend.storeSource(), QString("thunderstore"));
+
+        QQuickItem *nexus = app.find("nexusSegment");
+        QVERIFY(nexus && nexus->isVisible());
+        nexus->forceActiveFocus();
+        QTest::keyClick(app.window, Qt::Key_Return);
+        QCOMPARE(app.backend.storeSource(), QString("nexus"));
+        QVERIFY(app.addMod("Sky", {"sky.dll"})); // Tells the window that the selection may have changed
+        app.window->setProperty("mode", 0);
+        app.window->setProperty("mode", 1);
+        QCOMPARE(app.backend.storeSource(), QString("nexus"));
+
+        app.backend.selectGameById("custom-beta");
+        QCOMPARE(app.backend.storeSource(), QString("thunderstore"));
+        app.backend.selectGameById("custom-gamma"); // Only Nexus has it
+        QCOMPARE(app.backend.storeSource(), QString("nexus"));
+        QVERIFY(!app.find("nexusSegment") || !app.find("nexusSegment")->isVisible());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void theLinkQuestionNamesTheModItWouldAdd() {
+        AppWindow app;
+        QVERIFY(QDir().mkpath(app.dir.filePath("Alpha")));
+        QVERIFY(app.backend.addCustomGame("Alpha", app.dir.filePath("Alpha"), "BepInEx", "", "alpha", ""));
+        QTcpServer nexus;
+        QVERIFY(nexus.listen(QHostAddress::LocalHost));
+        connect(&nexus, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = nexus.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [socket] {
+                const QByteArray body = socket->readAll().contains("/mods/1.json") ? "{\"name\":\"First\"}" : "{\"name\":\"Second\"}";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        app.backend.setNexusUrl("http://127.0.0.1:" + QString::number(nexus.serverPort()));
+        app.backend.setNexusApiKey("secret");
+        QVERIFY(app.show());
+        QObject *question = app.dialog("linkDialog");
+        QVERIFY(question);
+
+        app.backend.handleNxmLink("nxm://alpha/mods/1/files/2?key=k&expires=9");
+        QTRY_VERIFY(question->property("opened").toBool());
+        QCOMPARE(question->property("title").toString(), QString("Add First to Alpha?"));
+        app.backend.handleNxmLink("nxm://alpha/mods/3/files/4?key=k&expires=9");
+        QTRY_COMPARE(question->property("title").toString(), QString("Add Second to Alpha?"));
+        QVERIFY(question->property("opened").toBool());
+        QTest::keyClick(app.window, Qt::Key_Escape);
+        QTRY_VERIFY(!question->property("visible").toBool());
+        QVERIFY(app.backend.pendingLink().isEmpty());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void longMessagesAreShownWhole() {
+        AppWindow app;
+        QVERIFY(app.addGame("Demo"));
+        QVERIFY(app.show());
+        app.window->resize(640, 400);
+        QVERIFY(!app.backend.installLocalMod(app.dir.filePath("a folder with a rather long name/and one more inside it/mod.zip")));
+        auto *text = app.find("statusText");
+        QVERIFY(text);
+        QTRY_VERIFY(text->property("lineCount").toInt() > 1);
+        QVERIFY(!text->property("truncated").toBool());
+        QVERIFY(text->height() >= text->implicitHeight());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 };
 

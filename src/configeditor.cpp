@@ -9,6 +9,8 @@
 #include <QSaveFile>
 #include <QSet>
 
+#include <algorithm>
+
 namespace {
 
 bool isSupportedConfigExt(const QString &path) {
@@ -70,7 +72,14 @@ QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const Profi
     }
 
     QStringList list = found.values();
-    list.sort();
+    auto isLoaders = [](const QString &path) {
+        const QString name = QFileInfo(path).fileName();
+        return name.compare("BepInEx.cfg", Qt::CaseInsensitive) == 0 || name.compare("doorstop_config.ini", Qt::CaseInsensitive) == 0;
+    };
+    std::sort(list.begin(), list.end(), [&](const QString &a, const QString &b) {
+        const bool loaderA = isLoaders(a), loaderB = isLoaders(b);
+        return loaderA != loaderB ? loaderB : a < b;
+    });
     return list;
 }
 
@@ -81,15 +90,15 @@ QList<ConfigField> ConfigEditor::parseConfigFile(const QString &filePath) {
         return fields;
 
     const QString fileName = QFileInfo(filePath).fileName();
-    const QStringList lines = QString::fromUtf8(file.readAll()).split('\n');
 
     QString currentSection = QStringLiteral("General");
     QStringList pendingComments;
     QString settingTypeHint;
     QString defaultHint;
 
-    for (const QString &rawLine : lines) {
-        const QString trimmed = rawLine.trimmed();
+    // Line by line, and no further than what the window shows: mods can bring huge files.
+    while (!file.atEnd() && fields.size() < maxFields) {
+        const QString trimmed = QString::fromUtf8(file.readLine()).trimmed();
         if (trimmed.isEmpty()) {
             pendingComments.clear();
             settingTypeHint.clear();

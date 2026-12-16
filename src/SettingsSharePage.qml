@@ -8,528 +8,659 @@ Item {
     signal openNewProfileDialog()
 
     property bool showAdvanced: false
-    readonly property bool typingInFields: packPathField.activeFocus || r2CodeField.activeFocus
-                                           || nexusKeyField.activeFocus || slugField.activeFocus
-                                           || nexusField.activeFocus || launchCmdField.activeFocus
-                                           || manualDllField.activeFocus
+    property bool showModSettings: false
+    readonly property bool asking: renameDialog.opened || question.opened
+    readonly property string game: backend.currentGame.title || ""
+    readonly property string gameId: backend.selectedGameId
+    onGameIdChanged: showModSettings = false
+    readonly property bool narrow: width < 560
+    readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
+    // The Linux version of a game is started by a script instead, so Proton's controls say nothing there.
+    readonly property bool nativeGame: (backend.protonReport.launchOption || "").startsWith("./")
+    // The two packs every game has can't be renamed or deleted.
+    readonly property bool ownPack: backend.activeProfile !== "Vanilla" && backend.activeProfile !== "Default"
+
+    AskDialog {
+        id: renameDialog
+        objectName: "renameDialog"
+        property string from: ""
+        title: qsTr("Rename pack")
+        acceptText: qsTr("Rename")
+        canAccept: renameField.text.trim() !== ""
+        firstFocus: renameField
+        action: () => backend.renameProfile(from, renameField.text.trim())
+        onAboutToShow: {
+            from = backend.activeProfile
+            renameField.text = from
+            renameField.selectAll()
+        }
+
+        Field {
+            id: renameField
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            maximumLength: 40
+            placeholderText: qsTr("Pack name (e.g. Co-op Night)")
+            onAccepted: renameDialog.submit()
+        }
+    }
+
+    AskDialog {
+        id: question
+        objectName: "settingsQuestion"
+        dangerous: true
+
+        function askDeletePack(name) {
+            title = qsTr("Delete %1?").arg(name)
+            body = qsTr("This removes the pack and its mods from Modbox. Your other packs stay as they are.")
+            acceptText = qsTr("Delete pack")
+            action = () => backend.deleteProfile(name)
+            open()
+        }
+        function askRemoveGame(id, name) {
+            title = qsTr("Remove %1 from Modbox?").arg(name)
+            body = qsTr("The game itself stays on your computer, without the mods Modbox put in it.")
+            acceptText = qsTr("Remove")
+            action = () => backend.removeCustomGame(id)
+            open()
+        }
+    }
 
     Flickable {
+        objectName: "settingsScroll"
         anchors.fill: parent
         anchors.margins: 20
         contentWidth: width
         contentHeight: mainCol.implicitHeight
         clip: true
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: mainCol
             width: parent.width
-            spacing: 16
+            spacing: 14
 
             // Card 1: Mod Packs (Profiles)
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: packProfCol.implicitHeight + 28
-                radius: theme.radius
-                color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+            Panel {
+                visible: !page.blocked
 
-                ColumnLayout {
-                    id: packProfCol
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 10
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Label {
-                            text: qsTr("Mod packs (profiles)")
-                            font.pixelSize: 16
-                            font.bold: true
-                            Layout.fillWidth: true
-                        }
-                        Button {
-                            text: qsTr("+ New pack")
-                            Material.roundedScale: theme.radius
-                            onClicked: page.openNewProfileDialog()
-                        }
-                    }
-
+                RowLayout {
+                    Layout.fillWidth: true
                     Label {
+                        text: qsTr("Mod packs")
+                        font.pixelSize: 16
+                        font.bold: true
+                        horizontalAlignment: Text.AlignLeft
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
-                        color: theme.colors.muted || theme.foreground
-                        text: qsTr("Switch between different sets of mods, or pick Original to play with no mods at all.")
                     }
+                    AccentButton {
+                        text: qsTr("+ New pack")
+                        onClicked: page.openNewProfileDialog()
+                    }
+                }
 
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.secondaryText
+                    text: qsTr("Switch between different sets of mods, or pick Original to play with no mods at all.")
+                }
 
-                        Repeater {
-                            model: backend.profiles
-                            delegate: AccentButton {
-                                required property var modelData
-                                text: modelData.name === "Vanilla"
-                                      ? qsTr("Original (No mods)")
-                                      : (modelData.name === "Default" ? qsTr("Modded") : modelData.name)
-                                highlighted: modelData.isActive
-                                onClicked: backend.selectProfile(modelData.name)
-                            }
+                Flow {
+                    id: packs
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Repeater {
+                        model: backend.profiles
+                        delegate: AccentButton {
+                            required property var modelData
+                            width: Math.min(implicitWidth, packs.width)
+                            text: modelData.name === "Vanilla"
+                                  ? qsTr("Original (No mods)")
+                                  : (modelData.name === "Default" ? qsTr("Modded") : modelData.name)
+                            highlighted: modelData.isActive
+                            onClicked: backend.selectProfile(modelData.name)
                         }
+                    }
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    visible: page.ownPack
+                    spacing: 8
+                    AccentButton {
+                        objectName: "renamePackButton"
+                        flat: true
+                        text: qsTr("Rename")
+                        onClicked: renameDialog.open()
+                    }
+                    AccentButton {
+                        objectName: "deletePackButton"
+                        flat: true
+                        text: qsTr("Delete pack")
+                        onClicked: question.askDeletePack(backend.activeProfile)
                     }
                 }
             }
 
             // Card 2: Share with Friends
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: shareCol.implicitHeight + 28
-                radius: theme.radius
-                color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+            Panel {
+                visible: !page.blocked
 
-                ColumnLayout {
-                    id: shareCol
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 10
-
-                    Label {
-                        text: qsTr("Share your mod pack with friends")
-                        font.pixelSize: 16
-                        font.bold: true
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
-                        color: theme.colors.muted || theme.foreground
-                        text: qsTr("Send your exact mods and settings to a friend on Wi-Fi, save a shareable pack file, or import a friend's code.")
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
-                        color: theme.colors.muted || theme.foreground
-                        text: qsTr("Export code puts your mod list and settings on Thunderstore, where anyone with the code can open them.")
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        AccentButton {
-                            text: backend.lanSharing ? qsTr("Stop Wi-Fi share") : qsTr("Share on Wi-Fi")
-                            highlighted: true
-                            onClicked: backend.toggleLanShare()
-                        }
-                        Button {
-                            text: qsTr("Save pack file")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.exportUniversalPack()
-                        }
-                        Button {
-                            text: qsTr("Export code")
-                            enabled: !backend.busy
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.exportR2ModmanCode()
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: backend.lanSharing
-                        spacing: 8
-                        BadgePill {
-                            text: qsTr("LIVE ON WI-FI")
-                            pillColor: theme.colors.green || theme.accent
-                            textColor: "#111111"
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: backend.lanShareUrl
-                            font.family: "monospace"
-                            elide: Text.ElideMiddle
-                        }
-                        Button {
-                            text: qsTr("Copy link")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.copyText(backend.lanShareUrl, qsTr("Wi-Fi share link"))
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: backend.lanFirewallCommand !== ""
-                        spacing: 8
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 12
-                            color: theme.colors.muted || theme.foreground
-                            text: qsTr("Your firewall is on. If your friend can't connect, run this in a terminal once: %1").arg(backend.lanFirewallCommand)
-                        }
-                        Button {
-                            text: qsTr("Copy command")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.copyText(backend.lanFirewallCommand, "")
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        visible: backend.lastExportCode !== ""
-                        spacing: 8
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Share code: %1").arg(backend.lastExportCode)
-                            font.family: "monospace"
-                            font.bold: true
-                            elide: Text.ElideRight
-                        }
-                        Button {
-                            text: qsTr("Copy code")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.copyText(backend.lastExportCode, qsTr("share code"))
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        TextField {
-                            id: packPathField
-                            Layout.fillWidth: true
-                            placeholderText: qsTr("Paste a Wi-Fi link or path to a friend's .modbox.zip pack")
-                        }
-                        Button {
-                            text: qsTr("Import pack")
-                            enabled: !backend.busy && packPathField.text.trim() !== ""
-                            Material.roundedScale: theme.radius
-                            onClicked: {
-                                backend.importUniversalPack(packPathField.text, "")
-                                packPathField.text = ""
-                            }
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        TextField {
-                            id: r2CodeField
-                            Layout.fillWidth: true
-                            placeholderText: qsTr("Paste a friend's r2modman / Gale profile code")
-                        }
-                        Button {
-                            text: qsTr("Import code")
-                            enabled: !backend.busy && r2CodeField.text.trim() !== ""
-                            Material.roundedScale: theme.radius
-                            onClicked: {
-                                backend.importR2ModmanCode(r2CodeField.text, "")
-                                r2CodeField.text = ""
-                            }
-                        }
-                    }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    text: qsTr("Share your mod pack with friends")
+                    font.pixelSize: 16
+                    font.bold: true
+                    wrapMode: Text.Wrap
                 }
-            }
-
-            // Card 3: Mod Settings (only shown when this game has editable mod settings)
-            Rectangle {
-                Layout.fillWidth: true
-                visible: backend.configFiles.length > 0
-                implicitHeight: cfgCol.implicitHeight + 28
-                radius: theme.radius
-                color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
-
-                ColumnLayout {
-                    id: cfgCol
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 10
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-                        Label {
-                            text: qsTr("Mod settings")
-                            font.pixelSize: 16
-                            font.bold: true
-                        }
-                        ComboBox {
-                            Layout.fillWidth: true
-                            model: backend.configFileLabels
-                            currentIndex: backend.selectedConfigIndex
-                            Material.roundedScale: theme.radius
-                            onActivated: backend.selectedConfigIndex = currentIndex
-                        }
-                    }
-
-                    Repeater {
-                        model: backend.configFields
-                        delegate: Rectangle {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: fieldRow.implicitHeight + 14
-                            radius: Math.min(4, theme.radius)
-                            color: theme.background
-                            border.color: theme.colors.selection || "#333333"
-
-                            RowLayout {
-                                id: fieldRow
-                                anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 10
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-                                    Label {
-                                        text: modelData.key
-                                        font.bold: true
-                                        font.pixelSize: 13
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-                                    Label {
-                                        visible: modelData.description !== ""
-                                        text: modelData.description
-                                        font.pixelSize: 11
-                                        wrapMode: Text.Wrap
-                                        Layout.fillWidth: true
-                                        color: theme.colors.muted || theme.foreground
-                                    }
-                                }
-
-                                Switch {
-                                    visible: modelData.valueType === "bool"
-                                    checked: modelData.value.toLowerCase() === "true"
-                                    onToggled: backend.updateConfigValue(modelData.section, modelData.key, checked ? "true" : "false")
-                                }
-
-                                TextField {
-                                    visible: modelData.valueType !== "bool"
-                                    Layout.preferredWidth: 160
-                                    text: modelData.value
-                                    onEditingFinished: {
-                                        if (text !== modelData.value)
-                                            backend.updateConfigValue(modelData.section, modelData.key, text)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.secondaryText
+                    text: qsTr("Send your exact mods and settings to a friend on Wi-Fi, save a shareable pack file, or import a friend's code.")
                 }
-            }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.secondaryText
+                    text: qsTr("Export code puts your mod list and settings on Thunderstore, where anyone with the code can open them.")
+                }
 
-            // Card 4: Nexus Account Key (1-click setup)
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: nexusCol.implicitHeight + 28
-                radius: theme.radius
-                color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
-
-                ColumnLayout {
-                    id: nexusCol
-                    anchors.fill: parent
-                    anchors.margins: 14
+                Flow {
+                    Layout.fillWidth: true
                     spacing: 8
 
-                    Label {
-                        text: qsTr("Nexus Mods 1-click downloads (optional)")
-                        font.pixelSize: 15
-                        font.bold: true
+                    AccentButton {
+                        text: backend.lanSharing ? qsTr("Stop Wi-Fi share") : qsTr("Share on Wi-Fi")
+                        highlighted: true
+                        onClicked: backend.toggleLanShare()
+                    }
+                    AccentButton {
+                        text: qsTr("Save pack file")
+                        onClicked: backend.exportUniversalPack()
+                    }
+                    AccentButton {
+                        text: qsTr("Export code")
+                        enabled: !backend.busy
+                        onClicked: backend.exportR2ModmanCode()
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: backend.lanSharing
+                    spacing: 8
+                    BadgePill {
+                        text: qsTr("LIVE ON WI-FI")
+                        pillColor: theme.colors.green
                     }
                     Label {
                         Layout.fillWidth: true
+                        text: backend.lanShareUrl
+                        textFormat: Text.PlainText
+                        font.family: "monospace"
+                        elide: Text.ElideMiddle
+                    }
+                    AccentButton {
+                        text: qsTr("Copy link")
+                        onClicked: backend.copyText(backend.lanShareUrl, qsTr("Wi-Fi share link"))
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: backend.lanFirewallCommand !== ""
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignLeft
                         wrapMode: Text.Wrap
                         font.pixelSize: 12
-                        color: theme.colors.muted || theme.foreground
-                        text: qsTr("Paste your free Nexus Mods personal API key so clicking \"Mod Manager Download\" on Nexus downloads mods straight into Modbox.")
+                        color: theme.secondaryText
+                        text: qsTr("Your firewall is on. If your friend can't connect, run this in a terminal once: %1").arg(backend.lanFirewallCommand)
+                        textFormat: Text.PlainText
+                    }
+                    AccentButton {
+                        text: qsTr("Copy command")
+                        onClicked: backend.copyText(backend.lanFirewallCommand, "")
+                    }
+                }
+
+                RowLayout {
+                    objectName: "savedPack"
+                    Layout.fillWidth: true
+                    visible: backend.lastBundlePath !== ""
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignLeft
+                        text: qsTr("Pack file: %1").arg(backend.lastBundlePath.split("/").pop())
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                    }
+                    AccentButton {
+                        text: qsTr("Open folder")
+                        onClicked: backend.openPacksFolder()
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: backend.lastExportCode !== ""
+                    spacing: 8
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Share code: %1").arg(backend.lastExportCode)
+                        textFormat: Text.PlainText
+                        font.family: "monospace"
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+                    AccentButton {
+                        text: qsTr("Copy code")
+                        onClicked: backend.copyText(backend.lastExportCode, qsTr("share code"))
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    columns: page.narrow ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Field {
+                        id: packPathField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Paste a Wi-Fi link or path to a friend's .modbox.zip pack")
+                    }
+                    AccentButton {
+                        text: qsTr("Import pack")
+                        enabled: !backend.busy && packPathField.text.trim() !== ""
+                        onClicked: {
+                            backend.importUniversalPack(packPathField.text, "")
+                            if (!backend.statusError)
+                                packPathField.text = ""
+                        }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.narrow ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Field {
+                        id: r2CodeField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Paste a friend's r2modman / Gale profile code")
+                    }
+                    AccentButton {
+                        text: qsTr("Import code")
+                        enabled: !backend.busy && r2CodeField.text.trim() !== ""
+                        onClicked: {
+                            backend.importR2ModmanCode(r2CodeField.text, "")
+                            if (!backend.statusError)
+                                r2CodeField.text = ""
+                        }
+                    }
+                }
+            }
+
+            // Card 3: Nexus Account Key (1-click setup)
+            Panel {
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    text: qsTr("Nexus Mods 1-click downloads (optional)")
+                    font.pixelSize: 16
+                    font.bold: true
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.secondaryText
+                    text: qsTr("Paste your free Nexus Mods personal API key so clicking \"Mod Manager Download\" on Nexus downloads mods straight into Modbox.")
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    columns: page.narrow ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Field {
+                        id: nexusKeyField
+                        objectName: "nexusKeyField"
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        placeholderText: qsTr("Paste Nexus Mods API key here")
+                        text: backend.nexusApiKey
+                        onAccepted: backend.nexusApiKey = text
                     }
                     RowLayout {
-                        Layout.fillWidth: true
                         spacing: 8
-                        TextField {
-                            id: nexusKeyField
-                            Layout.fillWidth: true
-                            echoMode: TextInput.Password
-                            placeholderText: qsTr("Paste Nexus Mods API key here")
-                            text: backend.nexusApiKey
-                        }
-                        Button {
+                        AccentButton {
                             text: qsTr("Get free key")
-                            Material.roundedScale: theme.radius
                             onClicked: backend.openNexusApiKeysPage()
                         }
                         AccentButton {
-                            text: qsTr("Save")
-                            highlighted: nexusKeyField.text !== backend.nexusApiKey
+                            objectName: "saveNexusKey"
+                            readonly property bool unsaved: nexusKeyField.text.trim() !== backend.nexusApiKey
+                            text: unsaved || backend.nexusApiKey === "" ? qsTr("Save") : qsTr("Saved ✓")
+                            highlighted: unsaved
+                            enabled: unsaved
                             onClicked: backend.nexusApiKey = nexusKeyField.text
                         }
                     }
                 }
             }
 
-            // Card 5: Advanced / Technical Settings (collapsed by default!)
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: advCol.implicitHeight + 24
-                radius: theme.radius
-                color: theme.colors.lighter_background || theme.background
-                border.color: theme.colors.selection || "#333333"
+            // Card 4: Advanced / Technical Settings (collapsed by default!)
+            Panel {
+                objectName: "advancedCard"
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AccentButton {
+                        objectName: "advancedButton"
+                        flat: true
+                        width: Math.min(implicitWidth, parent.width)
+                        text: page.showAdvanced
+                              ? qsTr("▾ Hide advanced & Linux settings")
+                              : qsTr("▸ Advanced & Linux / Proton settings")
+                        onClicked: page.showAdvanced = !page.showAdvanced
+                    }
+                    AccentButton {
+                        text: qsTr("Open game folder")
+                        onClicked: backend.openGameFolder()
+                    }
+                }
 
                 ColumnLayout {
-                    id: advCol
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    spacing: 10
+                    Layout.fillWidth: true
+                    visible: page.showAdvanced
+                    spacing: 12
 
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
-                        Button {
-                            flat: true
-                            text: page.showAdvanced
-                                  ? qsTr("▾ Hide advanced & Linux settings")
-                                  : qsTr("▸ Advanced & Linux / Proton settings")
-                            onClicked: page.showAdvanced = !page.showAdvanced
+                        spacing: 8
+                        AccentButton {
+                            visible: !page.blocked
+                            text: qsTr("Re-run 1-click setup")
+                            enabled: !backend.busy
+                            onClicked: backend.runOneClickSetup()
                         }
-                        Item { Layout.fillWidth: true }
-                        Button {
-                            text: qsTr("Open game folder")
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.openGameFolder()
+                        AccentButton {
+                            visible: !page.blocked
+                            text: qsTr("Re-apply mods")
+                            onClicked: backend.deployActiveProfile()
+                        }
+                        AccentButton {
+                            text: qsTr("Restore clean game")
+                            onClicked: backend.undeployCurrentGame()
                         }
                     }
 
-                    ColumnLayout {
+                    CheckBox {
                         Layout.fillWidth: true
-                        visible: page.showAdvanced
-                        spacing: 10
+                        visible: !page.blocked && !page.nativeGame
+                        text: qsTr("Auto-configure Proton DLL overrides")
+                        checked: backend.autoPatchProton
+                        onToggled: backend.autoPatchProton = checked
+                    }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            CheckBox {
-                                text: qsTr("Auto-configure Proton DLL overrides")
-                                checked: backend.autoPatchProton
-                                onToggled: backend.autoPatchProton = checked
-                            }
-                            Item { Layout.fillWidth: true }
-                            Button {
-                                text: qsTr("Re-run 1-click setup")
-                                enabled: !backend.busy
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.runOneClickSetup()
-                            }
-                            Button {
-                                text: qsTr("Re-apply mods")
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.deployActiveProfile()
-                            }
-                            Button {
-                                text: qsTr("Restore clean game")
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.undeployCurrentGame()
-                            }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: !page.blocked
+                        horizontalAlignment: Text.AlignLeft
+                        text: backend.protonReport.summary || ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: theme.secondaryText
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: !page.blocked && text !== ""
+                        text: backend.protonReport.launchOption || ""
+                        textFormat: Text.PlainText
+                        font.family: "monospace"
+                        font.pixelSize: 12
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        visible: !page.blocked
+                        spacing: 8
+                        AccentButton {
+                            text: qsTr("Copy launch option")
+                            enabled: (backend.protonReport.launchOption || "") !== ""
+                            onClicked: backend.copyText(backend.protonReport.launchOption, qsTr("launch option"))
                         }
-
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            font.pixelSize: 12
-                            color: theme.colors.muted || theme.foreground
-                            text: backend.protonReport.summary || ""
+                        AccentButton {
+                            visible: !page.nativeGame
+                            text: qsTr("Wire Proton")
+                            enabled: Boolean(backend.protonReport.prefixExists)
+                            onClicked: backend.patchProtonPrefix()
                         }
+                    }
 
-                        RowLayout {
+                    GridLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        visible: !page.blocked && !page.nativeGame
+                        columns: page.narrow ? 1 : 2
+                        columnSpacing: 8
+                        rowSpacing: 8
+                        Field {
+                            id: overrideField
+                            function add() {
+                                backend.addManualDllOverride(text)
+                                if (!backend.statusError)
+                                    text = ""
+                            }
+                            objectName: "overrideField"
                             Layout.fillWidth: true
+                            placeholderText: qsTr("Extra DLL override (e.g. dinput8=n,b)")
+                            onAccepted: add()
+                        }
+                        AccentButton {
+                            text: qsTr("Add override")
+                            enabled: overrideField.text.trim() !== ""
+                            onClicked: overrideField.add()
+                        }
+                    }
+                    Repeater {
+                        model: page.blocked ? [] : backend.manualOverrides
+                        delegate: RowLayout {
+                            required property string modelData
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 4
                             spacing: 8
                             Label {
                                 Layout.fillWidth: true
-                                text: backend.protonReport.steamLaunchOption || "%command%"
+                                horizontalAlignment: Text.AlignLeft
+                                text: modelData
+                                textFormat: Text.PlainText
                                 font.family: "monospace"
                                 font.pixelSize: 12
-                                elide: Text.ElideMiddle
+                                elide: Text.ElideRight
                             }
-                            Button {
-                                text: qsTr("Copy launch option")
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.copyText(backend.protonReport.steamLaunchOption || "%command%", qsTr("launch option"))
-                            }
-                            Button {
-                                text: qsTr("Wire Proton")
-                                enabled: Boolean(backend.protonReport.prefixExists)
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.patchProtonPrefix()
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            TextField {
-                                id: manualDllField
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Extra DLL override (e.g. dinput8=n,b)")
-                                onAccepted: {
-                                    backend.addManualDllOverride(text)
-                                    text = ""
-                                }
-                            }
-                            Button {
-                                text: qsTr("Add override")
-                                Material.roundedScale: theme.radius
-                                onClicked: {
-                                    backend.addManualDllOverride(manualDllField.text)
-                                    manualDllField.text = ""
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            TextField {
-                                id: slugField
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Thunderstore slug")
-                                text: backend.currentGame.thunderstoreSlug || ""
-                            }
-                            TextField {
-                                id: nexusField
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Nexus Mods domain")
-                                text: backend.currentGame.nexusDomain || ""
-                            }
-                            ComboBox {
-                                id: loaderBox
-                                model: ["BepInEx", "MelonLoader", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
-                                currentIndex: Math.max(0, model.indexOf(backend.currentGame.loaderType || "Generic"))
-                                Material.roundedScale: theme.radius
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            TextField {
-                                id: launchCmdField
-                                Layout.fillWidth: true
-                                placeholderText: qsTr("Custom launch command (optional)")
-                                text: backend.currentGame.customLaunchCommand || ""
-                            }
-                            Button {
-                                text: qsTr("Save game settings")
-                                Material.roundedScale: theme.radius
-                                onClicked: backend.updateGameSettings(slugField.text, nexusField.text, loaderBox.currentText, launchCmdField.text)
+                            AccentButton {
+                                flat: true
+                                text: qsTr("Remove")
+                                onClicked: backend.removeManualDllOverride(modelData)
                             }
                         }
                     }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        columns: page.width < 720 ? 1 : 3
+                        columnSpacing: 8
+                        rowSpacing: 12
+                        Field {
+                            id: slugField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Thunderstore page name")
+                            text: backend.currentGame.thunderstoreSlug || ""
+                        }
+                        Field {
+                            id: nexusField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Nexus Mods page name")
+                            text: backend.currentGame.nexusDomain || ""
+                        }
+                        Choice {
+                            id: loaderBox
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: parent.columns === 1 ? Number.POSITIVE_INFINITY : 170
+                            readonly property var known: ["BepInEx", "MelonLoader", "Lovely", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
+                            readonly property string used: backend.currentGame.loaderType || "Generic"
+                            model: known.includes(used) ? known : known.concat([used])
+                            currentIndex: model.indexOf(used)
+                        }
+                    }
+                    Field {
+                        id: launchCmdField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Custom launch command (optional)")
+                        text: backend.currentGame.customLaunchCommand || ""
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AccentButton {
+                            text: qsTr("Save game settings")
+                            onClicked: backend.updateGameSettings(slugField.text, nexusField.text, loaderBox.currentText, launchCmdField.text)
+                        }
+                        AccentButton {
+                            objectName: "removeGameButton"
+                            visible: Boolean(backend.currentGame.isCustom)
+                            flat: true
+                            text: qsTr("Remove game from Modbox")
+                            onClicked: question.askRemoveGame(backend.currentGame.id, page.game)
+                        }
+                    }
+                }
+            }
+
+            // Card 5: what the mods' own settings files hold, for the few who need it
+            Panel {
+                objectName: "modSettingsCard"
+                visible: !page.blocked && backend.configFiles.length > 0
+
+                AccentButton {
+                    objectName: "modSettingsButton"
+                    flat: true
+                    Layout.maximumWidth: parent.width
+                    text: page.showModSettings ? qsTr("▾ Hide mod settings") : qsTr("▸ Mod settings")
+                    onClicked: page.showModSettings = !page.showModSettings
+                }
+
+                Choice {
+                    Layout.fillWidth: true
+                    visible: page.showModSettings
+                    model: backend.configFileLabels
+                    currentIndex: backend.selectedConfigIndex
+                    onActivated: backend.selectedConfigIndex = currentIndex
+                }
+
+                Repeater {
+                    model: page.showModSettings ? backend.configFields : []
+                    delegate: Rectangle {
+                        id: setting
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: fieldRow.implicitHeight + 14
+                        radius: Math.min(4, theme.radius)
+                        color: theme.background
+                        border.color: theme.hairline
+
+                        RowLayout {
+                            id: fieldRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 10
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignLeft
+                                    text: setting.modelData.key
+                                    textFormat: Text.PlainText
+                                    font.bold: true
+                                    font.pixelSize: 13
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: setting.modelData.description !== ""
+                                    horizontalAlignment: Text.AlignLeft
+                                    text: setting.modelData.description
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 8
+                                    elide: Text.ElideRight
+                                    color: theme.secondaryText
+                                }
+                            }
+
+                            Loader {
+                                sourceComponent: setting.modelData.valueType === "bool" ? switchEditor : textEditor
+                                Component {
+                                    id: switchEditor
+                                    Switch {
+                                        checked: setting.modelData.value.toLowerCase() === "true"
+                                        onToggled: backend.updateConfigValue(setting.modelData.section, setting.modelData.key, checked ? "true" : "false")
+                                    }
+                                }
+                                Component {
+                                    id: textEditor
+                                    Field {
+                                        implicitWidth: page.narrow ? 130 : 190
+                                        text: setting.modelData.value
+                                        Component.onCompleted: cursorPosition = 0 // a long value shows its start
+                                        onEditingFinished: {
+                                            if (text !== setting.modelData.value)
+                                                backend.updateConfigValue(setting.modelData.section, setting.modelData.key, text)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    objectName: "modSettingsLimit"
+                    Layout.fillWidth: true
+                    visible: page.showModSettings && backend.configFields.length >= 500
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
+                    color: theme.secondaryText
+                    text: qsTr("Modbox shows the first 500 settings. The rest are only in the file itself.")
                 }
             }
         }

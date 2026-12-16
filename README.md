@@ -10,7 +10,9 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 
 - **Sets up mods in one click.** Modbox works out which mod loader a game needs, downloads it, puts it in the right place and tells Proton to load it. If something is missing, it says what.
 - **Finds your games** in Steam, Heroic, Lutris and Omakade. You can add any other game folder by hand.
-- **Gets mods from Thunderstore**, along with everything they depend on. Nexus Mods works with your own free API key. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
+- **Gets mods from Thunderstore and Nexus Mods.** Search either one under **Get Mods**. Mods from Thunderstore come with everything they depend on. With a free Nexus API key, downloads from Nexus land in Modbox too. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
+- **Keeps mods up to date.** **Check updates** looks for newer versions of your Thunderstore mods, and you update one or all of them.
+- **Shows which mods clash.** When two mods change the same file, both say so, and the arrows decide which one wins.
 - **Keeps the original game safe.** Mods are links, not copies, and every file they replace is kept. **Play Original** takes them out again, even if Modbox was closed halfway.
 - **Keeps separate packs** for one game, such as one for playing with friends and one for yourself.
 - **Shares packs with friends** as r2modman and Gale codes, as a file, or directly over your home network.
@@ -49,9 +51,10 @@ cmake --install build --prefix ~/.local
 
 ## First steps
 
-1. Start the game once the normal way and quit, so that Proton creates its folder.
-2. Open Modbox, pick the game and click **1-Click Mod Setup**.
-3. Choose mods under **Get Mods**, then click **Play with Mods**.
+1. Open Modbox, pick the game and click **1-Click Mod Setup**.
+2. Choose mods under **Get Mods**, then click **Play with Mods**.
+
+If one more step is needed, **My Mods** says so. A game that never ran, for example, has to start once so that Proton can set it up.
 
 Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers how to undo everything and how to remove Modbox.
 
@@ -60,8 +63,11 @@ Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers
 | Key | Action |
 | --- | --- |
 | `1` – `3` | My Mods, Get Mods, Share & Settings |
-| `↑` / `↓` | Choose a game |
-| `Space` | Turn the selected mod on or off |
+| `↑` / `↓` | Choose a game, or a mod when the mod list has the keys |
+| `Tab` | Go to the next button, field or list |
+| `Space` | Turn the marked mod on or off |
+| `Delete` | Remove the marked mod |
+| `Alt` + `↑` / `↓` | Move the marked mod up or down |
 | `S` | Run 1-click mod setup |
 | `L` | Apply mods and start the game |
 | `A` | Add a game folder |
@@ -70,7 +76,7 @@ Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers
 | `R` | Look for games again |
 | `/` | Search your games |
 | `?` | Show the shortcuts |
-| `Esc` | Close a dialog or message |
+| `Esc` | Close a dialog or message, or leave a field or the mod list |
 | `Q` | Quit |
 
 ## Bar plugin
