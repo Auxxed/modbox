@@ -541,7 +541,10 @@ bool Backend::needsProton(const GameEntry &game) {
            || !QDir(game.installPath).entryList({"*.exe"}, QDir::Files).isEmpty();
 }
 
-QString Backend::unsupportedReason(const GameEntry &game) {
+QString Backend::unsupportedReason(const GameEntry &game) const {
+    if (!GameDiscovery::flatpakMaySee(game.flatpak, m_deployer.dataRoot()))
+        return tr("%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here: %2")
+            .arg(game.source, "flatpak override --user --filesystem=" + QString(m_deployer.dataRoot()).replace(QDir::homePath() + "/", "~/") + " " + game.flatpak);
     const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath);
     if (unity.nativeLinux && (game.loaderType == "MelonLoader" || (game.loaderType == "BepInEx" && StoreClient::bepInExFor(unity).fullName.isEmpty())))
         return tr("%1 is running its Linux version, which these mods can't load into. In Steam, open "

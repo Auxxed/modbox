@@ -40,6 +40,16 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-16">
+      <description>
+        <p>Protects your game files much better: an interrupted undo, a moved game folder or a changed save no longer costs you a file. Also adds packs you can rename, updates with everything they need, and BepInEx for Linux games.</p>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-12-16">
+      <description>
+        <p>Cover pictures, updates for mods, and a searchable Nexus Mods list.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-15">
       <description>
         <p>First release.</p>

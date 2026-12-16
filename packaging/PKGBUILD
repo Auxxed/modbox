@@ -4,7 +4,7 @@
 # helpers would offer it as an update to this package.
 
 pkgname=modbox-mod-manager
-pkgver=0.1.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Game mod manager for Omarchy: sets up mod loaders, adds mods and switches between packs'
 arch=('x86_64' 'aarch64')

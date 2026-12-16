@@ -28,6 +28,7 @@ struct GameEntry {
     bool hasAntiCheat = false;    // Anti-cheat files were found in the game folder
     bool modsBlocked = false;     // Online game: never install a mod loader, whatever it is linked to
     bool hasSteamWorkshop = false;
+    QString flatpak;              // Launcher that keeps the game in its own sandbox: "com.valvesoftware.Steam"
     QString missingLoader;        // What this game's mods need and Modbox can't set up: "SMAPI", "load order"
     bool isProton = false;
     bool isCustom = false;

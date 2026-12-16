@@ -43,6 +43,10 @@ public:
     static void enrichMetadata(GameEntry *game, bool keepFolder = false);
     // A mod loader this game's mods need and Modbox can't install, or "".
     static QString missingLoaderFor(const GameEntry &game);
+    // The Flatpak app a launcher's file or folder belongs to, such as "com.valvesoftware.Steam".
+    static QString flatpakOf(const QString &path);
+    // Whether the user let that app see a folder, with `flatpak override` or Flatseal.
+    static bool flatpakMaySee(const QString &app, const QString &folder, const QString &home = QDir::homePath());
 
     // Thunderstore's own data, bundled by bin/update-games. The loader a community's mods are
     // built on ("bepinex", "melonloader", "recursive-melonloader"...), "" when unknown.

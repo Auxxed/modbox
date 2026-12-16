@@ -6,6 +6,7 @@
   "%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.": "%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.",
   "%1 downloaded your pack.": "%1 downloaded your pack.",
   "%1 downloads": "%1 downloads",
+  "%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here: %2": "%1 from Flatpak can't see the mods yet. Run this in a terminal once, restart %1 and press R here: %2",
   "%1 has no Thunderstore page, and these mods come from there.": "%1 has no Thunderstore page, and these mods come from there.",
   "%1 has no Thunderstore page, so a code can't carry its mods. Save a pack file instead.": "%1 has no Thunderstore page, so a code can't carry its mods. Save a pack file instead.",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.",

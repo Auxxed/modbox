@@ -3297,6 +3297,38 @@ private slots:
         QCOMPARE(GameDiscovery::resolveGameRoot(dir.filePath("plate")), dir.filePath("plate/PlateUp"));
     }
 
+    void flatpakLaunchersNeedToSeeTheMods() {
+        QTemporaryDir dir;
+        const QString home = dir.path(), app = "com.valvesoftware.Steam", mods = home + "/.local/share/modbox";
+        QCOMPARE(GameDiscovery::flatpakOf(home + "/.var/app/" + app + "/.local/share/Steam"), app);
+        QCOMPARE(GameDiscovery::flatpakOf(home + "/.local/share/Steam"), QString());
+        QVERIFY(GameDiscovery::flatpakMaySee("", mods, home));
+        QVERIFY(GameDiscovery::flatpakMaySee("net.lutris.Lutris", mods, home));
+        QVERIFY(!GameDiscovery::flatpakMaySee(app, mods, home));
+        const auto allow = [&](const QByteArray &places) {
+            write(home + "/.local/share/flatpak/overrides/" + app, "[Context]\nfilesystems=" + places + ";\n");
+            return GameDiscovery::flatpakMaySee(app, mods, home);
+        };
+        QVERIFY(allow("/mnt/games;~/.local/share/modbox"));
+        QVERIFY(allow("xdg-data/modbox:create"));
+        QVERIFY(allow("home"));
+        QVERIFY(!allow("~/.local/share/modbox:ro"));
+        QVERIFY(!allow("!home"));
+        QVERIFY(!allow("~/.local/share/mod"));
+
+        // The window says so before anything is downloaded.
+        const QString steam = dir.filePath(".var/app/" + app + "/Steam");
+        QVERIFY(write(steam + "/steamapps/appmanifest_1.acf", "\"AppState\"\n{\n\"appid\" \"1\"\n\"name\" \"Alpha\"\n\"installdir\" \"Alpha\"\n\"StateFlags\" \"4\"\n}\n"));
+        QVERIFY(write(steam + "/steamapps/common/Alpha/Alpha.exe", "x"));
+        QVERIFY(QDir().mkpath(steam + "/steamapps/common/Alpha/BepInEx"));
+        DiscoveryPaths paths;
+        paths.steamRoot = steam;
+        Backend backend(paths, dir.filePath("data"), true);
+        QCOMPARE(backend.games().size(), 1);
+        QCOMPARE(backend.setupStep(), QString("unsupported"));
+        QVERIFY2(backend.unsupportedReason().contains("flatpak override --user --filesystem="), qPrintable(backend.unsupportedReason()));
+    }
+
     void unsupportedGamesSayWhatTheyNeed() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("Stardew/Stardew Valley.exe"), "x"));
