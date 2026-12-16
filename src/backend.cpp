@@ -618,6 +618,10 @@ void Backend::applyState(GameEntry *g, const GameModState &st) {
         g->enabledModCount = 0;
         g->conflictCount = 0;
         for (const ModEntry &m : p->mods) {
+            if (m.id.startsWith(Deployer::packSettingsPrefix())) {
+                --g->totalModCount;
+                continue;
+            }
             if (m.enabled)
                 ++g->enabledModCount;
             if (!m.conflicts.isEmpty())

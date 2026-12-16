@@ -898,6 +898,8 @@ private slots:
 
         // Taking the settings out again is like removing any mod.
         backend.selectGameById("custom-alpha");
+        QCOMPARE(backend.currentGame().value("enabledModCount").toInt(), 2);
+        QCOMPARE(backend.currentGame().value("totalModCount").toInt(), 3);
         backend.removeMod(mods[3].id);
         QVERIFY(!QFileInfo::exists(alpha + "/BepInEx/config/some.mod.cfg"));
         QCOMPARE(contents(alpha + "/BepInEx/plugins/data.json"), QByteArray("{}"));

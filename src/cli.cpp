@@ -103,6 +103,10 @@ QList<GameEntry> loadEnrichedGames(const DiscoveryPaths &paths, const Deployer &
             g.totalModCount = p->mods.size();
             int enabled = 0, conflicts = 0;
             for (const ModEntry &m : p->mods) {
+                if (m.id.startsWith(Deployer::packSettingsPrefix())) {
+                    --g.totalModCount;
+                    continue;
+                }
                 if (m.enabled)
                     ++enabled;
                 if (!m.conflicts.isEmpty())
