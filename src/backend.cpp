@@ -27,6 +27,7 @@
 #include <utility>
 
 #include "configeditor.h"
+#include "logreader.h"
 #include "protonbridge.h"
 
 // What people paste and drop: file:// links, ~/ and quotes around a path.
@@ -807,6 +808,35 @@ QStringList Backend::neededBy(const ProfileEntry &pack, const QString &modId) {
 QStringList Backend::manualOverrides() const {
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
     return p ? p->dllOverrides : QStringList();
+}
+
+QVariantList Backend::loaderLogs() const {
+    QVariantList out;
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return out;
+    for (const LoaderLogEntry &e : LogReader::discoverLogs(*g))
+        out.append(QVariantMap{{"label", e.label}, {"path", e.path}, {"totalBytes", e.totalBytes}});
+    return out;
+}
+
+QVariantMap Backend::readLoaderLog(int index) const {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return {};
+    const QList<LoaderLogEntry> logs = LogReader::discoverLogs(*g);
+    if (logs.isEmpty())
+        return {};
+    const int safeIdx = std::clamp(index, 0, static_cast<int>(logs.size()) - 1);
+    const LoaderLogSnippet snip = LogReader::readTail(logs[safeIdx]);
+    return QVariantMap{
+        {"ok", snip.ok},
+        {"label", snip.label},
+        {"path", snip.path},
+        {"text", snip.text},
+        {"truncated", snip.truncated},
+        {"totalBytes", snip.totalBytes},
+    };
 }
 
 QVariantMap Backend::protonReport() const {
@@ -1761,6 +1791,132 @@ void Backend::installNexusMod(const QString &packageUrl, const QString &, const 
         reloadCurrentGameState();
     }
     downloadFromNexus(link, m_deployer.loadState(link.gameId).activeProfile);
+}
+
+void Backend::clearNexusModFiles() {
+    if (m_nexusFilesReply) {
+        m_nexusFilesReply->abort();
+        m_nexusFilesReply.clear();
+    }
+    if (m_nexusFilesLoading || !m_nexusModFiles.isEmpty() || !m_nexusFilesError.isEmpty()) {
+        m_nexusFilesLoading = false;
+        m_nexusModFiles.clear();
+        m_nexusFilesError.clear();
+        emit nexusFilesChanged();
+    }
+}
+
+void Backend::fetchNexusModFiles(const QString &packageUrl) {
+    static const QRegularExpression page(QStringLiteral("^https://www\\.nexusmods\\.com/([a-z0-9]+)/mods/(\\d+)$"));
+    const QRegularExpressionMatch m = page.match(packageUrl);
+    clearNexusModFiles();
+    if (!m.hasMatch() || m_nexusApiKey.trimmed().isEmpty())
+        return;
+
+    const QString domain = m.captured(1);
+    const QString modId = m.captured(2);
+    m_nexusFilesLoading = true;
+    emit nexusFilesChanged();
+
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = askNexus("/v1/games/" + domain + "/mods/" + modId + "/files.json");
+    m_nexusFilesReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, locker] {
+        reply->deleteLater();
+        if (reply != m_nexusFilesReply || reply->error() == QNetworkReply::OperationCanceledError)
+            return;
+        m_nexusFilesReply.clear();
+        m_nexusFilesLoading = false;
+        if (reply->error() != QNetworkReply::NoError) {
+            m_nexusFilesError = tr("Couldn't load the file list from Nexus Mods.");
+            emit nexusFilesChanged();
+            return;
+        }
+
+        const QJsonArray files = QJsonDocument::fromJson(reply->read(4 * 1024 * 1024)).object().value("files").toArray();
+        struct Row {
+            int rank = 0;
+            qint64 uploaded = 0;
+            QVariantMap map;
+        };
+        QList<Row> rows;
+        for (const QJsonValue &v : files) {
+            const QJsonObject f = v.toObject();
+            const qint64 fileId = f.value("file_id").toInteger();
+            if (fileId <= 0)
+                continue;
+            const QString cat = f.value("category_name").toString().toUpper();
+            if (cat == "ARCHIVED" || cat == "OLD_VERSION" || cat == "REMOVED")
+                continue;
+            const bool isPrimary = f.value("is_primary").toBool();
+            const int rank = cat == "MAIN" ? (isPrimary ? 4 : 3)
+                             : cat == "UPDATE" ? 2
+                             : cat == "OPTIONAL" ? 1 : 0;
+            const QString catLabel = cat == "MAIN" ? tr("Main file")
+                                     : cat == "UPDATE" ? tr("Update")
+                                     : cat == "OPTIONAL" ? tr("Optional")
+                                     : QString();
+            const QString name = Deployer::plainText(f.value("name").toString(), 120);
+            const QString version = Deployer::plainText(f.value("version").toString(), 40);
+            const QString desc = Deployer::plainText(f.value("description").toString(), 400);
+            rows.append({
+                rank,
+                f.value("uploaded_timestamp").toInteger(),
+                QVariantMap{
+                    {"fileId", QString::number(fileId)},
+                    {"name", name.isEmpty() ? Deployer::plainText(f.value("file_name").toString(), 120) : name},
+                    {"version", version},
+                    {"description", desc},
+                    {"sizeKb", f.value("size_kb").toInteger()},
+                    {"categoryLabel", catLabel},
+                    {"isMain", cat == "MAIN"},
+                },
+            });
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+            return a.rank != b.rank ? a.rank > b.rank : a.uploaded > b.uploaded;
+        });
+        QVariantList list;
+        for (const Row &r : rows)
+            list.append(r.map);
+        m_nexusModFiles = list;
+        if (m_nexusModFiles.isEmpty())
+            m_nexusFilesError = tr("No downloadable files were listed for this mod.");
+        emit nexusFilesChanged();
+    });
+}
+
+void Backend::installNexusModFile(const QString &packageUrl, const QString &name, const QString &fileId, const QString &) {
+    static const QRegularExpression page(QStringLiteral("^https://www\\.nexusmods\\.com/([a-z0-9]+)/mods/(\\d+)$"));
+    const QRegularExpressionMatch m = page.match(packageUrl);
+    const GameEntry *g = selectedGame();
+    if (!g || !m.hasMatch() || fileId.trimmed().isEmpty() || refusedForAntiCheat(*g))
+        return;
+    NexusLink link;
+    link.url = packageUrl;
+    link.domain = m.captured(1);
+    link.modId = m.captured(2);
+    link.fileId = fileId.trimmed();
+    link.gameId = g->id;
+    link.modName = name;
+    if (m_nexusApiKey.trimmed().isEmpty()) {
+        QDesktopServices::openUrl(QUrl(packageUrl + "?tab=files"));
+        setStatus(tr("Opened %1 in your browser. Choose Manual Download there and drop the file here, or add your free Nexus key in Share & Settings.").arg(name));
+        return;
+    }
+    if (inUse(link.gameId, QStringLiteral("Vanilla"))) {
+        m_deployer.setActiveProfile(link.gameId, QStringLiteral("Default"));
+        reloadCurrentGameState();
+    }
+    downloadFromNexus(link, m_deployer.loadState(link.gameId).activeProfile);
+}
+
+void Backend::openModWebPage(const QString &url) {
+    const QUrl u(url.trimmed());
+    const QString host = u.host().toLower();
+    if (u.scheme() != "https" || (host != "thunderstore.io" && host != "www.nexusmods.com" && host != "nexusmods.com"))
+        return;
+    QDesktopServices::openUrl(u);
 }
 
 // Asks which files the mod has first: for the newest one when none was chosen, and to see whether it

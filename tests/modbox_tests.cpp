@@ -5074,6 +5074,89 @@ private slots:
         QCOMPARE(docBadCode, 1);
         QVERIFY(QJsonDocument::fromJson(docBadOut).object().value("issueCount").toInt() >= 2);
     }
+
+    void logDialogAndModDetailNexusPickerWork() {
+        AppWindow app;
+        QVERIFY(app.addGame("LogAndNexus", "Generic"));
+        const QString gameDir = app.dir.filePath("LogAndNexus");
+        QVERIFY(write(gameDir + "/BepInEx/LogOutput.log", "Boot OK\nPlugin Ready\n"));
+        app.backend.rescanGames();
+        app.backend.selectGameById("custom-logandnexus");
+        QVERIFY(app.show());
+
+        // Verify LogDialog opens and reads sanitized log text.
+        QCOMPARE(app.backend.loaderLogs().size(), 1);
+        QObject *logDialog = app.dialog("logDialog");
+        QVERIFY(logDialog);
+        QVERIFY(QMetaObject::invokeMethod(logDialog, "openLog"));
+        QTRY_VERIFY(logDialog->property("opened").toBool());
+        QObject *logText = app.find("logDialogText");
+        QVERIFY(logText);
+        QVERIFY(logText->property("text").toString().contains("Plugin Ready"));
+        QVERIFY(QMetaObject::invokeMethod(logDialog, "close"));
+        QTRY_VERIFY(!logDialog->property("opened").toBool());
+
+        // Mock Nexus API serving files.json (Main + Optional + Archived), download_link.json, and zip payload.
+        const QString zipSrc = app.dir.filePath("opt-src");
+        QVERIFY(write(zipSrc + "/optional-patch.txt", "opt-content"));
+        const QString zipPath = app.dir.filePath("optional.zip");
+        QCOMPARE(QProcess::execute("bsdtar", {"-a", "-cf", zipPath, "-C", zipSrc, "."}), 0);
+        const QByteArray zipBytes = read(zipPath);
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString baseUrl = "http://127.0.0.1:" + QString::number(server.serverPort());
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [socket, baseUrl, zipBytes] {
+                const QByteArray req = socket->readAll();
+                const QByteArray firstLine = req.left(req.indexOf("\r\n"));
+                QByteArray body;
+                if (firstLine.contains("/files.json")) {
+                    body = "{\"files\":["
+                           "{\"file_id\":101,\"name\":\"Main File\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"is_primary\":true,\"size_kb\":500,\"uploaded_timestamp\":100},"
+                           "{\"file_id\":202,\"name\":\"Optional Patch\",\"version\":\"1.1\",\"category_name\":\"OPTIONAL\",\"is_primary\":false,\"size_kb\":120,\"uploaded_timestamp\":200},"
+                           "{\"file_id\":303,\"name\":\"Old Build\",\"version\":\"0.9\",\"category_name\":\"ARCHIVED\",\"is_primary\":false,\"size_kb\":400,\"uploaded_timestamp\":50}"
+                           "]}";
+                } else if (firstLine.contains("/files/202/download_link.json")) {
+                    body = "[{\"URI\":\"" + baseUrl.toUtf8() + "/dl/optional.zip\"}]";
+                } else if (firstLine.contains("/dl/optional.zip")) {
+                    body = zipBytes;
+                }
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+
+        app.backend.setNexusUrl(baseUrl);
+        app.backend.setNexusApiKey("test-key");
+
+        QObject *detailDialog = app.dialog("modDetailDialog");
+        QVERIFY(detailDialog);
+        const QVariantMap pkg{
+            {"fullName", "nexus-demo-42"},
+            {"name", "Demo Mod"},
+            {"owner", "Author"},
+            {"latestVersion", "1.0"},
+            {"description", "Full detailed description."},
+            {"source", "nexus"},
+            {"packageUrl", "https://www.nexusmods.com/demo/mods/42"},
+        };
+        QVERIFY(QMetaObject::invokeMethod(detailDialog, "openFor", Q_ARG(QVariant, pkg)));
+        QTRY_VERIFY(detailDialog->property("opened").toBool());
+        QTRY_COMPARE(app.backend.nexusModFiles().size(), 2); // Archived file filtered out!
+        QCOMPARE(app.backend.nexusModFiles().at(0).toMap().value("fileId").toString(), QString("101"));
+        QCOMPARE(app.backend.nexusModFiles().at(1).toMap().value("fileId").toString(), QString("202"));
+
+        // Install the Optional file (202) directly.
+        app.backend.installNexusModFile("https://www.nexusmods.com/demo/mods/42", "Optional Patch", "202", "1.1");
+        QTRY_VERIFY(!app.backend.busy());
+        QCOMPARE(read(gameDir + "/BepInEx/plugins/nexus-demo-42-202/optional-patch.txt"), QByteArray("opt-content"));
+
+        QVERIFY(QMetaObject::invokeMethod(detailDialog, "close"));
+        QTRY_VERIFY(!detailDialog->property("opened").toBool());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
 };
 
 QTEST_MAIN(ModboxTests)

@@ -47,6 +47,7 @@ class Backend : public QObject {
     Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
     Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
+    Q_PROPERTY(QVariantList loaderLogs READ loaderLogs NOTIFY profileStateChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
     Q_PROPERTY(QString linkedCommunity READ linkedCommunity NOTIFY linkedCommunityChanged)
@@ -57,6 +58,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool storeUnavailable READ storeUnavailable NOTIFY storeChanged)
     Q_PROPERTY(QString storeUnavailableReason READ storeUnavailableReason NOTIFY storeChanged)
     Q_PROPERTY(QString storeStatus READ storeStatus NOTIFY storeChanged)
+    Q_PROPERTY(bool nexusFilesLoading READ nexusFilesLoading NOTIFY nexusFilesChanged)
+    Q_PROPERTY(QVariantList nexusModFiles READ nexusModFiles NOTIFY nexusFilesChanged)
+    Q_PROPERTY(QString nexusFilesError READ nexusFilesError NOTIFY nexusFilesChanged)
 
     Q_PROPERTY(QStringList configFiles READ configFiles NOTIFY configChanged)
     Q_PROPERTY(QStringList configFileLabels READ configFileLabels NOTIFY configChanged)
@@ -113,6 +117,8 @@ public:
     int outdatedModCount() const;
     QVariantMap protonReport() const;
     QStringList manualOverrides() const; // Added by hand to this pack
+    QVariantList loaderLogs() const;
+    Q_INVOKABLE QVariantMap readLoaderLog(int index = 0) const;
 
     QVariantList storePackages() const;
     // The Thunderstore community linked to this game by hand, or "" when Modbox matched it.
@@ -127,6 +133,9 @@ public:
     bool storeUnavailable() const { return m_storeUnavailable; }
     QString storeUnavailableReason() const { return m_storeUnavailableReason; }
     QString storeStatus() const { return m_storeStatus; }
+    bool nexusFilesLoading() const { return m_nexusFilesLoading; }
+    QVariantList nexusModFiles() const { return m_nexusModFiles; }
+    QString nexusFilesError() const { return m_nexusFilesError; }
 
     QStringList configFiles() const;
     QStringList configFileLabels() const;
@@ -211,6 +220,10 @@ public:
     Q_INVOKABLE void installStorePackage(const QString &fullName);
     // Downloads a mod from the Nexus list, or opens its page where Nexus wants a click there.
     Q_INVOKABLE void installNexusMod(const QString &packageUrl, const QString &fullName, const QString &name);
+    Q_INVOKABLE void fetchNexusModFiles(const QString &packageUrl);
+    Q_INVOKABLE void clearNexusModFiles();
+    Q_INVOKABLE void installNexusModFile(const QString &packageUrl, const QString &name, const QString &fileId, const QString &version);
+    Q_INVOKABLE void openModWebPage(const QString &url);
     Q_INVOKABLE void checkModUpdates();
     Q_INVOKABLE void updateMod(const QString &modId);
     Q_INVOKABLE void updateAllMods();
@@ -250,6 +263,7 @@ signals:
     void selectionChanged();
     void profileStateChanged();
     void storeChanged();
+    void nexusFilesChanged();
     void linkedCommunityChanged();
     void configChanged();
     void syncChanged();
@@ -398,6 +412,10 @@ private:
     QNetworkReply *askNexus(const QString &path, const QString &query = {});
     void downloadFromNexus(NexusLink link, const QString &profile);
     QTimer m_nexusSearchTimer;
+    QPointer<QNetworkReply> m_nexusFilesReply;
+    bool m_nexusFilesLoading = false;
+    QVariantList m_nexusModFiles;
+    QString m_nexusFilesError;
     QFileSystemWatcher m_stateWatcher;
 
     // Puts packages into the download queue, except those that are only needed and already there.

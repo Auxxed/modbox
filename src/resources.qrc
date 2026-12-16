@@ -17,6 +17,8 @@
     <file>FomodDialog.qml</file>
     <file>GameRow.qml</file>
     <file>ListRow.qml</file>
+    <file>LogDialog.qml</file>
+    <file>ModDetailDialog.qml</file>
     <file>PageTab.qml</file>
     <file>Panel.qml</file>
     <file>Picture.qml</file>

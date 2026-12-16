@@ -98,7 +98,7 @@ ApplicationWindow {
     // Single keys are typing in a text field, and rest while a question is open.
     readonly property bool typing: Boolean(activeFocusItem && "cursorPosition" in activeFocusItem)
                                    || addGameDialog.opened || newProfileDialog.opened || installModDialog.opened
-                                   || linkDialog.opened || fomodDialog.opened || modsPage.asking || settingsSharePage.asking
+                                   || linkDialog.opened || fomodDialog.opened || modsPage.asking || browsePage.asking || settingsSharePage.asking
     // Lists use the arrow keys themselves.
     readonly property bool inList: modsPage.keysInList || Boolean(activeFocusItem && "currentIndex" in activeFocusItem)
 
@@ -116,7 +116,7 @@ ApplicationWindow {
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: gameFilterField.forceActiveFocus() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "Escape"; enabled: !(addGameDialog.opened || newProfileDialog.opened || installModDialog.opened
-                                              || linkDialog.opened || fomodDialog.opened || modsPage.asking || settingsSharePage.asking); onActivated: {
+                                              || linkDialog.opened || fomodDialog.opened || modsPage.asking || browsePage.asking || settingsSharePage.asking); onActivated: {
         if (helpPopup.opened) helpPopup.close()
         else if (win.typing || win.inList) win.contentItem.forceActiveFocus()
         else backend.clearStatus()

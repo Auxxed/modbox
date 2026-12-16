@@ -9,7 +9,7 @@ Item {
 
     property bool showAdvanced: false
     property bool showModSettings: false
-    readonly property bool asking: renameDialog.opened || question.opened
+    readonly property bool asking: renameDialog.opened || question.opened || logDialog.opened
     readonly property string game: backend.currentGame.title || ""
     readonly property string gameId: backend.selectedGameId
     onGameIdChanged: showModSettings = false
@@ -64,6 +64,11 @@ Item {
             action = () => backend.removeCustomGame(id)
             open()
         }
+    }
+
+    LogDialog {
+        id: logDialog
+        objectName: "logDialog"
     }
 
     Flickable {
@@ -386,6 +391,12 @@ Item {
                     AccentButton {
                         text: qsTr("Open game folder")
                         onClicked: backend.openGameFolder()
+                    }
+                    AccentButton {
+                        objectName: "viewLogButton"
+                        visible: backend.loaderLogs.length > 0
+                        text: qsTr("View mod log")
+                        onClicked: logDialog.openLog()
                     }
                 }
 

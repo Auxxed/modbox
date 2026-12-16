@@ -7,6 +7,7 @@ Item {
     id: page
     signal openInstallDialog()
 
+    readonly property bool asking: detailDialog.opened
     readonly property bool hasThunderstore: (backend.currentGame.thunderstoreSlug || "") !== ""
     readonly property bool hasNexus: (backend.currentGame.nexusDomain || "") !== ""
     readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
@@ -26,6 +27,11 @@ Item {
     }
     function fullCount(count) {
         return Number(count || 0).toLocaleString(Qt.locale(), "f", 0)
+    }
+
+    ModDetailDialog {
+        id: detailDialog
+        objectName: "modDetailDialog"
     }
 
     FittingPage {
@@ -172,6 +178,11 @@ Item {
                     border.color: hovered ? theme.outline : theme.hairline
 
                     HoverHandler { id: hover }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: detailDialog.openFor(storeRow.modelData)
+                    }
 
                     RowLayout {
                         anchors.fill: parent
