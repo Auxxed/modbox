@@ -1,6 +1,8 @@
 #include "cli.h"
 
 #include <QDir>
+#include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -8,6 +10,7 @@
 #include <QProcess>
 #include <QSet>
 #include <QTextStream>
+#include <QTimer>
 
 #include "deployer.h"
 #include "packsync.h"
@@ -35,8 +38,8 @@ void printHelp() {
         << "  modbox proton <game> [--patch | --unpatch] [--json]\n"
         << "  modbox install <game> <path> [--profile <name>] [--json]\n"
         << "  modbox add-game <title> <path> [--loader <type>] [--thunderstore <slug>] [--nexus <domain>] [--launch <cmd>] [--json]\n"
-        << "  modbox snapshot export <game> <dest> [--profile <name>] [--json]\n"
-        << "  modbox snapshot import <game> <bundle> [--profile <name>] [--json]\n"
+        << "  modbox snapshot export <game> <dest.modbox.zip|.json|.r2z> [--profile <name>] [--json]\n"
+        << "  modbox snapshot import <game> <pack file> [--profile <name>] [--json]\n"
         << "  modbox launch <game> [--profile <name>]\n"
         << "  modbox --version | --help\n";
 }
@@ -110,6 +113,105 @@ QList<GameEntry> loadEnrichedGames(const DiscoveryPaths &paths, const Deployer &
         }
     }
     return games;
+}
+
+// The file name decides the format: .json is a list, .r2z is for r2modman and Gale, and anything
+// else is a Modbox pack with all its files.
+int exportSnapshot(const GameEntry &game, const QString &path, const QString &profileName, const Deployer &deployer, bool json) {
+    QTextStream out(stdout), err(stderr);
+    const GameModState state = deployer.loadState(game.id);
+    const ProfileEntry *profile = state.findProfile(profileName);
+    if (!profile) {
+        err << "Profile not found: " << profileName << "\n";
+        return 1;
+    }
+    QString error;
+    QStringList leftOut;
+    const bool ok = path.endsWith(".json", Qt::CaseInsensitive) ? PackSync::exportSnapshotJson(game, *profile, path, &error)
+                    : path.endsWith(".r2z", Qt::CaseInsensitive) ? PackSync::exportR2z(game, *profile, path, &leftOut, &error)
+                                                                 : PackSync::exportUniversalBundleZip(game, *profile, deployer, path, &error);
+    if (!ok) {
+        err << error << "\n";
+        return 1;
+    }
+    if (json) {
+        printJson(QJsonObject{{"ok", true}, {"path", path}, {"profile", profile->name}, {"leftOut", QJsonArray::fromStringList(leftOut)}});
+    } else {
+        out << "Exported pack to " << path << "\n";
+        if (!leftOut.isEmpty())
+            out << "Not in it, because they aren't from Thunderstore: " << leftOut.join(", ") << "\n";
+    }
+    return 0;
+}
+
+// Exits with 1 when any mod is missing, even though the rest is installed.
+int importSnapshot(const GameEntry &game, const QString &path, const QString &profileName, const Deployer &deployer, bool json) {
+    QTextStream out(stdout), err(stderr);
+    PackContents pack;
+    PackInstall install;
+    QString error;
+    if (!PackSync::readPack(game, path, deployer.dataRoot(), &pack, &error)) {
+        err << error << "\n";
+        return 1;
+    }
+    error = PackSync::refusal(game, pack, deployer.dataRoot());
+    if (!error.isEmpty() || !PackSync::installPack(game, profileName, pack, deployer, &install, &error)) {
+        err << error << "\n";
+        return 1;
+    }
+
+    StoreClient store(deployer.dataRoot() + "/cache");
+    const int total = int(install.downloads.size());
+    for (int i = 0; i < total; ++i) {
+        const PackMod &mod = install.downloads[i];
+        const QString archive = deployer.dataRoot() + "/downloads/"
+                                + Deployer::sanitizeModId(mod.pkg.fullName + "-" + mod.pkg.latestVersion) + ".zip";
+        err << "Downloading " << mod.pkg.name << " (" << i + 1 << " of " << total << ")\n";
+        err.flush();
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+            QEventLoop loop;
+            const auto finished = QObject::connect(&store, &StoreClient::downloadFinished, &loop, [&] { ok = true; loop.quit(); });
+            const auto failed = QObject::connect(&store, &StoreClient::downloadError, &loop, [&](const QString &, const QString &message) {
+                error = message;
+                loop.quit();
+            });
+            QTimer::singleShot(0, &loop, [&] { store.downloadToFile(mod.pkg.downloadUrl, archive); });
+            loop.exec();
+            QObject::disconnect(finished);
+            QObject::disconnect(failed);
+            ok = ok && PackSync::installDownloaded(game, install.profileName, mod, archive, deployer, &error);
+            QFile::remove(archive);
+        }
+        if (ok) {
+            ++install.installed;
+        } else {
+            install.failed << mod.pkg.name;
+            err << mod.pkg.name << " failed: " << error << "\n";
+        }
+    }
+    const int settings = PackSync::finishPack(game, install.profileName, pack, deployer);
+
+    const qsizetype listed = pack.mods.size() + pack.unavailable.size();
+    const bool ok = install.installed == listed;
+    if (json) {
+        printJson(QJsonObject{{"ok", ok},
+                              {"profile", install.profileName},
+                              {"listed", listed},
+                              {"installed", install.installed},
+                              {"settings", settings},
+                              {"failed", QJsonArray::fromStringList(install.failed)},
+                              {"unavailable", QJsonArray::fromStringList(pack.unavailable)},
+                              {"skippedFiles", pack.skippedFiles}});
+    } else {
+        out << "Imported " << install.profileName << ": " << install.installed << " of " << listed << " mods, "
+            << settings << " settings files\n";
+        if (!install.failed.isEmpty())
+            out << "Couldn't be installed: " << install.failed.join(", ") << "\n";
+        if (!pack.unavailable.isEmpty())
+            out << "Not on Thunderstore: " << pack.unavailable.join(", ") << "\n";
+    }
+    return ok ? 0 : 1;
 }
 
 } // namespace
@@ -437,41 +539,10 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             err << "Game not found: " << pos[2] << "\n";
             return 1;
         }
-        const QString filePath = pos[3];
-        const QString prof = optionValue(arguments, "--profile", game.activeProfile);
-        QString error;
-        if (sub == "export") {
-            const GameModState st = deployer.loadState(game.id);
-            const ProfileEntry *p = st.findProfile(prof);
-            if (!p) {
-                err << "Profile not found: " << prof << "\n";
-                return 1;
-            }
-            const bool ok = filePath.endsWith(".json", Qt::CaseInsensitive)
-                                ? PackSync::exportSnapshotJson(game, *p, deployer.dataRoot(), filePath, &error)
-                                : PackSync::exportUniversalBundleZip(game, *p, deployer, filePath, &error);
-            if (!ok) {
-                err << error << "\n";
-                return 1;
-            }
-            if (json)
-                printJson(QJsonObject{{"ok", true}, {"path", filePath}, {"profile", p->name}});
-            else
-                out << "Exported pack to " << filePath << "\n";
-            return 0;
-        }
-        if (sub == "import") {
-            QString summary;
-            if (!PackSync::importUniversalBundle(game, optionValue(arguments, "--profile"), filePath, deployer, &summary, &error)) {
-                err << error << "\n";
-                return 1;
-            }
-            if (json)
-                printJson(QJsonObject{{"ok", true}, {"summary", summary}});
-            else
-                out << summary << "\n";
-            return 0;
-        }
+        if (sub == "export")
+            return exportSnapshot(game, pos[3], optionValue(arguments, "--profile", game.activeProfile), deployer, json);
+        if (sub == "import")
+            return importSnapshot(game, pos[3], optionValue(arguments, "--profile"), deployer, json);
         err << "Unknown snapshot action: " << sub << "\n";
         return 1;
     }

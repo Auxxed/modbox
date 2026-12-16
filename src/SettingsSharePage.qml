@@ -107,6 +107,13 @@ Item {
                         color: theme.colors.muted || theme.foreground
                         text: qsTr("Send your exact mods and settings to a friend on Wi-Fi, save a shareable pack file, or import a friend's code.")
                     }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: theme.colors.muted || theme.foreground
+                        text: qsTr("Export code puts your mod list and settings on Thunderstore, where anyone with the code can open them.")
+                    }
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -150,6 +157,24 @@ Item {
                             text: qsTr("Copy link")
                             Material.roundedScale: theme.radius
                             onClicked: backend.copyText(backend.lanShareUrl, qsTr("Wi-Fi share link"))
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: backend.lanFirewallCommand !== ""
+                        spacing: 8
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 12
+                            color: theme.colors.muted || theme.foreground
+                            text: qsTr("Your firewall is on. If your friend can't connect, run this in a terminal once: %1").arg(backend.lanFirewallCommand)
+                        }
+                        Button {
+                            text: qsTr("Copy command")
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.copyText(backend.lanFirewallCommand, "")
                         }
                     }
 

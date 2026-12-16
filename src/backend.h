@@ -2,9 +2,11 @@
 
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QVariantList>
 #include <QVariantMap>
+#include <memory>
 
 #include "deployer.h"
 #include "gamediscovery.h"
@@ -46,6 +48,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(bool lanSharing READ lanSharing NOTIFY syncChanged)
     Q_PROPERTY(QString lanShareUrl READ lanShareUrl NOTIFY syncChanged)
+    Q_PROPERTY(QString lanFirewallCommand READ lanFirewallCommand NOTIFY syncChanged)
     Q_PROPERTY(QString lastExportCode READ lastExportCode NOTIFY syncChanged)
     Q_PROPERTY(QString lastBundlePath READ lastBundlePath NOTIFY syncChanged)
 
@@ -100,8 +103,12 @@ public:
 
     bool lanSharing() const { return m_packSync.isLanSharing(); }
     QString lanShareUrl() const { return m_packSync.lanShareUrl(); }
+    // What lets friends through while sharing with Omarchy's firewall on, or "" when nothing blocks them.
+    QString lanFirewallCommand() const;
     QString lastExportCode() const { return m_lastExportCode; }
     QString lastBundlePath() const { return m_lastBundlePath; }
+    // Where profile codes and the mods in shared packs come from. Tests point it at their own server.
+    void setThunderstoreUrl(const QString &url) { m_thunderstoreUrl = url; }
 
     bool autoPatchProton() const { return m_autoPatchProton; }
     void setAutoPatchProton(bool enabled);
@@ -231,6 +238,7 @@ private:
 
     QString m_lastExportCode;
     QString m_lastBundlePath;
+    QString m_thunderstoreUrl = PackSync::defaultThunderstoreUrl();
 
     bool m_autoPatchProton = true;
     QString m_nexusApiKey;
@@ -254,11 +262,27 @@ private:
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile);
 
+    // One shared pack at a time goes into its new profile, whatever game is on screen meanwhile.
+    struct PackRun {
+        GameEntry game;
+        PackContents pack;
+        PackInstall install;
+        QString previousProfile;
+        QSet<int> retried;
+        int waiting = 0; // Downloads still to come
+    };
+    std::unique_ptr<PackRun> m_pack;
+    QString savePackFile();
+    void importPackFile(const QString &gameId, const QString &path, const QString &profileName);
+    void packDownloadDone(int index, const QString &archivePath);
+    void finishPackImport();
+
     struct QueuedDownload {
         GameEntry game;
         QString profileName;
         StorePackage pkg;
         bool isSetup = false;
+        int packIndex = -1; // Into m_pack's downloads
     };
     QList<QueuedDownload> m_downloadQueue;
     bool m_downloading = false;

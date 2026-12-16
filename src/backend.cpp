@@ -16,9 +16,9 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
-#include <QTemporaryDir>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QUuid>
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -90,6 +90,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
         const QString kind = ctx.value("kind").toString();
         if (kind == "store_pkg") {
             m_downloading = false;
+            if (const int packIndex = ctx.value("packIndex", -1).toInt(); packIndex >= 0) {
+                packDownloadDone(packIndex, destPath);
+                processDownloadQueue();
+                return;
+            }
             const GameEntry *g = gameById(ctx.value("gameId").toString());
             const bool isSetup = ctx.value("isSetup").toBool();
             if (!g) {
@@ -112,6 +117,7 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
 
             QString err;
             bool ok = m_deployer.installFromPath(targetGame, prof, destPath, hint, nullptr, &err);
+            QFile::remove(destPath);
             if (ok) {
                 const DeployResult res = m_deployer.deployProfile(targetGame, prof, isSetup || m_autoPatchProton);
                 ok = res.ok;
@@ -152,19 +158,9 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             }
             setBusy(false);
         } else if (kind == "bundle_pull") {
-            const GameEntry *g = gameById(ctx.value("gameId").toString());
-            if (!g) {
-                setBusy(false);
-                return;
-            }
-            QString summary, err;
-            if (PackSync::importUniversalBundle(*g, ctx.value("profile").toString(), destPath, m_deployer, &summary, &err)) {
-                setStatus(summary);
-                reloadCurrentGameState();
-            } else {
-                setStatus(err, true);
-            }
             setBusy(false);
+            importPackFile(ctx.value("gameId").toString(), destPath, ctx.value("profile").toString());
+            QFile::remove(destPath);
         }
     });
 
@@ -172,6 +168,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
         const QString text = tr("Download failed: %1").arg(message);
         if (ctx.value("kind").toString() == "store_pkg")
             m_downloading = false;
+        if (const int packIndex = ctx.value("packIndex", -1).toInt(); packIndex >= 0) {
+            packDownloadDone(packIndex, {});
+            processDownloadQueue();
+            return;
+        }
         if (ctx.value("isSetup").toBool())
             failSetup(text);
         else
@@ -1096,6 +1097,14 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
     const GameEntry *g = selectedGame();
     if (!g || urls.isEmpty())
         return;
+    for (const QUrl &u : urls) {
+        const QString path = u.isLocalFile() ? u.toLocalFile() : u.toString();
+        if (path.endsWith(".modbox.zip", Qt::CaseInsensitive) || path.endsWith(".modbox.json", Qt::CaseInsensitive)
+            || path.endsWith(".r2z", Qt::CaseInsensitive)) {
+            importUniversalPack(path);
+            return;
+        }
+    }
 
     // If user drops a mod while on Vanilla, automatically switch to Default so it just works!
     if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
@@ -1107,11 +1116,6 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
     QString lastName;
     for (const QUrl &u : urls) {
         const QString path = u.isLocalFile() ? u.toLocalFile() : u.toString();
-        if (path.endsWith(".modbox.zip", Qt::CaseInsensitive) || path.endsWith(".modbox.json", Qt::CaseInsensitive)
-            || path.endsWith(".r2z", Qt::CaseInsensitive)) {
-            importUniversalPack(path);
-            return;
-        }
         ModEntry installed;
         QString err;
         if (m_deployer.installFromPath(*g, m_currentState.activeProfile, path, ModEntry{}, &installed, &err)) {
@@ -1322,8 +1326,12 @@ void Backend::processDownloadQueue() {
         {"dependencies", job.pkg.dependencies},
         {"gameId", job.game.id},
         {"isSetup", job.isSetup},
+        {"packIndex", job.packIndex},
     };
-    setStatus(tr("Downloading %1 %2...").arg(job.pkg.name, job.pkg.latestVersion));
+    if (job.packIndex >= 0)
+        setStatus(tr("Downloading %1 (%2 of %3)...").arg(job.pkg.name).arg(job.packIndex + 1).arg(m_pack->install.downloads.size()));
+    else
+        setStatus(tr("Downloading %1 %2...").arg(job.pkg.name, job.pkg.latestVersion));
     m_store.downloadToFile(job.pkg.downloadUrl, dest, ctx);
 }
 
@@ -1386,58 +1394,186 @@ void Backend::copyText(const QString &text, const QString &label) {
     setStatus(label.isEmpty() ? tr("Copied to clipboard.") : tr("Copied %1 to clipboard.").arg(label));
 }
 
-void Backend::exportUniversalPack() {
+QString Backend::savePackFile() {
     const GameEntry *g = selectedGame();
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
     if (!g || !p)
-        return;
-
-    const QString outDir = m_deployer.dataRoot() + "/packs";
-    const QString fileName = Deployer::sanitizeModId(g->id + "-" + p->name) + ".modbox.zip";
-    const QString dest = outDir + "/" + fileName;
+        return {};
+    if (p->mods.isEmpty()) {
+        setStatus(tr("This pack has no mods to share yet."), true);
+        return {};
+    }
+    const QString dest = m_deployer.dataRoot() + "/packs/" + Deployer::sanitizeModId(g->id + "-" + p->name) + ".modbox.zip";
     QString err;
     if (!PackSync::exportUniversalBundleZip(*g, *p, m_deployer, dest, &err)) {
         setStatus(err, true);
-        return;
+        return {};
     }
     m_lastBundlePath = dest;
     emit syncChanged();
-    setStatus(tr("Exported universal pack to %1").arg(dest));
+    return dest;
+}
+
+void Backend::exportUniversalPack() {
+    if (const QString path = savePackFile(); !path.isEmpty())
+        setStatus(tr("Exported universal pack to %1").arg(path));
 }
 
 void Backend::importUniversalPack(const QString &bundlePathOrUrl, const QString &targetProfileName) {
     const GameEntry *g = selectedGame();
-    if (!g)
-        return;
     QString input = bundlePathOrUrl.trimmed();
-    if (input.isEmpty())
+    if (!g || input.isEmpty())
         return;
+    if (input.startsWith("#r2modman") || !QUuid::fromString(input).isNull()) {
+        importR2ModmanCode(input, targetProfileName);
+        return;
+    }
     if (input.startsWith("file://"))
         input = QUrl(input).toLocalFile();
+    if (input.startsWith("~/"))
+        input.replace(0, 1, QDir::homePath());
 
     if (input.startsWith("http://") || input.startsWith("https://")) {
         setBusy(true);
         setStatus(tr("Pulling universal pack from LAN/URL..."));
-        const QString dest = m_deployer.dataRoot() + "/downloads/pulled-pack.modbox.zip";
+        const QString dest = m_deployer.dataRoot() + "/downloads/pulled-pack";
         m_store.downloadToFile(input, dest, {{"kind", "bundle_pull"}, {"profile", targetProfileName}, {"gameId", g->id}});
         return;
     }
+    importPackFile(g->id, input, targetProfileName);
+}
 
-    QString summary, err;
-    if (!PackSync::importUniversalBundle(*g, targetProfileName, input, m_deployer, &summary, &err)) {
+void Backend::importPackFile(const QString &gameId, const QString &path, const QString &profileName) {
+    const GameEntry *g = gameById(gameId);
+    if (!g) {
+        setStatus(tr("That game is no longer in the list."), true);
+        return;
+    }
+    if (m_pack) {
+        setStatus(tr("Another pack is still being imported. Try again when it is done."), true);
+        return;
+    }
+    auto run = std::make_unique<PackRun>();
+    run->game = *g;
+    QString err;
+    if (!PackSync::readPack(*g, path, m_deployer.dataRoot(), &run->pack, &err, m_thunderstoreUrl)) {
         setStatus(err, true);
         return;
     }
+    if (const QString reason = PackSync::refusal(*g, run->pack, m_deployer.dataRoot(), m_communities); !reason.isEmpty()) {
+        setStatus(reason, true);
+        return;
+    }
+    run->previousProfile = m_deployer.loadState(gameId).activeProfile;
+    if (!PackSync::installPack(*g, profileName, run->pack, m_deployer, &run->install, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    m_pack = std::move(run);
+    m_pack->waiting = int(m_pack->install.downloads.size());
+    for (int i = 0; i < m_pack->waiting; ++i)
+        m_downloadQueue.append({m_pack->game, m_pack->install.profileName, m_pack->install.downloads[i].pkg, false, i});
     reloadCurrentGameState();
-    setStatus(summary);
+    if (m_pack->waiting == 0) {
+        finishPackImport();
+        return;
+    }
+    setBusy(true);
+    processDownloadQueue();
+}
+
+// Without an archive the download failed.
+void Backend::packDownloadDone(int index, const QString &archivePath) {
+    if (!m_pack)
+        return;
+    const PackMod &mod = m_pack->install.downloads[index];
+    const bool ok = !archivePath.isEmpty()
+                    && PackSync::installDownloaded(m_pack->game, m_pack->install.profileName, mod, archivePath, m_deployer);
+    if (!archivePath.isEmpty())
+        QFile::remove(archivePath);
+    if (!ok && !m_pack->retried.contains(index)) {
+        // With dozens of downloads in a row, one hiccup is normal: each gets a second try.
+        m_pack->retried.insert(index);
+        m_downloadQueue.prepend({m_pack->game, m_pack->install.profileName, mod.pkg, false, index});
+        return;
+    }
+    if (ok)
+        ++m_pack->install.installed;
+    else
+        m_pack->install.failed << mod.pkg.name;
+    if (--m_pack->waiting == 0)
+        finishPackImport();
+    else if (ok && selectedGameId() == m_pack->game.id)
+        reloadCurrentGameState();
+}
+
+void Backend::finishPackImport() {
+    const std::unique_ptr<PackRun> run = std::move(m_pack);
+    const GameEntry game = gameById(run->game.id) ? *gameById(run->game.id) : run->game;
+    const PackInstall &done = run->install;
+    const auto list = [](const QStringList &names) {
+        return names.size() <= 6 ? names.join(", ") : tr("%1 and %2 more").arg(names.mid(0, 6).join(", ")).arg(names.size() - 6);
+    };
+
+    if (done.installed == 0 && !run->pack.mods.isEmpty()) {
+        // Nothing arrived, so don't leave an empty pack behind for every attempt.
+        m_deployer.deleteProfile(game.id, done.profileName);
+        m_deployer.setActiveProfile(game.id, run->previousProfile);
+        refreshGame(game.id);
+        reloadCurrentGameState();
+        setBusy(m_downloading || !m_downloadQueue.isEmpty());
+        setStatus(tr("None of the mods in this pack could be installed: %1. Check your internet connection and try again.")
+                      .arg(list(done.failed)), true);
+        return;
+    }
+
+    const int settings = PackSync::finishPack(game, done.profileName, run->pack, m_deployer);
+    // The user may have picked another pack while this one was downloading; then it waits its turn.
+    const bool active = m_deployer.loadState(game.id).activeProfile == done.profileName;
+    DeployResult res;
+    if (active)
+        res = m_deployer.deployProfile(game, done.profileName, m_autoPatchProton);
+    refreshGame(game.id);
+    reloadCurrentGameState();
+    emit storeChanged();
+    setBusy(m_downloading || !m_downloadQueue.isEmpty());
+
+    QStringList report{tr("Imported %1 for %2: %3 of %4 mods installed.")
+                           .arg(done.profileName, game.title)
+                           .arg(done.installed)
+                           .arg(run->pack.mods.size() + run->pack.unavailable.size())};
+    if (settings > 0)
+        report << tr("Settings files: %1.").arg(settings);
+    if (!done.failed.isEmpty())
+        report << tr("Couldn't be installed: %1.").arg(list(done.failed));
+    if (!run->pack.unavailable.isEmpty())
+        report << tr("Not on Thunderstore, so ask your friend for: %1.").arg(list(run->pack.unavailable));
+    if (run->pack.skippedFiles > 0)
+        report << tr("Files left out because they aren't settings: %1.").arg(run->pack.skippedFiles);
+    bool problem = !done.failed.isEmpty() || !run->pack.unavailable.isEmpty();
+    if (active && !res.ok) {
+        report << res.message;
+        problem = true;
+    } else if (active) {
+        const GameModState state = m_deployer.loadState(game.id);
+        const ProfileEntry *profile = state.findProfile(done.profileName);
+        const ProtonReport proton = ProtonBridge::inspect(game, profile ? *profile : ProfileEntry{}, m_deployer.dataRoot());
+        if (!proton.effectiveOverrides.isEmpty() && !proton.prefixPatched && !proton.steamLaunchWired) {
+            report << tr("Modbox can't find this game's Proton prefix yet, so start the game once and then click Play with Mods.");
+            problem = true;
+        }
+    }
+    setStatus(report.join(' '), problem);
 }
 
 void Backend::exportR2ModmanCode() {
+    const GameEntry *g = selectedGame();
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
-    if (!p)
+    if (!g || !p)
         return;
     QString err;
-    const QByteArray payload = PackSync::encodeR2ModmanPayload(*p, &err);
+    QStringList leftOut;
+    const QByteArray payload = PackSync::encodeR2ModmanPayload(*g, *p, &leftOut, &err);
     if (payload.isEmpty()) {
         setStatus(err, true);
         return;
@@ -1445,22 +1581,21 @@ void Backend::exportR2ModmanCode() {
 
     setBusy(true);
     setStatus(tr("Uploading profile code to Thunderstore..."));
-    QNetworkRequest req(QUrl("https://thunderstore.io/api/experimental/legacyprofile/create/"));
+    QNetworkRequest req(QUrl(m_thunderstoreUrl + "/api/experimental/legacyprofile/create/"));
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/octet-stream");
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
-    req.setTransferTimeout(15000);
+    req.setTransferTimeout(60000);
 
     auto locker = std::make_shared<QEventLoopLocker>();
     QNetworkReply *reply = m_nam.post(req, payload);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, locker]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, locker, leftOut]() {
         reply->deleteLater();
-        setBusy(false);
+        setBusy(m_downloading);
         if (reply->error() != QNetworkReply::NoError) {
             setStatus(tr("Profile code upload failed: %1").arg(reply->errorString()), true);
             return;
         }
-        const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
-        const QString key = obj.value("key").toString();
+        const QString key = QJsonDocument::fromJson(reply->readAll()).object().value("key").toString();
         if (key.isEmpty()) {
             setStatus(tr("Thunderstore did not return a profile code."), true);
             return;
@@ -1469,60 +1604,74 @@ void Backend::exportR2ModmanCode() {
         if (QClipboard *cb = QGuiApplication::clipboard())
             cb->setText(key);
         emit syncChanged();
-        setStatus(tr("Exported r2modman/Gale code %1 (copied to clipboard).").arg(key));
+        QString text = tr("Exported r2modman/Gale code %1 (copied to clipboard).").arg(key);
+        if (!leftOut.isEmpty())
+            text += " " + tr("Not in it, because they aren't from Thunderstore: %1.").arg(leftOut.join(", "));
+        setStatus(text, !leftOut.isEmpty());
     });
 }
 
 void Backend::importR2ModmanCode(const QString &codeOrPayload, const QString &targetProfileName) {
     const GameEntry *g = selectedGame();
-    if (!g)
-        return;
-    const QString trimmed = codeOrPayload.trimmed();
-    if (trimmed.isEmpty())
+    const QString input = codeOrPayload.trimmed();
+    if (!g || input.isEmpty())
         return;
 
-    auto handlePayload = [this, targetProfileName](const QByteArray &raw) {
-        const GameEntry *game = selectedGame();
-        if (!game)
-            return;
-        QTemporaryDir temp;
-        R2ProfileImport imported;
-        QString err;
-        if (!PackSync::decodeR2ModmanPayload(raw, temp.path(), &imported, &err)) {
-            setStatus(err, true);
-            return;
-        }
-        const QString profName = targetProfileName.trimmed().isEmpty()
-                                     ? (imported.profileName.isEmpty() ? QStringLiteral("Imported") : imported.profileName)
-                                     : targetProfileName.trimmed();
-        m_deployer.createProfile(game->id, profName);
-        m_deployer.setActiveProfile(game->id, profName);
-        reloadCurrentGameState();
-        setStatus(tr("Imported r2modman profile '%1' (%2 mods listed).").arg(profName).arg(imported.modStrings.size()));
+    const auto importText = [this, targetProfileName, gameId = g->id](const QByteArray &text) {
+        const QString path = m_deployer.dataRoot() + "/downloads/profile-code";
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly) && file.write(text) == text.size() && file.flush())
+            importPackFile(gameId, path, targetProfileName);
+        else
+            setStatus(tr("Can't open %1.").arg(path), true);
+        file.remove();
     };
-
-    if (trimmed.startsWith("#r2modman")) {
-        handlePayload(trimmed.toUtf8());
+    if (input.startsWith("#r2modman")) {
+        importText(input.toUtf8());
+        return;
+    }
+    const QUuid code = QUuid::fromString(input);
+    if (code.isNull()) {
+        if (input.contains('/'))
+            importUniversalPack(input, targetProfileName);
+        else
+            setStatus(tr("That isn't a profile code. Codes look like 0187a2b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b."), true);
         return;
     }
 
     setBusy(true);
-    setStatus(tr("Fetching profile code %1...").arg(trimmed));
-    QNetworkRequest req(QUrl(QStringLiteral("https://thunderstore.io/api/experimental/legacyprofile/get/%1/").arg(trimmed)));
+    setStatus(tr("Fetching profile code %1...").arg(code.toString(QUuid::WithoutBraces)));
+    QNetworkRequest req(QUrl(m_thunderstoreUrl + "/api/experimental/legacyprofile/get/" + code.toString(QUuid::WithoutBraces) + "/"));
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
-    req.setTransferTimeout(15000);
+    req.setTransferTimeout(30000);
 
     auto locker = std::make_shared<QEventLoopLocker>();
     QNetworkReply *reply = m_nam.get(req);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, handlePayload, locker]() {
+    connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received) {
+        if (received > 64 * 1024 * 1024)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, importText, locker]() {
         reply->deleteLater();
-        setBusy(false);
+        setBusy(m_downloading);
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404) {
+            setStatus(tr("Thunderstore doesn't know that code. It may be mistyped, or too old."), true);
+            return;
+        }
         if (reply->error() != QNetworkReply::NoError) {
             setStatus(tr("Profile code lookup failed: %1").arg(reply->errorString()), true);
             return;
         }
-        handlePayload(reply->readAll());
+        importText(reply->readAll());
     });
+}
+
+QString Backend::lanFirewallCommand() const {
+    QFile ufw("/etc/ufw/ufw.conf");
+    if (!m_packSync.isLanSharing() || !ufw.open(QIODevice::ReadOnly) || !ufw.readAll().contains("\nENABLED=yes"))
+        return {};
+    return QStringLiteral("sudo ufw allow %1/tcp").arg(m_packSync.lanSharePort());
 }
 
 void Backend::toggleLanShare() {
@@ -1532,12 +1681,11 @@ void Backend::toggleLanShare() {
         return;
     }
 
-    exportUniversalPack();
-    if (m_lastBundlePath.isEmpty())
+    const QString path = savePackFile();
+    if (path.isEmpty())
         return;
-
     QString url, err;
-    if (!m_packSync.startLanShare(m_lastBundlePath, &url, &err)) {
+    if (!m_packSync.startLanShare(path, &url, &err)) {
         setStatus(err, true);
         return;
     }
