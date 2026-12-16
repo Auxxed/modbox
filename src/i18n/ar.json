@@ -399,6 +399,7 @@
   "The game was left alone.": "لم تتغيّر اللعبة.",
   "The launch options in Steam are set up for mods.": "خيارات التشغيل في Steam مضبوطة للتعديلات.",
   "The log is empty.": "السجل فارغ.",
+  "The mod loader hasn't written anything yet. Start the game once with mods.": "لم يكتب محمّل التعديلات شيئاً بعد. شغّل اللعبة مرة واحدة مع التعديلات.",
   "The mod list in this pack can't be read.": "تعذّرت قراءة قائمة التعديلات في هذه الحزمة.",
   "The mod settings that came with this pack.": "إعدادات التعديلات المرفقة بهذه الحزمة.",
   "The mods are in %1, but that folder can't be found. Connect its drive and try again. Modbox keeps the original files until then.": "التعديلات في %1، لكن تعذّر العثور على ذلك المجلد. وصّل القرص الذي يحتويه وحاول مرة أخرى. يحتفظ Modbox بالملفات الأصلية حتى ذلك الحين.",

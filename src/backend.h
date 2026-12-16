@@ -118,6 +118,7 @@ public:
     QVariantMap protonReport() const;
     QStringList manualOverrides() const; // Added by hand to this pack
     QVariantList loaderLogs() const;
+    Q_INVOKABLE QVariantList discoverLoaderLogs() const { return loaderLogs(); }
     Q_INVOKABLE QVariantMap readLoaderLog(int index = 0) const;
     Q_INVOKABLE void copyLoaderLog(const QString &text);
     Q_INVOKABLE void copyModList();
@@ -178,6 +179,7 @@ public:
     enum class Started { No, Yes, NeedsSteam };
     static Started startGame(const GameEntry &game, const QString &profile);
     static bool isNewerVersion(const QString &have, const QString &latest);
+    static QString nexusDisplayName(const QString &modName, const QString &fileName);
     static QString loaderTypeIn(const GameModState &state, const QString &current);
     Q_INVOKABLE void rescanGames();
     Q_INVOKABLE void selectGameById(const QString &gameId);
@@ -224,7 +226,7 @@ public:
     Q_INVOKABLE void installNexusMod(const QString &packageUrl, const QString &fullName, const QString &name);
     Q_INVOKABLE void fetchNexusModFiles(const QString &packageUrl);
     Q_INVOKABLE void clearNexusModFiles();
-    Q_INVOKABLE void installNexusModFile(const QString &packageUrl, const QString &name, const QString &fileId, const QString &version);
+    Q_INVOKABLE void installNexusModFile(const QString &packageUrl, const QString &modName, const QString &fileId, const QString &fileName = {});
     Q_INVOKABLE void openModWebPage(const QString &url);
     Q_INVOKABLE void checkModUpdates();
     Q_INVOKABLE void updateMod(const QString &modId);

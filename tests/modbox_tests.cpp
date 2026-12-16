@@ -5121,22 +5121,38 @@ private slots:
 
     void logDialogAndModDetailNexusPickerWork() {
         AppWindow app;
-        QVERIFY(app.addGame("LogAndNexus", "Generic"));
+        QVERIFY(app.addGame("LogAndNexus", "BepInEx"));
         const QString gameDir = app.dir.filePath("LogAndNexus");
-        QVERIFY(write(gameDir + "/BepInEx/LogOutput.log", "Boot OK\nPlugin Ready\n"));
-        app.backend.rescanGames();
         app.backend.selectGameById("custom-logandnexus");
         QVERIFY(app.show());
 
-        // Verify LogDialog opens and reads sanitized log text.
-        QCOMPARE(app.backend.loaderLogs().size(), 1);
+        // Before any log exists on disk, the log dialog still opens with a clear empty message and Copy disabled.
         QObject *logDialog = app.dialog("logDialog");
         QVERIFY(logDialog);
         QVERIFY(QMetaObject::invokeMethod(logDialog, "openLog"));
         QTRY_VERIFY(logDialog->property("opened").toBool());
         QObject *logText = app.find("logDialogText");
+        QObject *logCopy = app.find("logCopyButton");
         QVERIFY(logText);
-        QVERIFY(logText->property("text").toString().contains("Plugin Ready"));
+        QVERIFY(logCopy);
+        QVERIFY(logText->property("text").toString().contains("Start the game once with mods"));
+        QVERIFY(!logCopy->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(logDialog, "close"));
+        QTRY_VERIFY(!logDialog->property("opened").toBool());
+
+        // Now a log appears on disk WITHOUT triggering profileStateChanged: opening the dialog finds it and scrolls to the end!
+        QByteArray longLog;
+        for (int i = 1; i <= 120; ++i)
+            longLog += "Line " + QByteArray::number(i) + ": loader progress\n";
+        longLog += "FINAL_MARKER_AT_BOTTOM\n";
+        QVERIFY(write(gameDir + "/BepInEx/LogOutput.log", longLog));
+        QVERIFY(QMetaObject::invokeMethod(logDialog, "openLog"));
+        QTRY_VERIFY(logDialog->property("opened").toBool());
+        QVERIFY(logText->property("text").toString().contains("FINAL_MARKER_AT_BOTTOM"));
+        QVERIFY(logCopy->property("enabled").toBool());
+        QObject *logScroll = app.find("logDialogScroll");
+        QVERIFY(logScroll);
+        QTRY_VERIFY(logScroll->property("contentItem").value<QObject *>()->property("contentY").toReal() > 0.0);
         QVERIFY(QMetaObject::invokeMethod(logDialog, "close"));
         QTRY_VERIFY(!logDialog->property("opened").toBool());
 
@@ -5168,9 +5184,11 @@ private slots:
                                  "{\"file_id\":202,\"name\":\"Optional Patch\",\"version\":\"1.1\",\"category_name\":\"OPTIONAL\",\"is_primary\":false,\"size_kb\":120,\"uploaded_timestamp\":200},"
                                  "{\"file_id\":303,\"name\":\"Old Build\",\"version\":\"0.9\",\"category_name\":\"ARCHIVED\",\"is_primary\":false,\"size_kb\":400,\"uploaded_timestamp\":50}"
                                  "]}";
+                } else if (firstLine.contains("/files/101/download_link.json")) {
+                    body = "[{\"URI\":\"" + baseUrl.toUtf8() + "/dl/main.zip\"}]";
                 } else if (firstLine.contains("/files/202/download_link.json")) {
                     body = "[{\"URI\":\"" + baseUrl.toUtf8() + "/dl/optional.zip\"}]";
-                } else if (firstLine.contains("/dl/optional.zip")) {
+                } else if (firstLine.contains("/dl/main.zip") || firstLine.contains("/dl/optional.zip")) {
                     body = zipBytes;
                 }
                 socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
@@ -5198,10 +5216,23 @@ private slots:
         QCOMPARE(app.backend.nexusModFiles().at(0).toMap().value("fileId").toString(), QString("101"));
         QCOMPARE(app.backend.nexusModFiles().at(1).toMap().value("fileId").toString(), QString("202"));
 
-        // Install the Optional file (202) directly.
-        app.backend.installNexusModFile("https://www.nexusmods.com/demo/mods/42", "Optional Patch", "202", "1.1");
+        // Generic file name ("Main File") keeps the mod's own name ("Demo Mod").
+        app.backend.installNexusModFile("https://www.nexusmods.com/demo/mods/42", "Demo Mod", "101", "Main File");
+        QTRY_VERIFY(!app.backend.busy());
+        QCOMPARE(app.backend.mods().size(), 1);
+        QCOMPARE(app.backend.mods().at(0).toMap().value("name").toString(), QString("Demo Mod"));
+
+        // Specific file name ("Optional Patch") appends in parentheses: "Demo Mod (Optional Patch)".
+        app.backend.installNexusModFile("https://www.nexusmods.com/demo/mods/42", "Demo Mod", "202", "Optional Patch");
         QTRY_VERIFY(!app.backend.busy());
         QCOMPARE(read(gameDir + "/BepInEx/plugins/nexus-demo-42-202/optional-patch.txt"), QByteArray("opt-content"));
+        QStringList installedNames;
+        for (const QVariant &v : app.backend.mods())
+            installedNames << v.toMap().value("name").toString();
+        QVERIFY(installedNames.contains("Demo Mod"));
+        QVERIFY(installedNames.contains("Demo Mod (Optional Patch)"));
+        QCOMPARE(Backend::nexusDisplayName("Cool Mod", "1080p"), QString("Cool Mod (1080p)"));
+        QCOMPARE(Backend::nexusDisplayName("Cool Mod", "Cool Mod v1.2.3"), QString("Cool Mod"));
 
         QVERIFY(QMetaObject::invokeMethod(detailDialog, "close"));
         QTRY_VERIFY(!detailDialog->property("opened").toBool());

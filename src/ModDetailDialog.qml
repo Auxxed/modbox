@@ -286,9 +286,9 @@ Dialog {
                                 text: qsTr("Add")
                                 onClicked: {
                                     backend.installNexusModFile(dialog.mod.packageUrl || "",
-                                                                fileCard.modelData.name || dialog.mod.name || "",
+                                                                dialog.mod.name || "",
                                                                 fileCard.modelData.fileId || "",
-                                                                fileCard.modelData.version || "")
+                                                                fileCard.modelData.name || "")
                                     dialog.close()
                                 }
                             }

@@ -1915,22 +1915,53 @@ void Backend::fetchNexusModFiles(const QString &packageUrl) {
     });
 }
 
-void Backend::installNexusModFile(const QString &packageUrl, const QString &name, const QString &fileId, const QString &) {
+QString Backend::nexusDisplayName(const QString &modName, const QString &fileName) {
+    const QString mod = modName.trimmed();
+    const QString file = fileName.trimmed();
+    if (mod.isEmpty())
+        return file;
+    if (file.isEmpty() || file.compare(mod, Qt::CaseInsensitive) == 0)
+        return mod;
+    QString norm = file.toLower();
+    norm.replace('_', ' ');
+    norm.replace('-', ' ');
+    norm = norm.simplified();
+    static const QSet<QString> generic{
+        QStringLiteral("main"), QStringLiteral("main file"), QStringLiteral("main mod"),
+        QStringLiteral("core"), QStringLiteral("core file"), QStringLiteral("base"),
+        QStringLiteral("base file"), QStringLiteral("default"), QStringLiteral("full"),
+        QStringLiteral("installer"), QStringLiteral("standard"), QStringLiteral("fomod"),
+        QStringLiteral("all in one"), QStringLiteral("aio"),
+    };
+    if (generic.contains(norm))
+        return mod;
+    if (file.startsWith(mod, Qt::CaseInsensitive)) {
+        const QString tail = file.mid(mod.size()).trimmed();
+        static const QRegularExpression justVersion(QStringLiteral("^[-_\\s]*(?:v)?\\d+(?:\\.\\d+)*(?:[-_a-z0-9]*)?$"),
+                                                    QRegularExpression::CaseInsensitiveOption);
+        if (tail.isEmpty() || justVersion.match(tail).hasMatch())
+            return mod;
+    }
+    return QStringLiteral("%1 (%2)").arg(mod, file);
+}
+
+void Backend::installNexusModFile(const QString &packageUrl, const QString &modName, const QString &fileId, const QString &fileName) {
     static const QRegularExpression page(QStringLiteral("^https://www\\.nexusmods\\.com/([a-z0-9]+)/mods/(\\d+)$"));
     const QRegularExpressionMatch m = page.match(packageUrl);
     const GameEntry *g = selectedGame();
     if (!g || !m.hasMatch() || fileId.trimmed().isEmpty() || refusedForAntiCheat(*g))
         return;
+    const QString displayName = nexusDisplayName(modName, fileName);
     NexusLink link;
     link.url = packageUrl;
     link.domain = m.captured(1);
     link.modId = m.captured(2);
     link.fileId = fileId.trimmed();
     link.gameId = g->id;
-    link.modName = name;
+    link.modName = displayName;
     if (m_nexusApiKey.trimmed().isEmpty()) {
         QDesktopServices::openUrl(QUrl(packageUrl + "?tab=files"));
-        setStatus(tr("Opened %1 in your browser. Choose Manual Download there and drop the file here, or add your free Nexus key in Share & Settings.").arg(name));
+        setStatus(tr("Opened %1 in your browser. Choose Manual Download there and drop the file here, or add your free Nexus key in Share & Settings.").arg(displayName));
         return;
     }
     if (inUse(link.gameId, QStringLiteral("Vanilla"))) {

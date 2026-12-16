@@ -394,7 +394,7 @@ Item {
                     }
                     AccentButton {
                         objectName: "viewLogButton"
-                        visible: backend.loaderLogs.length > 0
+                        visible: !page.blocked && ((backend.currentGame.loaderType || "Generic") !== "Generic" || backend.loaderLogs.length > 0)
                         text: qsTr("Show what the mod loader said")
                         onClicked: logDialog.openLog()
                     }

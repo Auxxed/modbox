@@ -391,6 +391,7 @@
   "The game was left alone.": "Spillet blev ikke ændret.",
   "The launch options in Steam are set up for mods.": "Startindstillingerne i Steam er sat op til mods.",
   "The log is empty.": "Loggen er tom.",
+  "The mod loader hasn't written anything yet. Start the game once with mods.": "Mod-indlæseren har ikke skrevet noget endnu. Start spillet én gang med mods.",
   "The mod list in this pack can't be read.": "Modlisten i pakken kan ikke læses.",
   "The mod settings that came with this pack.": "De modindstillinger, der fulgte med pakken.",
   "The mods are in %1, but that folder can't be found. Connect its drive and try again. Modbox keeps the original files until then.": "Dine mods er i %1, men den mappe kan ikke findes. Tilslut dens drev, og prøv igen. Modbox gemmer de originale filer så længe.",

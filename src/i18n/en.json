@@ -391,6 +391,7 @@
   "The game was left alone.": "The game was left alone.",
   "The launch options in Steam are set up for mods.": "The launch options in Steam are set up for mods.",
   "The log is empty.": "The log is empty.",
+  "The mod loader hasn't written anything yet. Start the game once with mods.": "The mod loader hasn't written anything yet. Start the game once with mods.",
   "The mod list in this pack can't be read.": "The mod list in this pack can't be read.",
   "The mod settings that came with this pack.": "The mod settings that came with this pack.",
   "The mods are in %1, but that folder can't be found. Connect its drive and try again. Modbox keeps the original files until then.": "The mods are in %1, but that folder can't be found. Connect its drive and try again. Modbox keeps the original files until then.",

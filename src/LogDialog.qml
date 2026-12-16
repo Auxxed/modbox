@@ -6,18 +6,35 @@ import QtQuick.Layouts
 Dialog {
     id: dialog
     property int logIndex: 0
+    property var logs: []
     property var snippet: ({})
 
     function openLog() {
         logIndex = 0
         refresh()
-        if (snippet.ok)
-            open()
+        open()
     }
 
     function refresh() {
+        logs = backend.discoverLoaderLogs()
+        if (logs.length === 0) {
+            snippet = ({ ok: false, text: "", truncated: false })
+            return
+        }
+        if (logIndex >= logs.length)
+            logIndex = 0
         snippet = backend.readLoaderLog(logIndex)
+        Qt.callLater(scrollToBottom)
     }
+
+    function scrollToBottom() {
+        if (!logScroll.contentItem)
+            return
+        const flick = logScroll.contentItem
+        flick.contentY = Math.max(0, flick.contentHeight - flick.height)
+    }
+
+    onOpened: Qt.callLater(scrollToBottom)
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -63,8 +80,8 @@ Dialog {
                     elide: Text.ElideRight
                 }
                 Choice {
-                    visible: backend.loaderLogs.length > 1
-                    model: backend.loaderLogs.map(item => item.label)
+                    visible: dialog.logs.length > 1
+                    model: dialog.logs.map(item => item.label)
                     currentIndex: dialog.logIndex
                     onActivated: {
                         dialog.logIndex = currentIndex
@@ -121,11 +138,14 @@ Dialog {
                 clip: true
 
                 ScrollView {
+                    id: logScroll
+                    objectName: "logDialogScroll"
                     anchors.fill: parent
                     anchors.margins: 8
                     clip: true
 
                     TextArea {
+                        id: logArea
                         objectName: "logDialogText"
                         readOnly: true
                         selectByMouse: true
@@ -135,7 +155,10 @@ Dialog {
                         font.pixelSize: 12
                         color: theme.foreground
                         background: null
-                        text: dialog.snippet.text || qsTr("The log is empty.")
+                        text: dialog.logs.length === 0
+                              ? qsTr("The mod loader hasn't written anything yet. Start the game once with mods.")
+                              : (dialog.snippet.text || qsTr("The log is empty."))
+                        onContentHeightChanged: if (dialog.opened) Qt.callLater(dialog.scrollToBottom)
                     }
                 }
             }
@@ -170,7 +193,7 @@ Dialog {
 
             AccentButton {
                 objectName: "logCopyButton"
-                enabled: (dialog.snippet.text || "") !== ""
+                enabled: dialog.logs.length > 0 && (dialog.snippet.text || "") !== ""
                 text: qsTr("Copy log")
                 onClicked: backend.copyLoaderLog(dialog.snippet.text || "")
             }
