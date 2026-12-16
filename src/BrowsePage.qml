@@ -16,6 +16,47 @@ Item {
         anchors.margins: 20
         spacing: 12
 
+        // 1-Click Mod Setup banner when the game hasn't had its mod loader / Proton configured yet.
+        Rectangle {
+            Layout.fillWidth: true
+            visible: Boolean(backend.currentGame.modsAvailable) && !backend.modSetupReady
+            implicitHeight: browseSetupRow.implicitHeight + 20
+            radius: Math.min(4, theme.radius)
+            color: theme.colors.lighter_background || theme.background
+            border.color: theme.accent
+
+            RowLayout {
+                id: browseSetupRow
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 12
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label {
+                        text: qsTr("Set up %1 for mods first").arg(backend.currentGame.title || "")
+                        font.pixelSize: 13
+                        font.bold: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 11
+                        color: theme.colors.muted || theme.foreground
+                        text: backend.modSetupSummary
+                    }
+                }
+
+                AccentButton {
+                    text: backend.busy ? qsTr("Setting up...") : qsTr("1-Click Mod Setup")
+                    highlighted: true
+                    enabled: !backend.busy
+                    onClicked: backend.runOneClickSetup()
+                }
+            }
+        }
+
         // Search & sort bar — only shown when this game has an in-app 1-click mod catalog
         RowLayout {
             Layout.fillWidth: true

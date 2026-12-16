@@ -11,6 +11,7 @@ struct GameModState {
     QString activeProfile = QStringLiteral("Default");
     QString deployedProfile;
     QString deployedFingerprint;
+    bool setupCompleted = false;
     QString thunderstoreSlugOverride;
     QString nexusDomainOverride;
     QString loaderTypeOverride;

@@ -396,6 +396,12 @@ Item {
                             }
                             Item { Layout.fillWidth: true }
                             Button {
+                                text: qsTr("Re-run 1-click setup")
+                                enabled: !backend.busy
+                                Material.roundedScale: theme.radius
+                                onClicked: backend.runOneClickSetup()
+                            }
+                            Button {
                                 text: qsTr("Re-apply mods")
                                 Material.roundedScale: theme.radius
                                 onClicked: backend.deployActiveProfile()

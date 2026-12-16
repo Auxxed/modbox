@@ -25,6 +25,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString activeProfile READ activeProfile NOTIFY profileStateChanged)
     Q_PROPERTY(QString deployedProfile READ deployedProfile NOTIFY profileStateChanged)
     Q_PROPERTY(bool needsDeploy READ needsDeploy NOTIFY profileStateChanged)
+    Q_PROPERTY(bool modSetupReady READ modSetupReady NOTIFY profileStateChanged)
+    Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
 
@@ -73,6 +75,8 @@ public:
     QString activeProfile() const;
     QString deployedProfile() const;
     bool needsDeploy() const;
+    bool modSetupReady() const;
+    QString modSetupSummary() const;
     QVariantList mods() const;
     QVariantMap protonReport() const;
 
@@ -143,6 +147,7 @@ public:
     // Storefront actions
     Q_INVOKABLE void refreshStore(bool forceRefresh = false);
     Q_INVOKABLE void installStorePackage(const QString &fullName);
+    Q_INVOKABLE void runOneClickSetup();
     Q_INVOKABLE void loadThunderstoreCommunities();
     Q_INVOKABLE void setGameThunderstoreSlug(const QString &slug);
 
@@ -227,8 +232,12 @@ private:
     QString m_settingsPath;
 
     bool m_busy = false;
+    bool m_pendingAutoSetup = false;
     QString m_statusMessage;
     bool m_statusError = false;
+
+    void finishThunderstoreAutoSetup(const QList<StorePackage> &packages);
+    void markSetupCompleted(const QString &gameId);
 
     struct QueuedDownload {
         GameEntry game;

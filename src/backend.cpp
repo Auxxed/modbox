@@ -48,6 +48,10 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                 m_rawCatalog = packages;
                 m_storeStatus = tr("%1 mods available on %2").arg(packages.size()).arg(source);
                 emit storeChanged();
+                if (m_pendingAutoSetup && source == "thunderstore") {
+                    m_pendingAutoSetup = false;
+                    finishThunderstoreAutoSetup(packages);
+                }
             });
 
     connect(&m_store, &StoreClient::catalogUnavailable, this,
@@ -58,6 +62,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                 m_rawCatalog.clear();
                 m_storeStatus.clear();
                 emit storeChanged();
+                if (m_pendingAutoSetup) {
+                    m_pendingAutoSetup = false;
+                    setBusy(false);
+                    setStatus(reason, true);
+                }
             });
 
     connect(&m_store, &StoreClient::catalogError, this, [this](const QString &, const QString &message) {
@@ -67,6 +76,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
         m_rawCatalog.clear();
         m_storeStatus.clear();
         emit storeChanged();
+        if (m_pendingAutoSetup) {
+            m_pendingAutoSetup = false;
+            setBusy(false);
+            setStatus(message, true);
+        }
     });
 
     connect(&m_store, &StoreClient::downloadFinished, this, [this](const QString &destPath, const QVariantMap &ctx) {
@@ -88,6 +102,8 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             QString err;
             if (m_deployer.installFromPath(targetGame, prof, destPath, hint, nullptr, &err)) {
                 m_deployer.deployProfile(targetGame, prof, m_autoPatchProton);
+                if (ctx.value("isSetup").toBool())
+                    markSetupCompleted(targetGame.id);
                 setStatus(tr("Added and enabled %1 — ready to play!").arg(hint.name));
                 reloadCurrentGameState();
                 emit storeChanged();
@@ -95,6 +111,31 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                 setStatus(err, true);
             }
             processDownloadQueue();
+        } else if (kind == "setup_bepinex") {
+            const GameEntry *g = selectedGame();
+            if (!g) {
+                setBusy(false);
+                return;
+            }
+            ModEntry hint;
+            hint.id = QStringLiteral("BepInEx-BepInEx");
+            hint.name = QStringLiteral("BepInEx");
+            hint.author = QStringLiteral("BepInEx");
+            hint.version = QStringLiteral("5.4.23.2");
+            hint.source = QStringLiteral("url");
+            hint.sourceRef = ctx.value("url").toString();
+            hint.description = QStringLiteral("Unity mod loader installed automatically by Modbox");
+
+            QString err;
+            if (m_deployer.installFromPath(*g, m_currentState.activeProfile, destPath, hint, nullptr, &err)) {
+                m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
+                markSetupCompleted(g->id);
+                reloadCurrentGameState();
+                setStatus(tr("BepInEx installed & Proton configured — %1 is ready for mods!").arg(g->title));
+            } else {
+                setStatus(err, true);
+            }
+            setBusy(false);
         } else if (kind == "url_mod") {
             const GameEntry *g = selectedGame();
             if (!g) {
@@ -293,6 +334,52 @@ QString Backend::deployedProfile() const {
 
 bool Backend::needsDeploy() const {
     return m_currentState.needsDeploy();
+}
+
+bool Backend::modSetupReady() const {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return true;
+    if (!g->modsAvailable)
+        return true;
+    if (m_currentState.setupCompleted)
+        return true;
+    // Also treat as ready if a core loader/framework is already installed and deployed.
+    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : p->mods) {
+            if (!m.enabled)
+                continue;
+            const QString lower = (m.id + " " + m.name).toLower();
+            if (lower.contains("bepinex") || lower.contains("lovely") || lower.contains("steamodded")
+                || lower.contains("shimloader") || lower.contains("ue4ss")) {
+                return true;
+            }
+        }
+    }
+    if (g->loaderType == "UnrealPak") {
+        const QString paks = Deployer::findUnrealPaksDir(g->installPath);
+        if (!paks.isEmpty() && QDir(g->installPath + "/" + paks + "/~mods").exists())
+            return true;
+    }
+    return false;
+}
+
+QString Backend::modSetupSummary() const {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return {};
+    if (!g->thunderstoreSlug.isEmpty()) {
+        if (g->loaderType == "Lovely")
+            return tr("Installs Lovely + Steamodded, wires Proton, and links your Mods folder in one click.");
+        return tr("Automatically installs this game's required mod loader & dependencies and sets up Proton in one click.");
+    }
+    if (g->loaderType == "BepInEx")
+        return tr("Downloads BepInEx, installs it cleanly, and configures Proton so mods load automatically.");
+    if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
+        return tr("Creates the Unreal ~mods folder and configures Proton so any downloaded .pak mod works immediately.");
+    if (g->loaderType == "REDengine")
+        return tr("Prepares the game's mods folder and Proton settings so downloaded mods work out of the box.");
+    return tr("Prepares the mods folder and Linux/Proton settings so any dropped mod works automatically.");
 }
 
 QVariantList Backend::mods() const {
@@ -1032,6 +1119,116 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
         setStatus(tr("Added and enabled %1 — ready to play!").arg(lastName));
     else if (installedCount > 1)
         setStatus(tr("Added and enabled %1 mods — ready to play!").arg(installedCount));
+}
+
+void Backend::markSetupCompleted(const QString &gameId) {
+    GameModState st = m_deployer.loadState(gameId);
+    st.setupCompleted = true;
+    m_deployer.saveState(st);
+}
+
+void Backend::finishThunderstoreAutoSetup(const QList<StorePackage> &packages) {
+    const GameEntry *g = selectedGame();
+    if (!g) {
+        setBusy(false);
+        return;
+    }
+    const QList<StorePackage> core = StoreClient::detectCoreLoaderPackages(packages);
+    if (core.isEmpty()) {
+        // No special loader package needed for this community — prepare folders & Proton and finish.
+        QDir().mkpath(g->installPath + "/mods");
+        m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
+        markSetupCompleted(g->id);
+        reloadCurrentGameState();
+        setBusy(false);
+        setStatus(tr("%1 is ready for mods!").arg(g->title));
+        return;
+    }
+
+    QSet<QString> alreadyInstalled;
+    if (const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : p->mods)
+            alreadyInstalled.insert(m.id.toLower());
+    }
+
+    int queued = 0;
+    QStringList names;
+    for (const StorePackage &pkg : core) {
+        names << pkg.name;
+        if (alreadyInstalled.contains(pkg.fullName.toLower()))
+            continue;
+        m_downloadQueue.append({*g, m_currentState.activeProfile, pkg});
+        ++queued;
+    }
+
+    markSetupCompleted(g->id);
+    if (queued == 0) {
+        m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
+        reloadCurrentGameState();
+        setBusy(false);
+        setStatus(tr("Setup already complete (%1) — ready to play!").arg(names.join(", ")));
+        return;
+    }
+
+    setBusy(true);
+    setStatus(tr("Installing core setup: %1...").arg(names.join(" + ")));
+    processDownloadQueue();
+}
+
+void Backend::runOneClickSetup() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+
+    if (m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0) {
+        m_deployer.setActiveProfile(g->id, QStringLiteral("Default"));
+        reloadCurrentGameState();
+    }
+
+    // 1. Thunderstore games: auto-detect core loader/framework packages from the community dependency graph.
+    if (!g->thunderstoreSlug.isEmpty()) {
+        if (!m_rawCatalog.isEmpty() && m_storeSource == "thunderstore") {
+            finishThunderstoreAutoSetup(m_rawCatalog);
+        } else {
+            m_pendingAutoSetup = true;
+            m_storeSource = QStringLiteral("thunderstore");
+            setBusy(true);
+            setStatus(tr("Checking required mod loaders for %1...").arg(g->title));
+            m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, false);
+        }
+        return;
+    }
+
+    // 2. Unity / BepInEx games without a Thunderstore community: fetch official BepInEx x64 directly.
+    if (g->loaderType == "BepInEx") {
+        setBusy(true);
+        setStatus(tr("Downloading BepInEx mod loader for %1...").arg(g->title));
+        const QString url = QStringLiteral("https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip");
+        const QString dest = m_deployer.dataRoot() + "/downloads/BepInEx_win_x64_5.4.23.2.zip";
+        m_store.downloadToFile(url, dest, {{"kind", "setup_bepinex"}, {"url", url}});
+        return;
+    }
+
+    // 3. UnrealPak / UE4SS: create <Project>/Content/Paks/~mods and prepare Proton.
+    if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS") {
+        const QString paks = Deployer::findUnrealPaksDir(g->installPath);
+        if (!paks.isEmpty())
+            QDir().mkpath(g->installPath + "/" + paks + "/~mods");
+        m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
+        markSetupCompleted(g->id);
+        reloadCurrentGameState();
+        setStatus(tr("%1 is set up! Drop any .pak mod onto Modbox and click Play.").arg(g->title));
+        return;
+    }
+
+    // 4. REDengine (Witcher 3 / Cyberpunk 2077) & Generic / ASI / Recomp.
+    QDir().mkpath(g->installPath + "/mods");
+    if (g->loaderType == "REDengine" && QDir(g->installPath + "/archive/pc").exists())
+        QDir().mkpath(g->installPath + "/archive/pc/mod");
+    m_deployer.deployProfile(*g, m_currentState.activeProfile, true);
+    markSetupCompleted(g->id);
+    reloadCurrentGameState();
+    setStatus(tr("%1 is ready for mods! Drop any downloaded mod file onto Modbox.").arg(g->title));
 }
 
 void Backend::installStorePackage(const QString &fullName) {

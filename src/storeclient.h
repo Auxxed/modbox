@@ -38,6 +38,10 @@ public:
     static QList<StorePackage> resolveDependencies(const QList<StorePackage> &catalog,
                                                    const QString &targetFullName);
 
+    // Automatically identify the core mod loader / framework packages for ANY Thunderstore
+    // community by analyzing what mods in that community depend on most.
+    static QList<StorePackage> detectCoreLoaderPackages(const QList<StorePackage> &catalog);
+
     // Parse "Namespace-Name-1.2.3" dependency string into "Namespace-Name".
     static QString stripVersionFromDepString(const QString &depString);
 

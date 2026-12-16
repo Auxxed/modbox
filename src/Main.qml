@@ -54,6 +54,7 @@ ApplicationWindow {
     Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: backend.selectAdjacentGame(-1) }
     Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: backend.selectAdjacentGame(1) }
     Shortcut { sequence: "Space"; enabled: !win.typing && win.mode === 0; onActivated: modsPage.toggleCurrentMod() }
+    Shortcut { sequence: "S"; enabled: !win.typing && backend.games.length > 0 && !backend.busy; onActivated: backend.runOneClickSetup() }
     Shortcut { sequence: "L"; enabled: !win.typing; onActivated: backend.launchCurrentGame() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.rescanGames() }
     Shortcut { sequence: "A"; enabled: !win.typing; onActivated: addGameDialog.open() }
@@ -354,6 +355,12 @@ ApplicationWindow {
                                             textColor: (backend.activeProfile !== "Vanilla" && (backend.currentGame.enabledModCount || 0) > 0)
                                                        ? "#111111"
                                                        : theme.foreground
+                                        }
+                                        BadgePill {
+                                            visible: Boolean(backend.currentGame.modsAvailable) && backend.modSetupReady
+                                            text: qsTr("Setup ready ✓")
+                                            pillColor: theme.colors.selection || "#2a2a2a"
+                                            textColor: theme.colors.green || theme.accent
                                         }
                                         Label {
                                             visible: backend.activeProfile !== "Default" && backend.activeProfile !== "Vanilla"
@@ -718,6 +725,8 @@ ApplicationWindow {
                 Label { text: qsTr("Select game") }
                 Label { text: "Space"; font.bold: true; color: theme.accent }
                 Label { text: qsTr("Turn selected mod on or off") }
+                Label { text: "S"; font.bold: true; color: theme.accent }
+                Label { text: qsTr("Run 1-click mod setup") }
                 Label { text: "L"; font.bold: true; color: theme.accent }
                 Label { text: qsTr("Play game") }
                 Label { text: "I"; font.bold: true; color: theme.accent }

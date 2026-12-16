@@ -374,6 +374,11 @@ private slots:
         QCOMPARE(chain[1].fullName, QString("dev-CoreLib"));
         QCOMPARE(chain[2].fullName, QString("auxxed-AwesomeMod"));
 
+        // Verify dependency-graph loader detection automatically finds the core loader.
+        const QList<StorePackage> coreLoaders = StoreClient::detectCoreLoaderPackages(catalog);
+        QVERIFY(!coreLoaders.isEmpty());
+        QCOMPARE(coreLoaders[0].fullName, QString("denikson-BepInExPack"));
+
         // Verify 503 "No cache available" is classified cleanly and mod managers are filtered out.
         QVERIFY(StoreClient::isUnavailableCommunityError(503, "{\"error\": \"No cache available\"}"));
         QVERIFY(StoreClient::isUnavailableCommunityError(404, ""));

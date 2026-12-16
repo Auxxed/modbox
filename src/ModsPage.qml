@@ -27,6 +27,51 @@ Item {
         anchors.margins: 20
         spacing: 14
 
+        // 1-Click Mod Setup card (automatically hides once loader + Proton setup is complete!)
+        Rectangle {
+            Layout.fillWidth: true
+            visible: Boolean(backend.currentGame.modsAvailable) && !backend.modSetupReady
+            implicitHeight: setupRow.implicitHeight + 24
+            radius: Math.min(4, theme.radius)
+            color: theme.colors.lighter_background || theme.background
+            border.color: theme.accent
+            border.width: 1
+
+            RowLayout {
+                id: setupRow
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 12
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Label {
+                        text: qsTr("First-time setup for %1").arg(backend.currentGame.title || "")
+                        font.pixelSize: 14
+                        font.bold: true
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        font.pixelSize: 12
+                        color: theme.colors.muted || theme.foreground
+                        text: backend.modSetupSummary
+                    }
+                }
+
+                AccentButton {
+                    objectName: "oneClickSetupButton"
+                    text: backend.busy ? qsTr("Setting up...") : qsTr("1-Click Mod Setup")
+                    highlighted: true
+                    enabled: !backend.busy
+                    onClicked: backend.runOneClickSetup()
+                }
+            }
+        }
+
         // Calm banner if user paused mods (Vanilla mode)
         Rectangle {
             Layout.fillWidth: true

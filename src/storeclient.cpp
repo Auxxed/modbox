@@ -179,6 +179,76 @@ QList<StorePackage> StoreClient::resolveDependencies(const QList<StorePackage> &
     return ordered;
 }
 
+QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {
+    QHash<QString, StorePackage> byKey;
+    QHash<QString, int> dependentCount;
+    for (const StorePackage &p : catalog) {
+        if (p.deprecated || isModManagerPackage(p))
+            continue;
+        byKey.insert(p.fullName.toLower(), p);
+    }
+
+    for (const StorePackage &p : byKey) {
+        QSet<QString> seenInPkg;
+        for (const QString &dep : p.dependencies) {
+            const QString key = stripVersionFromDepString(dep).toLower();
+            if (byKey.contains(key) && !seenInPkg.contains(key)) {
+                seenInPkg.insert(key);
+                dependentCount[key] = dependentCount.value(key, 0) + 1;
+            }
+        }
+    }
+
+    auto looksLikeLoader = [](const StorePackage &p) {
+        const QString lower = (p.fullName + " " + p.description).toLower();
+        return lower.contains("bepinex") || lower.contains("lovely") || lower.contains("steamodded")
+            || lower.contains("shimloader") || lower.contains("ue4ss") || lower.contains("melonloader")
+            || lower.contains("modding framework") || lower.contains("mod loader") || lower.contains("modloader");
+    };
+
+    struct Candidate {
+        QString key;
+        int depCount = 0;
+        int downloads = 0;
+        bool isLoader = false;
+    };
+    QList<Candidate> ranked;
+    for (auto it = byKey.begin(); it != byKey.end(); ++it) {
+        const int dc = dependentCount.value(it.key(), 0);
+        const bool loader = looksLikeLoader(it.value());
+        if (dc > 0 || loader)
+            ranked.append({it.key(), dc, it.value().downloads, loader});
+    }
+
+    std::sort(ranked.begin(), ranked.end(), [](const Candidate &a, const Candidate &b) {
+        if (a.isLoader != b.isLoader)
+            return a.isLoader;
+        if (a.depCount != b.depCount)
+            return a.depCount > b.depCount;
+        return a.downloads > b.downloads;
+    });
+
+    // Pick top 1-2 core loaders/frameworks and expand their dependency chains in order.
+    QList<StorePackage> result;
+    QSet<QString> added;
+    const int maxCore = std::min<int>(ranked.size(), 2);
+    for (int i = 0; i < maxCore; ++i) {
+        // Only add a second package if it's genuinely a core framework (not a random mod).
+        if (i > 0 && !ranked[i].isLoader)
+            break;
+        if (i > 0 && ranked[i].depCount < std::max(2, ranked[0].depCount / 6))
+            break;
+        for (const StorePackage &pkg : resolveDependencies(catalog, ranked[i].key)) {
+            const QString k = pkg.fullName.toLower();
+            if (!added.contains(k)) {
+                added.insert(k);
+                result.append(pkg);
+            }
+        }
+    }
+    return result;
+}
+
 QList<StorePackage> StoreClient::filterAndSort(const QList<StorePackage> &catalog,
                                                const QString &query,
                                                const QString &sortBy,

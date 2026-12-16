@@ -148,6 +148,7 @@ QJsonObject GameModState::toJson() const {
         {"activeProfile", activeProfile},
         {"deployedProfile", deployedProfile},
         {"deployedFingerprint", deployedFingerprint},
+        {"setupCompleted", setupCompleted},
         {"thunderstoreSlugOverride", thunderstoreSlugOverride},
         {"nexusDomainOverride", nexusDomainOverride},
         {"loaderTypeOverride", loaderTypeOverride},
@@ -162,6 +163,7 @@ GameModState GameModState::fromJson(const QJsonObject &obj) {
     s.activeProfile = obj.value("activeProfile").toString("Default");
     s.deployedProfile = obj.value("deployedProfile").toString();
     s.deployedFingerprint = obj.value("deployedFingerprint").toString();
+    s.setupCompleted = obj.value("setupCompleted").toBool(false);
     s.thunderstoreSlugOverride = obj.value("thunderstoreSlugOverride").toString();
     s.nexusDomainOverride = obj.value("nexusDomainOverride").toString();
     s.loaderTypeOverride = obj.value("loaderTypeOverride").toString();
