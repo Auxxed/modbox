@@ -44,12 +44,15 @@ jobs:
   ubuntu-linux:
     name: Ubuntu Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: ubuntu:26.04
     steps:
       - name: Install Qt 6 & build dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          # GitHub's own mirror; the public one can take half an hour.
+          sed -i 's|http://[a-z.]*ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
           apt-get update
           apt-get install -y git build-essential cmake ninja-build fonts-dejavu-core file \
             qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-svg-plugins \

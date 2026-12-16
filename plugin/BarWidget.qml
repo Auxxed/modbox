@@ -82,7 +82,8 @@ BarWidget {
       const deployed = typeof game.deployedProfile === "string" ? game.deployedProfile : ""
       if (packs.length === 0 || (deployed === "" && packs.length <= 2 && root.count(game.totalModCount) === 0))
         continue
-      const modded = deployed !== "" && deployed !== "Vanilla"
+      const isEmptyPack = game.activeProfile === deployed && root.count(game.enabledModCount) === 0
+      const modded = deployed !== "" && deployed !== "Vanilla" && !isEmptyPack
       found.push({
         id: game.id,
         title: root.clean(game.title, 80) || root.clean(game.id, 80),

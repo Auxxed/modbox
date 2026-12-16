@@ -305,7 +305,8 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             gamesArr.append(obj);
             totalMods += g.enabledModCount;
             totalConflicts += g.conflictCount;
-            if (!g.deployedProfile.isEmpty() && g.deployedProfile.compare("Vanilla", Qt::CaseInsensitive) != 0)
+            const bool isEmptyPack = g.deployedProfile == g.activeProfile && g.enabledModCount == 0;
+            if (!g.deployedProfile.isEmpty() && g.deployedProfile.compare("Vanilla", Qt::CaseInsensitive) != 0 && !isEmptyPack)
                 ++activeModdedGames;
         }
         const QJsonObject summary = {
