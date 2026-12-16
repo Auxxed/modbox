@@ -30,7 +30,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 
-Unity games that run as a Linux version get the Linux BepInEx. Other mods need the Windows version, and Modbox tells you when to switch a game to Proton.
+Some Unity games that run as a Linux version get the Linux BepInEx. Most other mods need the Windows version, and Modbox tells you when to switch a game to Proton.
 
 ## Install
 

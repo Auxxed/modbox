@@ -278,16 +278,14 @@ QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePacka
 
 StorePackage StoreClient::bepInExFor(const UnityBuild &build) {
     StorePackage pkg;
-    if (!build.isUnity || (build.il2cpp && build.is32Bit))
+    // BepInEx 6 for Linux crashes new IL2CPP games as they start, also when installed by hand
+    // (Vampire Survivors with build 793, December 2026). Under Proton they get the Windows one.
+    if (!build.isUnity || (build.il2cpp && (build.is32Bit || build.nativeLinux)))
         return pkg;
     pkg.owner = QStringLiteral("BepInEx");
     pkg.source = QStringLiteral("url");
     pkg.description = QStringLiteral("Unity mod loader installed by Modbox");
-    if (build.nativeLinux && build.il2cpp) {
-        pkg.name = QStringLiteral("BepInExPack_IL2CPP_Linux");
-        pkg.latestVersion = QStringLiteral("6.0.0-be.793");
-        pkg.downloadUrl = QStringLiteral("https://builds.bepinex.dev/projects/bepinex_be/793/BepInEx-Unity.IL2CPP-linux-x64-6.0.0-be.793%2Bdbc82f0.zip");
-    } else if (build.nativeLinux) {
+    if (build.nativeLinux) {
         pkg.name = QStringLiteral("BepInExPack_Linux");
         pkg.latestVersion = QStringLiteral("5.4.23.6");
         pkg.downloadUrl = QStringLiteral("https://github.com/BepInEx/BepInEx/releases/download/v%1/BepInEx_linux_%2_%1.zip")

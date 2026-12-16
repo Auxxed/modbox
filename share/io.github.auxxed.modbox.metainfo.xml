@@ -42,7 +42,7 @@
   <releases>
     <release version="0.3.0" date="2026-12-16">
       <description>
-        <p>Protects your game files much better: an interrupted undo, a moved game folder or a changed save no longer costs you a file. Also adds packs you can rename, updates with everything they need, and BepInEx for Linux games.</p>
+        <p>Protects your game files much better: an interrupted undo, a moved game folder or a changed save no longer costs you a file. Also adds packs you can rename, updates with everything they need, and BepInEx for some Linux games.</p>
       </description>
     </release>
     <release version="0.2.0" date="2026-12-16">

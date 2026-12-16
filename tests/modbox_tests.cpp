@@ -1867,9 +1867,7 @@ private slots:
         QCOMPARE(swapped.fullName, QString("denikson-BepInExPack_Valheim"));
         QVERIFY(swapped.downloadUrl.contains("linux"));
         QVERIFY(write(native + "/GameAssembly.so", "x"));
-        QCOMPARE(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).name, QString("BepInExPack_IL2CPP_Linux"));
-        QVERIFY(write(native + "/Game.exe", QByteArray("\x7f" "ELF\x01", 5)));
-        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).fullName.isEmpty()); // No 32-bit IL2CPP build
+        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).fullName.isEmpty()); // IL2CPP crashes there
 
         // An Unreal game without an exe on top is already the right folder.
         QVERIFY(QDir().mkpath(dir.filePath("ue/ProjectX/Content/Paks")));
@@ -3690,13 +3688,11 @@ private slots:
         QTemporaryDir dir;
         const QString game = dir.filePath("Vampires");
         QVERIFY(write(game + "/Vampires.exe", QByteArray("\x7f" "ELF\x02", 5)));
-        QVERIFY(write(game + "/GameAssembly.so", "x"));
         QVERIFY(QDir().mkpath(game + "/Vampires_Data"));
         const QString loader = dir.filePath("loader");
         QVERIFY(write(loader + "/libdoorstop.so", "x"));
         QVERIFY(write(loader + "/run_bepinex.sh", "#!/bin/sh\necho \"$PWD $1\" > started\n"));
         QVERIFY(write(loader + "/BepInEx/core/BepInEx.dll", "x"));
-        QVERIFY(write(loader + "/dotnet/System.dll", "x"));
         DiscoveryPaths paths;
         paths.customGamesJson = dir.filePath("custom.json");
         Backend backend(paths, dir.filePath("data"), true);
@@ -3712,7 +3708,12 @@ private slots:
         QVERIFY(QFile::remove(game + "/started"));
         backend.launchOriginalGame();
         QVERIFY(!QFileInfo::exists(game + "/run_bepinex.sh"));
-        QVERIFY(!QFileInfo::exists(game + "/dotnet"));
+
+        // The newer kind of Unity game has to run through Proton.
+        QVERIFY(write(game + "/GameAssembly.so", "x"));
+        backend.rescanGames();
+        QCOMPARE(backend.setupStep(), QString("unsupported"));
+        QVERIFY(backend.unsupportedReason().contains("Proton"));
     }
 
     void commandsNeverGuessBetweenGames() {
