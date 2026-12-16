@@ -67,10 +67,26 @@ omarchy plugin validate ~/.config/omarchy/plugins/auxxed.modbox
 omarchy bar put auxxed.modbox --section right
 ```
 
-## Build & Test
+## Install & Build (Arch Linux / Omarchy)
+
+Install build and runtime dependencies:
 
 ```bash
+sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-wayland qt6-svg libarchive sqlite
+```
+
+Build, test, and install to `~/.local`:
+
+```bash
+git clone https://github.com/Auxxed/modbox.git
+cd modbox
 ./bin/build
 ./bin/test -V
 cmake --install build --prefix ~/.local
+```
+
+Optional — register Modbox as the default handler for Nexus Mods `nxm://` 1-click links:
+
+```bash
+xdg-mime default modbox.desktop x-scheme-handler/nxm
 ```
