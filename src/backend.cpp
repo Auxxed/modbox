@@ -918,7 +918,7 @@ void Backend::removeMod(const QString &modId) {
 
 void Backend::installLocalMod(const QString &localPathOrUrl) {
     const GameEntry *g = selectedGame();
-    if (!g)
+    if (!g || refusedForAntiCheat(*g))
         return;
     QString input = localPathOrUrl.trimmed();
     if (input.isEmpty())
@@ -1151,7 +1151,7 @@ void Backend::handleNxmLink(const QString &nxmUrl) {
 
 void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
     const GameEntry *g = selectedGame();
-    if (!g || urls.isEmpty())
+    if (!g || urls.isEmpty() || refusedForAntiCheat(*g))
         return;
 
     // If user drops a mod while on Vanilla, automatically switch to Default so it just works!
@@ -1188,11 +1188,11 @@ void Backend::handleDroppedUrls(const QList<QUrl> &urls) {
         setStatus(tr("Added and enabled %1 mods — ready to play!").arg(installedCount));
 }
 
-// Never put a mod loader into an online game, also when it is linked to a mod page by hand.
+// Never put mods into an online game, also when it is linked to a mod page by hand.
 bool Backend::refusedForAntiCheat(const GameEntry &game) {
     if (game.modsBlocked)
-        setStatus(tr("%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get "
-                     "your account banned.").arg(game.title), true);
+        setStatus(tr("%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your "
+                     "account banned.").arg(game.title), true);
     return game.modsBlocked;
 }
 

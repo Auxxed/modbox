@@ -1,9 +1,10 @@
 {
+  "\"%1\" isn't a DLL override. Write it like dinput8=n,b.": "‏\"%1\" ليس تجاوز DLL صالحًا. اكتبه هكذا: ‎dinput8=n,b.",
   "%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.": "لا يوجد كتالوج تعديلات على الإنترنت للعبة %1 (%2). إذا كان لديك ملف تعديل، فيمكنك سحبه وإفلاته هنا.",
   "%1 downloads": "التنزيلات: %1",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "لا تحتاج %1 إلى تثبيت محمّل تعديلات. أفلت تعديلًا على Modbox وسيوضع في مجلد اللعبة.",
   "%1 has no mod support Modbox can set up.": "لا تدعم %1 تعديلات يمكن لـ Modbox إعدادها.",
-  "%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get your account banned.": "‏%1 لعبة على الإنترنت فيها نظام مكافحة غش. لن يضيف Modbox محمّل تعديلات إليها، لأن ذلك قد يؤدي إلى حظر حسابك.",
+  "%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.": "‏%1 لعبة على الإنترنت فيها نظام مكافحة غش. لن يضيف Modbox تعديلات إليها، لأن ذلك قد يؤدي إلى حظر حسابك.",
   "%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup again, or copy the launch option from Share & Settings into your launcher.": "تم تثبيت %1، لكن Modbox لا يجد بادئة Proton الخاصة بـ %2. شغّل اللعبة مرة واحدة ثم أعد الإعداد، أو انسخ خيار التشغيل من المشاركة والإعدادات إلى مشغّل ألعابك.",
   "%1 is no longer linked to %2.": "لم تعد %1 مرتبطة بـ %2.",
   "%1 is ready for mods! Drop any downloaded mod file onto Modbox.": "أصبحت %1 جاهزة للتعديلات! أفلت أي ملف تعديل نزّلته على Modbox.",

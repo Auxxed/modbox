@@ -1,9 +1,10 @@
 {
+  "\"%1\" isn't a DLL override. Write it like dinput8=n,b.": "\"%1\" er ikke et gyldigt DLL-override. Skriv det som dinput8=n,b.",
   "%1 doesn't have an online mod catalog (%2). If you already have a mod file, you can still drag and drop it here.": "%1 har ikke et online modkatalog (%2). Har du allerede en mod-fil, kan du stadig trække den herind.",
   "%1 downloads": "%1 downloads",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "%1 har ingen mod-loader, der skal installeres. Slip en mod på Modbox, så lægges den i spilmappen.",
   "%1 has no mod support Modbox can set up.": "%1 har ingen modunderstøttelse, som Modbox kan sætte op.",
-  "%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get your account banned.": "%1 er et onlinespil med anti-cheat. Modbox lægger ikke en mod-loader i det, fordi din konto kan blive udelukket.",
+  "%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.": "%1 er et onlinespil med anti-cheat. Modbox lægger ikke mods i det, fordi din konto kan blive udelukket.",
   "%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup again, or copy the launch option from Share & Settings into your launcher.": "%1 er installeret, men Modbox kan ikke finde Proton-præfikset til %2. Start spillet én gang, og kør opsætningen igen, eller kopiér startindstillingen fra Deling og indstillinger til din launcher.",
   "%1 is no longer linked to %2.": "%1 er ikke længere knyttet til %2.",
   "%1 is ready for mods! Drop any downloaded mod file onto Modbox.": "%1 er klar til mods! Slip en downloadet mod-fil på Modbox.",

@@ -135,6 +135,10 @@ bool replaceFolder(const QString &from, const QString &to, const QString &aside)
     return false;
 }
 
+QString antiCheatRefusal(const GameEntry &game) {
+    return QStringLiteral("%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.").arg(game.title);
+}
+
 // Held while a game folder is being changed: the app and the bar plugin's `modbox` command must not
 // rearrange one game at the same time. The kernel lets go of it when a process dies, however it dies.
 class GameLock {
@@ -909,6 +913,12 @@ bool Deployer::installFromPath(const GameEntry &game,
             *error = QStringLiteral("Source path does not exist: ") + localPath;
         return false;
     }
+    // Every way to add a mod ends up here: the store, links, packs, dropped files and the command line.
+    if (game.modsBlocked) {
+        if (error)
+            *error = antiCheatRefusal(game);
+        return false;
+    }
 
     GameModState state = loadState(game.id);
     ProfileEntry *profile = state.findProfile(profileName);
@@ -1285,7 +1295,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         return res;
 
     // Always start from a clean slate so removed/disabled mods leave zero stale symlinks.
-    const DeployResult clean = restoreGame(game, false);
+    const DeployResult clean = restoreGame(game, game.modsBlocked);
     if (!clean.ok)
         return clean;
 
@@ -1321,6 +1331,12 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     std::sort(enabledMods.begin(), enabledMods.end(), [](const ModEntry &a, const ModEntry &b) {
         return a.priority < b.priority;
     });
+
+    // Mods from before Modbox knew about the game's anti-cheat stay out too, now it is clean.
+    if (game.modsBlocked && !enabledMods.isEmpty()) {
+        res.message = antiCheatRefusal(game);
+        return res;
+    }
 
     // Plan everything before the game folder is touched: target -> staged file.
     QMap<QString, QString> plan;

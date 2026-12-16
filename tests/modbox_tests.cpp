@@ -1104,6 +1104,28 @@ private slots:
         backend.clearStatus();
         backend.installStorePackage("a-Mod");
         QVERIFY2(backend.statusMessage().contains("anti-cheat"), qPrintable(backend.statusMessage()));
+
+        // Nor does dropping a file, and mods from before the anti-cheat was known come out again.
+        QVERIFY(write(dir.filePath("cheat/mod.dll"), "x"));
+        backend.clearStatus();
+        backend.handleDroppedUrls({QUrl::fromLocalFile(dir.filePath("cheat"))});
+        QVERIFY2(backend.statusMessage().contains("anti-cheat"), qPrintable(backend.statusMessage()));
+        Deployer deployer(dir.filePath("data"));
+        GameEntry shooter;
+        shooter.id = "shooter";
+        shooter.title = "Shooter";
+        shooter.loaderType = "Generic";
+        shooter.installPath = dir.filePath("Shooter");
+        QString error;
+        QVERIFY2(deployer.installFromPath(shooter, "Default", dir.filePath("cheat"), ModEntry{}, nullptr, &error), qPrintable(error));
+        QVERIFY(deployer.deployProfile(shooter, "Default", true).ok);
+        QVERIFY(QFileInfo(shooter.installPath + "/mod.dll").isSymLink());
+        shooter.modsBlocked = true;
+        QVERIFY(!deployer.installFromPath(shooter, "Default", dir.filePath("cheat"), ModEntry{}, nullptr, &error));
+        const DeployResult refused = deployer.deployProfile(shooter, "Default", true);
+        QVERIFY(!refused.ok && refused.message.contains("anti-cheat"));
+        QVERIFY(!QFileInfo(shooter.installPath + "/mod.dll").isSymLink());
+        QVERIFY(deployer.deployProfile(shooter, "Vanilla", true).ok);
     }
 
     void findsThePrefixLutrisFallsBackTo() {

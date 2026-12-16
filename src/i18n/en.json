@@ -4,7 +4,7 @@
   "%1 downloads": "%1 downloads",
   "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.": "%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.",
   "%1 has no mod support Modbox can set up.": "%1 has no mod support Modbox can set up.",
-  "%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get your account banned.": "%1 is an online game with anti-cheat. Modbox won't put a mod loader into it, because that can get your account banned.",
+  "%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.": "%1 is an online game with anti-cheat. Modbox won't put mods into it, because that can get your account banned.",
   "%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup again, or copy the launch option from Share & Settings into your launcher.": "%1 is installed, but Modbox can't find %2's Proton prefix. Start the game once and run setup again, or copy the launch option from Share & Settings into your launcher.",
   "%1 is no longer linked to %2.": "%1 is no longer linked to %2.",
   "%1 is ready for mods! Drop any downloaded mod file onto Modbox.": "%1 is ready for mods! Drop any downloaded mod file onto Modbox.",
