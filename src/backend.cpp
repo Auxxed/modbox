@@ -94,11 +94,8 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                 if (const GameEntry *g = selectedGame(); g && source == "thunderstore" && community.compare(g->thunderstoreSlug, Qt::CaseInsensitive) == 0) {
                     setUpdateCatalog(community, packages);
                     emit profileStateChanged();
-                    if (std::exchange(m_checkingUpdates, false)) {
-                        const int count = outdatedModCount();
-                        setStatus(count == 0 ? tr("All mods are up to date.") : count == 1 ? tr("There is an update for one mod.")
-                                                                                           : tr("There are updates for %1 mods.").arg(count));
-                    }
+                    if (m_checkingUpdates)
+                        finishOneUpdateCheck();
                 }
                 if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
                     && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0) {
@@ -117,8 +114,8 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                     m_storeStatus.clear();
                     emit storeChanged();
                 }
-                if (source == "thunderstore" && std::exchange(m_checkingUpdates, false))
-                    setStatus(reason, true);
+                if (source == "thunderstore" && m_checkingUpdates)
+                    finishOneUpdateCheck(reason);
                 if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
                     && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0)
                     failSetup(reason);
@@ -134,8 +131,8 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
                     m_storeStatus.clear();
                     emit storeChanged();
                 }
-                if (source == "thunderstore" && std::exchange(m_checkingUpdates, false))
-                    setStatus(message, true);
+                if (source == "thunderstore" && m_checkingUpdates)
+                    finishOneUpdateCheck(message);
                 if (source == "thunderstore" && !m_setup.catalogSlug.isEmpty()
                     && community.compare(m_setup.catalogSlug, Qt::CaseInsensitive) == 0)
                     failSetup(message);
@@ -785,8 +782,10 @@ QVariantList Backend::mods() const {
         overlaps.removeAll(m.name);
         map.insert("conflictSummary", overlaps.join(", "));
         const StorePackage newest = update(m, build);
-        map.insert("updateAvailable", !newest.fullName.isEmpty());
-        map.insert("latestVersion", newest.fullName.isEmpty() ? m.version : newest.latestVersion);
+        const NexusFileUpdate nexusNewest = newest.fullName.isEmpty() ? nexusUpdate(m) : NexusFileUpdate{};
+        const bool hasUpdate = !newest.fullName.isEmpty() || !nexusNewest.fileId.isEmpty();
+        map.insert("updateAvailable", hasUpdate);
+        map.insert("latestVersion", !newest.fullName.isEmpty() ? newest.latestVersion : !nexusNewest.fileId.isEmpty() ? nexusNewest.version : m.version);
         out.append(map);
     }
     return out;
@@ -2375,6 +2374,98 @@ void Backend::loadUpdateCatalog() {
                                                                                          : QList<StorePackage>());
 }
 
+bool Backend::nexusFileIdentity(const ModEntry &mod, QString *domainOut, QString *modIdOut, QString *fileIdOut) {
+    static const QRegularExpression idRx(QStringLiteral("^nexus-([a-z0-9_]+)-([0-9]+)-([0-9]+)$"), QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = idRx.match(mod.id);
+    if (!m.hasMatch())
+        return false;
+    if (domainOut)
+        *domainOut = m.captured(1).toLower();
+    if (modIdOut)
+        *modIdOut = m.captured(2);
+    if (fileIdOut)
+        *fileIdOut = m.captured(3);
+    return true;
+}
+
+Backend::NexusFileUpdate Backend::findNexusReplacement(const QJsonObject &filesAnswer,
+                                                       const QString &installedFileId,
+                                                       const QString &installedVersion) {
+    if (installedFileId.trimmed().isEmpty() || installedVersion.trimmed().isEmpty())
+        return {};
+    struct FileMeta {
+        QString fileId;
+        QString name;
+        QString version;
+        QString category;
+        qint64 uploaded = 0;
+    };
+    QHash<QString, FileMeta> byId;
+    for (const QJsonValue &v : filesAnswer.value("files").toArray()) {
+        const QJsonObject f = v.toObject();
+        const QString fid = QString::number(f.value("file_id").toInteger());
+        if (fid == "0" || fid.isEmpty())
+            continue;
+        byId.insert(fid, FileMeta{
+                             fid,
+                             f.value("name").toString().trimmed(),
+                             f.value("version").toString().trimmed(),
+                             f.value("category_name").toString().toUpper(),
+                             f.value("uploaded_timestamp").toInteger(),
+                         });
+    }
+    QHash<QString, QStringList> nextOf;
+    for (const QJsonValue &v : filesAnswer.value("file_updates").toArray()) {
+        const QJsonObject u = v.toObject();
+        const QString oldId = QString::number(u.value("old_file_id").toInteger());
+        const QString newId = QString::number(u.value("new_file_id").toInteger());
+        if (oldId != "0" && newId != "0" && oldId != newId)
+            nextOf[oldId].append(newId);
+    }
+    if (!nextOf.contains(installedFileId))
+        return {};
+
+    // Walk forward along file_updates only, guarding against cycles.
+    QSet<QString> visited{installedFileId};
+    QStringList queue = nextOf.value(installedFileId);
+    FileMeta best;
+    while (!queue.isEmpty()) {
+        const QString cur = queue.takeFirst();
+        if (visited.contains(cur))
+            continue;
+        visited.insert(cur);
+        for (const QString &nxt : nextOf.value(cur)) {
+            if (!visited.contains(nxt))
+                queue.append(nxt);
+        }
+        const auto it = byId.constFind(cur);
+        if (it == byId.cend())
+            continue;
+        const FileMeta &cand = it.value();
+        if (cand.category == "ARCHIVED" || cand.category == "OLD_VERSION" || cand.category == "REMOVED")
+            continue;
+        if (!isNewerVersion(installedVersion, cand.version))
+            continue;
+        if (best.fileId.isEmpty()
+            || isNewerVersion(best.version, cand.version)
+            || (!isNewerVersion(cand.version, best.version) && cand.uploaded > best.uploaded)) {
+            best = cand;
+        }
+    }
+    if (best.fileId.isEmpty())
+        return {};
+    return NexusFileUpdate{best.fileId, best.version, best.name};
+}
+
+Backend::NexusFileUpdate Backend::nexusUpdate(const ModEntry &mod) const {
+    const auto it = m_nexusUpdates.constFind(mod.id.toLower());
+    if (it == m_nexusUpdates.cend())
+        return {};
+    if (mod.version.trimmed().isEmpty() || !isNewerVersion(mod.version, it.value().version))
+        return {};
+    return it.value();
+}
+
 StorePackage Backend::update(const ModEntry &mod, const UnityBuild &build) const {
     const GameEntry *g = selectedGame();
     const qsizetype at = m_updateIndex.value(mod.id.toLower(), -1);
@@ -2384,25 +2475,128 @@ StorePackage Backend::update(const ModEntry &mod, const UnityBuild &build) const
     return isNewerVersion(mod.version, newest.latestVersion) ? newest : StorePackage();
 }
 
+bool Backend::canCheckUpdates() const {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return false;
+    if (!g->thunderstoreSlug.isEmpty())
+        return true;
+    const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!pack)
+        return false;
+    return std::any_of(pack->mods.cbegin(), pack->mods.cend(), [](const ModEntry &m) { return nexusFileIdentity(m); });
+}
+
 int Backend::outdatedModCount() const {
     const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
     if (!pack || !selectedGame())
         return 0;
     const UnityBuild build = GameDiscovery::inspectUnity(selectedGame()->installPath);
-    return int(std::count_if(pack->mods.cbegin(), pack->mods.cend(), [&](const ModEntry &m) { return !update(m, build).fullName.isEmpty(); }));
+    return int(std::count_if(pack->mods.cbegin(), pack->mods.cend(),
+                             [&](const ModEntry &m) { return !update(m, build).fullName.isEmpty() || !nexusUpdate(m).fileId.isEmpty(); }));
+}
+
+void Backend::finishOneUpdateCheck(const QString &error) {
+    if (!m_checkingUpdates)
+        return;
+    if (!error.isEmpty())
+        m_updateCheckErrors << error;
+    if (--m_pendingUpdateChecks > 0)
+        return;
+    m_checkingUpdates = false;
+    m_pendingUpdateChecks = 0;
+    emit profileStateChanged();
+    const int count = outdatedModCount();
+    if (count == 0 && !m_updateCheckErrors.isEmpty()) {
+        setStatus(m_updateCheckErrors.first(), true);
+        return;
+    }
+    setStatus(count == 0 ? tr("All mods are up to date.") : count == 1 ? tr("There is an update for one mod.")
+                                                                       : tr("There are updates for %1 mods.").arg(count));
+}
+
+void Backend::checkNextNexusUpdateGroup(quint64 generation) {
+    if (generation != m_nexusUpdateGen)
+        return;
+    if (m_nexusUpdateQueue.isEmpty()) {
+        finishOneUpdateCheck();
+        return;
+    }
+    const NexusUpdateGroup group = m_nexusUpdateQueue.takeFirst();
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = askNexus("/v1/games/" + group.domain + "/mods/" + group.modId + "/files.json");
+    m_nexusUpdateReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, group, generation, locker] {
+        reply->deleteLater();
+        if (generation != m_nexusUpdateGen || reply->error() == QNetworkReply::OperationCanceledError)
+            return;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 401 || status == 403) {
+            m_nexusUpdateQueue.clear();
+            finishOneUpdateCheck(tr("Your Nexus Mods key didn't work. Check it in Share & Settings."));
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError) {
+            m_nexusUpdateQueue.clear();
+            finishOneUpdateCheck(tr("Can't reach Nexus Mods right now. Try again in a moment."));
+            return;
+        }
+        const QJsonObject answer = QJsonDocument::fromJson(reply->readAll()).object();
+        for (const NexusUpdateTarget &t : group.mods) {
+            const NexusFileUpdate found = findNexusReplacement(answer, t.installedFileId, t.installedVersion);
+            if (!found.fileId.isEmpty())
+                m_nexusUpdates.insert(t.modIdKey, found);
+            else
+                m_nexusUpdates.remove(t.modIdKey);
+        }
+        checkNextNexusUpdateGroup(generation);
+    });
 }
 
 void Backend::checkModUpdates() {
     const GameEntry *g = selectedGame();
     if (!g)
         return;
-    if (g->thunderstoreSlug.isEmpty()) {
-        setStatus(tr("Modbox can only check for updates of mods from Thunderstore."));
+    const bool checkTs = !g->thunderstoreSlug.isEmpty();
+    QList<NexusUpdateGroup> nexusGroups;
+    QHash<QString, qsizetype> groupIdx;
+    if (const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile)) {
+        for (const ModEntry &m : pack->mods) {
+            QString domain, modId, fileId;
+            if (!nexusFileIdentity(m, &domain, &modId, &fileId))
+                continue;
+            const QString gKey = domain + "/" + modId;
+            qsizetype idx = groupIdx.value(gKey, -1);
+            if (idx < 0) {
+                idx = nexusGroups.size();
+                groupIdx.insert(gKey, idx);
+                nexusGroups.append(NexusUpdateGroup{domain, modId, {}});
+            }
+            nexusGroups[idx].mods.append(NexusUpdateTarget{m.id.toLower(), fileId, m.version});
+        }
+    }
+    if (!checkTs && nexusGroups.isEmpty()) {
+        setStatus(tr("Modbox can only check for updates of mods from Thunderstore or Nexus Mods."));
         return;
     }
+    const bool hasKey = !m_nexusApiKey.trimmed().isEmpty();
+    if (!checkTs && !hasKey) {
+        setStatus(tr("Add your free Nexus Mods key in Share & Settings to check Nexus Mods for updates."));
+        return;
+    }
+    const bool checkNexus = !nexusGroups.isEmpty() && hasKey;
+    if (m_nexusUpdateReply)
+        m_nexusUpdateReply->abort();
+    const quint64 gen = ++m_nexusUpdateGen;
+    m_nexusUpdateQueue = checkNexus ? nexusGroups : QList<NexusUpdateGroup>{};
     m_checkingUpdates = true;
+    m_pendingUpdateChecks = (checkTs ? 1 : 0) + (checkNexus ? 1 : 0);
+    m_updateCheckErrors.clear();
     setStatus(tr("Looking for updates..."));
-    m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, true);
+    if (checkTs)
+        m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, true);
+    if (checkNexus)
+        checkNextNexusUpdateGroup(gen);
 }
 
 void Backend::updateMods(const QStringList &ids) {
@@ -2422,8 +2616,31 @@ void Backend::updateMods(const QStringList &ids) {
 }
 
 void Backend::updateMod(const QString &modId) {
-    if (m_updateIndex.contains(modId.toLower()))
+    if (m_updateIndex.contains(modId.toLower())) {
         updateMods({modId});
+        return;
+    }
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !pack || refusedForAntiCheat(*g))
+        return;
+    for (const ModEntry &m : pack->mods) {
+        if (m.id.compare(modId, Qt::CaseInsensitive) != 0)
+            continue;
+        const NexusFileUpdate upd = nexusUpdate(m);
+        QString domain, nexusId;
+        if (upd.fileId.isEmpty() || !nexusFileIdentity(m, &domain, &nexusId))
+            return;
+        NexusLink link;
+        link.url = QStringLiteral("https://www.nexusmods.com/%1/mods/%2").arg(domain, nexusId);
+        link.domain = domain;
+        link.modId = nexusId;
+        link.fileId = upd.fileId;
+        link.gameId = g->id;
+        link.modName = m.name;
+        downloadFromNexus(link, m_currentState.activeProfile);
+        return;
+    }
 }
 
 void Backend::updateAllMods() {
@@ -2431,14 +2648,24 @@ void Backend::updateAllMods() {
     if (!pack || !selectedGame())
         return;
     const UnityBuild build = GameDiscovery::inspectUnity(selectedGame()->installPath);
-    QStringList ids;
+    QStringList tsIds;
+    QStringList nexusIds;
     for (const ModEntry &m : pack->mods) {
         if (!update(m, build).fullName.isEmpty())
-            ids << m.id;
+            tsIds << m.id;
+        else if (!nexusUpdate(m).fileId.isEmpty())
+            nexusIds << m.id;
     }
-    if (ids.isEmpty())
+    if (tsIds.isEmpty() && nexusIds.isEmpty()) {
         setStatus(tr("All mods are up to date."));
-    updateMods(ids);
+        return;
+    }
+    if (!tsIds.isEmpty())
+        updateMods(tsIds);
+    else if (nexusIds.size() == 1)
+        updateMod(nexusIds.first());
+    else
+        setStatus(tr("Update Nexus Mods one at a time using each mod's Update button."));
 }
 
 void Backend::processDownloadQueue() {

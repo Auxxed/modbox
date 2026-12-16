@@ -152,7 +152,7 @@ Item {
 
                 AccentButton {
                     objectName: "checkUpdatesButton"
-                    visible: (backend.currentGame.thunderstoreSlug || "") !== "" && backend.outdatedModCount === 0
+                    visible: backend.canCheckUpdates && backend.outdatedModCount === 0
                     enabled: !backend.busy && !backend.storeLoading
                     text: qsTr("Check updates")
                     onClicked: backend.checkModUpdates()

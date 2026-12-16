@@ -5246,6 +5246,130 @@ private slots:
         QTRY_VERIFY(!detailDialog->property("opened").toBool());
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
+
+    void nexusUpdateCheckFollowsFileUpdatesStrictly() {
+        QTemporaryDir dir;
+        const QString gameDir = dir.filePath("skyrim");
+        QVERIFY(QDir().mkpath(gameDir + "/Data"));
+        QVERIFY(write(gameDir + "/SkyrimSE.exe", "EXE"));
+
+        const QString updZipSrc = dir.filePath("upd-src");
+        QVERIFY(write(updZipSrc + "/Data/SkyUI.esp", "ESP_V2"));
+        const QString updZipPath = dir.filePath("skyui-v2.zip");
+        QCOMPARE(QProcess::execute("bsdtar", {"-a", "-cf", updZipPath, "-C", updZipSrc, "."}), 0);
+        const QByteArray updZipBytes = read(updZipPath);
+
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        const QString dataDir = dir.filePath("data");
+
+        Backend backend(paths, dataDir, true);
+        QVERIFY(backend.addCustomGame("Skyrim SE", gameDir, "CreationEngine", "", "skyrimspecialedition", ""));
+        const QString gameId = backend.selectedGameId();
+        GameEntry game;
+        game.id = gameId;
+        game.title = "Skyrim SE";
+        game.installPath = gameDir;
+        game.loaderType = "CreationEngine";
+        game.nexusDomain = "skyrimspecialedition";
+
+        Deployer deployer(dataDir);
+        const auto addNexus = [&](const QString &id, const QString &name, const QString &ver, const QString &esp) {
+            const QString src = dir.filePath("src-" + id);
+            QVERIFY(write(src + "/Data/" + esp, "ESP_V1"));
+            ModEntry hint;
+            hint.id = id;
+            hint.name = name;
+            hint.version = ver;
+            hint.source = "nexus";
+            QVERIFY(deployer.installFromPath(game, "Default", src, hint));
+        };
+        // 1) Mod 12604 file 101 -> replaced via file_updates by 102 (v2.0) -> MUST offer update.
+        addNexus("nexus-skyrimspecialedition-12604-101", "SkyUI", "1.0", "SkyUI.esp");
+        // 2) Mod 500 file 201 (For 1.5.97 v1.0) alongside unrelated MAIN 202 (For 1.6.1170 v2.0) -> MUST NOT offer update.
+        addNexus("nexus-skyrimspecialedition-500-201", "MultiMain (For 1.5.97)", "1.0", "Multi.esp");
+        // 3) Mod 600 file 301 (Optional Patch v1.0) alongside MAIN 302 (v3.0) with no file_updates link -> MUST NOT offer update.
+        addNexus("nexus-skyrimspecialedition-600-301", "OptMod (Optional Patch)", "1.0", "Opt.esp");
+        // 4) Mod 700 file 401 with cyclic file_updates 401 -> 402 -> 401 -> must terminate cleanly without hanging.
+        addNexus("nexus-skyrimspecialedition-700-401", "CycleMod", "1.0", "Cycle.esp");
+
+        backend.rescanGames();
+        backend.selectGameById(gameId);
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString baseUrl = "http://127.0.0.1:" + QString::number(server.serverPort());
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [&, socket, baseUrl, updZipBytes] {
+                const QByteArray req = socket->readAll();
+                const QByteArray firstLine = req.left(req.indexOf("\r\n"));
+                QByteArray body;
+                if (firstLine.contains("/mods/12604/files.json")) {
+                    body = "{\"files\":["
+                           "{\"file_id\":101,\"name\":\"SkyUI\",\"version\":\"1.0\",\"category_name\":\"OLD_VERSION\",\"uploaded_timestamp\":100},"
+                           "{\"file_id\":102,\"name\":\"SkyUI\",\"version\":\"2.0\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":200}"
+                           "],\"file_updates\":[{\"old_file_id\":101,\"new_file_id\":102}]}";
+                } else if (firstLine.contains("/mods/500/files.json")) {
+                    body = "{\"files\":["
+                           "{\"file_id\":201,\"name\":\"For 1.5.97\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":100},"
+                           "{\"file_id\":202,\"name\":\"For 1.6.1170\",\"version\":\"2.0\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":200}"
+                           "],\"file_updates\":[]}";
+                } else if (firstLine.contains("/mods/600/files.json")) {
+                    body = "{\"files\":["
+                           "{\"file_id\":301,\"name\":\"Optional Patch\",\"version\":\"1.0\",\"category_name\":\"OPTIONAL\",\"uploaded_timestamp\":100},"
+                           "{\"file_id\":302,\"name\":\"Main File\",\"version\":\"3.0\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":200}"
+                           "],\"file_updates\":[]}";
+                } else if (firstLine.contains("/mods/700/files.json")) {
+                    body = "{\"files\":["
+                           "{\"file_id\":401,\"name\":\"Cycle\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":100},"
+                           "{\"file_id\":402,\"name\":\"Cycle\",\"version\":\"1.0\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":100}"
+                           "],\"file_updates\":[{\"old_file_id\":401,\"new_file_id\":402},{\"old_file_id\":402,\"new_file_id\":401}]}";
+                } else if (firstLine.contains("/mods/12604/files/102/download_link.json")) {
+                    body = "[{\"URI\":\"" + baseUrl.toUtf8() + "/dl/skyui-v2.zip\"}]";
+                } else if (firstLine.contains("/dl/skyui-v2.zip")) {
+                    body = updZipBytes;
+                }
+                socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+
+        backend.setNexusUrl(baseUrl);
+        QVERIFY(backend.canCheckUpdates());
+        // Without API key, tells user cleanly.
+        backend.checkModUpdates();
+        QVERIFY(backend.statusMessage().contains("Nexus Mods key"));
+
+        // With API key, only SkyUI (verified via file_updates) shows an update!
+        backend.setNexusApiKey("test-key");
+        backend.checkModUpdates();
+        QTRY_COMPARE(backend.outdatedModCount(), 1);
+        QVariantMap skyui, multi, opt;
+        for (const QVariant &v : backend.mods()) {
+            const QVariantMap m = v.toMap();
+            if (m.value("name").toString() == "SkyUI") skyui = m;
+            if (m.value("name").toString().startsWith("MultiMain")) multi = m;
+            if (m.value("name").toString().startsWith("OptMod")) opt = m;
+        }
+        QVERIFY(skyui.value("updateAvailable").toBool());
+        QCOMPARE(skyui.value("latestVersion").toString(), QString("2.0"));
+        QVERIFY(!multi.value("updateAvailable").toBool());
+        QVERIFY(!opt.value("updateAvailable").toBool());
+
+        // Clicking Update installs file 102 IN PLACE, keeping SkyUI's name & slot, and clears outdatedModCount to 0!
+        backend.updateMod("nexus-skyrimspecialedition-12604-101");
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.outdatedModCount(), 0);
+        QCOMPARE(backend.mods().size(), 4);
+        QCOMPARE(read(gameDir + "/Data/SkyUI.esp"), QByteArray("ESP_V2"));
+
+        // Re-checking updates after updating must still show 0 outdated mods!
+        backend.checkModUpdates();
+        QTRY_VERIFY(backend.statusMessage().contains("up to date"));
+        QCOMPARE(backend.outdatedModCount(), 0);
+    }
 };
 
 QTEST_MAIN(ModboxTests)

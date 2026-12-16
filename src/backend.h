@@ -45,6 +45,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
+    Q_PROPERTY(bool canCheckUpdates READ canCheckUpdates NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
     Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantList loaderLogs READ loaderLogs NOTIFY profileStateChanged)
@@ -115,6 +116,7 @@ public:
     QString modSetupSummary() const;
     QVariantList mods() const;
     int outdatedModCount() const;
+    bool canCheckUpdates() const;
     QVariantMap protonReport() const;
     QStringList manualOverrides() const; // Added by hand to this pack
     QVariantList loaderLogs() const;
@@ -428,9 +430,35 @@ private:
     void setUpdateCatalog(const QString &community, const QList<StorePackage> &packages);
     void loadUpdateCatalog();
     void updateMods(const QStringList &ids);
+    struct NexusFileUpdate {
+        QString fileId;
+        QString version;
+        QString fileName;
+    };
+    struct NexusUpdateTarget {
+        QString modIdKey;
+        QString installedFileId;
+        QString installedVersion;
+    };
+    struct NexusUpdateGroup {
+        QString domain;
+        QString modId;
+        QList<NexusUpdateTarget> mods;
+    };
+    static bool nexusFileIdentity(const ModEntry &mod, QString *domainOut = nullptr, QString *modIdOut = nullptr, QString *fileIdOut = nullptr);
+    static NexusFileUpdate findNexusReplacement(const QJsonObject &filesAnswer, const QString &installedFileId, const QString &installedVersion);
+    NexusFileUpdate nexusUpdate(const ModEntry &mod) const;
+    void checkNextNexusUpdateGroup(quint64 generation);
+    void finishOneUpdateCheck(const QString &error = {});
     StorePackage update(const ModEntry &mod, const UnityBuild &build) const; // The newer version, or an empty package
     QList<StorePackage> m_updateCatalog; // Thunderstore's newest for the selected game
     QHash<QString, qsizetype> m_updateIndex;
+    QHash<QString, NexusFileUpdate> m_nexusUpdates; // mod.id.toLower() -> verified file_updates replacement
+    QList<NexusUpdateGroup> m_nexusUpdateQueue;
+    QPointer<QNetworkReply> m_nexusUpdateReply;
+    quint64 m_nexusUpdateGen = 0;
     QString m_updateCommunity;
     bool m_checkingUpdates = false;
+    int m_pendingUpdateChecks = 0;
+    QStringList m_updateCheckErrors;
 };
