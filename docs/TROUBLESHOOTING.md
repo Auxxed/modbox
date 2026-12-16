@@ -30,7 +30,7 @@ Work down this list and try the game after each step.
 
    - **No log, or an old one:** the loader isn't starting. Go to [the next section](#modbox-cant-find-the-proton-prefix).
    - **A fresh log:** the loader works and a mod is the problem. The log usually names it.
-5. **Turn mods off one at a time** in **My Mods**. A mod may be too old for the game, or clash with another one. **Overlaps another mod** means that two mods change the same file and only one of them wins.
+5. **Click Check updates** in **My Mods**, then turn mods off one at a time. A mod may be too old for the game, or clash with another one. **Overlaps** names a mod that changes the same file. Only one of them wins: the one further down the list. Move a mod with its arrows.
 
 ## Modbox can't find the Proton prefix
 

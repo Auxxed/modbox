@@ -10,7 +10,9 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 
 - **Sets up mods in one click.** Modbox works out which mod loader a game needs, downloads it, puts it in the right place and tells Proton to load it. If something is missing, it says what.
 - **Finds your games** in Steam, Heroic, Lutris and Omakade. You can add any other game folder by hand.
-- **Gets mods from Thunderstore**, along with everything they depend on. Nexus Mods works with your own free API key. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
+- **Gets mods from Thunderstore and Nexus Mods.** Search either one under **Get Mods**. Mods from Thunderstore come with everything they depend on. With a free Nexus API key, downloads from Nexus land in Modbox too. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
+- **Keeps mods up to date.** **Check updates** looks for newer versions of your Thunderstore mods, and you update one or all of them.
+- **Shows which mods clash.** When two mods change the same file, both say so, and the arrows decide which one wins.
 - **Keeps the original game safe.** Mods are links, not copies, and every file they replace is kept. **Play Original** takes them out again, even if Modbox was closed halfway.
 - **Keeps separate packs** for one game, such as one for playing with friends and one for yourself.
 - **Shares packs with friends** as r2modman and Gale codes, as a file, or directly over your home network.
@@ -28,7 +30,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 
-Games that run as a Linux version usually can't load these mods. Modbox tells you when to switch one to Proton.
+BepInEx mods also work in the Linux version of a Unity game. Other mods need the Windows version, and Modbox tells you when to switch a game to Proton.
 
 ## Install
 
@@ -65,6 +67,7 @@ Mods not loading? See [Troubleshooting](docs/TROUBLESHOOTING.md). It also covers
 | `Tab` | Go to the next button, field or list |
 | `Space` | Turn the marked mod on or off |
 | `Delete` | Remove the marked mod |
+| `Alt` + `↑` / `↓` | Move the marked mod up or down |
 | `S` | Run 1-click mod setup |
 | `L` | Apply mods and start the game |
 | `A` | Add a game folder |

@@ -116,25 +116,33 @@ Item {
             columnSpacing: 10
             rowSpacing: 8
 
-            Field {
-                id: filterField
-                objectName: "modFilter"
-                visible: backend.mods.length >= 6 || text !== ""
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.maximumWidth: page.narrow ? Infinity : 260
-                placeholderText: qsTr("Search your mods...")
-            }
-            Label {
-                visible: !filterField.visible
-                text: qsTr("Active mods — flip any switch on or off")
-                color: theme.secondaryText
-                font.pixelSize: 13
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignLeft
-                wrapMode: Text.Wrap
+                spacing: 0
+
+                Field {
+                    id: filterField
+                    objectName: "modFilter"
+                    visible: backend.mods.length >= 6 || text !== ""
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: page.narrow ? Number.POSITIVE_INFINITY : 260
+                    placeholderText: qsTr("Search your mods...")
+                }
+                Label {
+                    visible: !filterField.visible
+                    text: qsTr("Active mods — flip any switch on or off")
+                    color: theme.secondaryText
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.Wrap
+                }
+                Item { // The buttons stay at the end of the row
+                    visible: filterField.visible && !page.narrow
+                    Layout.fillWidth: true
+                }
             }
             RowLayout {
-                Layout.alignment: page.narrow ? Qt.AlignLeft : Qt.AlignRight
                 spacing: 10
 
                 AccentButton {
