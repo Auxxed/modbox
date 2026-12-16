@@ -40,6 +40,8 @@ public:
     static QString detectLoaderType(const QString &installPath, const QString &title = {});
     // keepFolder: installPath is known to be the game's own folder, so don't look for a better one.
     static void enrichMetadata(GameEntry *game, bool keepFolder = false);
+    // A mod loader this game's mods need and Modbox can't install, or "".
+    static QString missingLoaderFor(const GameEntry &game);
 
     // Thunderstore's own data, bundled by bin/update-games. The loader a community's mods are
     // built on ("bepinex", "melonloader", "recursive-melonloader"...), "" when unknown.

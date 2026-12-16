@@ -644,6 +644,10 @@ static QString missingLoaderFor(const QString &communityLoader, const QString &n
     return byNexus.value(nexusDomain);
 }
 
+QString GameDiscovery::missingLoaderFor(const GameEntry &game) {
+    return ::missingLoaderFor(communityLoader(game.thunderstoreSlug), game.nexusDomain);
+}
+
 void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
     if (!game)
         return;
@@ -689,7 +693,7 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
             game->loaderType = QStringLiteral("Generic");
     }
 
-    game->missingLoader = missingLoaderFor(communityLoader(game->thunderstoreSlug), game->nexusDomain);
+    game->missingLoader = missingLoaderFor(*game);
 
     const bool knownHub = !community.isEmpty()
                           || (matched && (!info.nexusDomain.isEmpty() || !info.thunderstoreSlug.isEmpty() || info.hasSteamWorkshop));

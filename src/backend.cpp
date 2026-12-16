@@ -336,7 +336,7 @@ void Backend::refreshGame(const QString &gameId) {
     const QString selected = selectedGameId();
     for (GameEntry &entry : m_allGames) {
         if (entry.id == gameId)
-            applyState(&entry, m_deployer.loadState(gameId));
+            applyState(&entry, m_deployer);
     }
     selectRow(selected);
 }
@@ -886,19 +886,32 @@ QString Backend::loaderTypeIn(const GameModState &state, const QString &current)
     return current;
 }
 
-void Backend::applyState(GameEntry *g, const GameModState &st) {
+void Backend::applyState(GameEntry *g, const Deployer &deployer) {
+    const GameModState st = deployer.loadState(g->id);
+    // Mods can bring folders and programs that look like a game's own, so while they are in, the
+    // folder they went into stays the game's. Not after the whole game moved elsewhere.
+    const QString modded = deployer.deployedFolder(g->id);
+    if (modded != g->installPath && QDir(modded).exists() && !modded.isEmpty()
+        && ((modded + "/").startsWith(g->installPath + "/") || (g->installPath + "/").startsWith(modded + "/"))) {
+        g->installPath = modded;
+        GameDiscovery::enrichMetadata(g, true);
+    }
     g->activeProfile = st.activeProfile;
     g->deployedProfile = st.deployedProfile;
     if (!st.thunderstoreSlugOverride.isEmpty()) {
         g->thunderstoreSlug = st.thunderstoreSlugOverride;
         g->loaderType = GameDiscovery::loaderTypeFor(g->loaderType, g->thunderstoreSlug);
-        g->modsAvailable = true;
-        g->modHubLabel = g->nexusDomain.isEmpty() ? QStringLiteral("1-click mods") : QStringLiteral("1-click mods + Nexus");
+        g->missingLoader = GameDiscovery::missingLoaderFor(*g);
+        g->modsAvailable = g->missingLoader.isEmpty();
+        g->modHubLabel = !g->modsAvailable ? QStringLiteral("Not supported yet") : g->nexusDomain.isEmpty() ? QStringLiteral("1-click mods") : QStringLiteral("1-click mods + Nexus");
     }
     if (!st.nexusDomainOverride.isEmpty()) {
         g->nexusDomain = st.nexusDomainOverride;
-        g->modsAvailable = true;
-        if (g->thunderstoreSlug.isEmpty())
+        g->missingLoader = GameDiscovery::missingLoaderFor(*g);
+        g->modsAvailable = g->missingLoader.isEmpty();
+        if (!g->modsAvailable)
+            g->modHubLabel = QStringLiteral("Not supported yet");
+        else if (g->thunderstoreSlug.isEmpty())
             g->modHubLabel = QStringLiteral("Nexus Mods");
     }
     g->loaderType = st.loaderTypeOverride.isEmpty() ? loaderTypeIn(st, g->loaderType) : st.loaderTypeOverride;
@@ -923,12 +936,46 @@ void Backend::applyState(GameEntry *g, const GameModState &st) {
     }
 }
 
+QList<GameEntry> Backend::gamesWithState(const DiscoveryPaths &paths, const Deployer &deployer) {
+    QList<GameEntry> games = GameDiscovery::discoverAll(paths);
+    for (GameEntry &g : games)
+        applyState(&g, deployer);
+    return games;
+}
+
+bool Backend::saveCustomGame(const DiscoveryPaths &paths, const Deployer &deployer, GameEntry *g, QString *error) {
+    GameDiscovery::enrichMetadata(g);
+    const QString folder = QFileInfo(g->installPath).canonicalFilePath();
+    const QString modded = deployer.deployedGameAt(g->installPath);
+    for (const GameEntry &known : gamesWithState(paths, deployer)) {
+        if (known.id == g->id)
+            continue;
+        // Two entries for one folder would each take the other's mod files for the game's own.
+        if (known.id == modded || QFileInfo(known.installPath).canonicalFilePath() == folder) {
+            *error = tr("This folder is already in the list as %1.").arg(known.title);
+            return false;
+        }
+    }
+    QList<GameEntry> custom = GameDiscovery::loadCustomGames(paths.customGamesJson);
+    const auto same = std::find_if(custom.begin(), custom.end(), [&](const GameEntry &known) { return known.id == g->id; });
+    if (same == custom.end()) {
+        custom.append(*g);
+    } else if (const QString old = QFileInfo(same->installPath).canonicalFilePath(); !old.isEmpty() && old != folder) {
+        // Only a folder that is gone can have moved here. Otherwise the packs would change games.
+        *error = tr("There is already a game called %1 in the list. Give this one another name.").arg(same->title);
+        return false;
+    } else {
+        *same = *g;
+    }
+    if (GameDiscovery::saveCustomGames(paths.customGamesJson, custom))
+        return true;
+    *error = tr("Couldn't save the game list to %1.").arg(paths.customGamesJson);
+    return false;
+}
+
 void Backend::rescanGames() {
     const QString prevId = selectedGame() ? selectedGame()->id : QString();
-    m_allGames = GameDiscovery::discoverAll(m_paths);
-
-    for (GameEntry &g : m_allGames)
-        applyState(&g, m_deployer.loadState(g.id));
+    m_allGames = gamesWithState(m_paths, m_deployer);
 
     m_selectedGameIndex = filteredGames().isEmpty() ? -1 : 0;
     selectRow(prevId);
@@ -1014,7 +1061,6 @@ bool Backend::addCustomGame(const QString &title,
         return false;
     }
 
-    QList<GameEntry> custom = GameDiscovery::loadCustomGames(m_paths.customGamesJson);
     GameEntry g;
     g.id = GameDiscovery::makeGameId("custom", cleanTitle);
     g.title = cleanTitle;
@@ -1025,21 +1071,8 @@ bool Backend::addCustomGame(const QString &title,
     g.nexusDomain = nexusDomain.trimmed();
     g.customLaunchCommand = launchCommand.trimmed();
     g.isCustom = true;
-    GameDiscovery::enrichMetadata(&g);
-
-    bool replaced = false;
-    for (GameEntry &existing : custom) {
-        if (existing.id == g.id) {
-            existing = g;
-            replaced = true;
-            break;
-        }
-    }
-    if (!replaced)
-        custom.append(g);
-
-    if (!GameDiscovery::saveCustomGames(m_paths.customGamesJson, custom)) {
-        setStatus(tr("Failed to save custom game."), true);
+    if (QString error; !saveCustomGame(m_paths, m_deployer, &g, &error)) {
+        setStatus(error, true);
         return false;
     }
 
@@ -1068,7 +1101,7 @@ bool Backend::removeCustomGame(const QString &gameId) {
     QList<GameEntry> custom = GameDiscovery::loadCustomGames(m_paths.customGamesJson);
     custom.removeIf([&](const GameEntry &entry) { return entry.id == gameId; });
     if (!GameDiscovery::saveCustomGames(m_paths.customGamesJson, custom)) {
-        setStatus(tr("Failed to save custom game."), true);
+        setStatus(tr("Couldn't save the game list to %1.").arg(m_paths.customGamesJson), true);
         return false;
     }
     rescanGames();

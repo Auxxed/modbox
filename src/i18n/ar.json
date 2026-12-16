@@ -86,7 +86,6 @@
   "Export code puts your mod list and settings on Thunderstore, where anyone with the code can open them.": "يرفع «تصدير الرمز» قائمة تعديلاتك وإعداداتها إلى Thunderstore، حيث يمكن لأي شخص لديه الرمز فتحها.",
   "Exported r2modman/Gale code %1 (copied to clipboard).": "تم تصدير رمز r2modman/Gale ‏%1 (نُسخ إلى الحافظة).",
   "Extra DLL override (e.g. dinput8=n,b)": "تجاوز DLL إضافي (مثل dinput8=n,b)",
-  "Failed to save custom game.": "تعذر حفظ اللعبة المخصصة.",
   "Fetching profile code %1...": "جارٍ جلب رمز الملف الشخصي %1...",
   "Files left out because they aren't settings: %1.": "عدد الملفات المستبعدة لأنها ليست إعدادات: %1.",
   "Finding mods...": "جارٍ البحث عن تعديلات...",

@@ -2390,6 +2390,52 @@ private slots:
         QCOMPARE(backend.setupStep(), QString("ready"));
     }
 
+    void oneFolderIsOneGame() {
+        QTemporaryDir dir;
+        for (const char *folder : {"Alpha", "Other", "mod/BepInEx/plugins"})
+            QVERIFY(QDir().mkpath(dir.filePath(folder)));
+        QVERIFY(write(dir.filePath("mod/BepInEx/plugins/a.dll"), "x"));
+        QVERIFY(QFile::link(dir.filePath("Alpha"), dir.filePath("shortcut")));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("", dir.filePath("Alpha"), "BepInEx", "", "", "")); // Named after its folder
+        QCOMPARE(backend.selectedGameId(), QString("custom-alpha"));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+
+        QVERIFY(!backend.addCustomGame("Again", dir.filePath("shortcut"), "BepInEx", "", "", ""));
+        QVERIFY2(backend.statusMessage().contains("Alpha"), qPrintable(backend.statusMessage()));
+        QVERIFY(!backend.addCustomGame("Alpha", dir.filePath("Other"), "BepInEx", "", "", ""));
+        QCOMPARE(backend.games().size(), 1);
+        QVERIFY(backend.addCustomGame("Alpha", "file://" + dir.filePath("Alpha"), "BepInEx", "alpha", "", "")); // New details
+        QCOMPARE(backend.currentGame().value("thunderstoreSlug").toString(), QString("alpha"));
+
+        QVERIFY(backend.removeCustomGame("custom-alpha"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("Alpha/BepInEx/plugins/a.dll")));
+        QCOMPARE(backend.games().size(), 0);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "", "", ""));
+        QCOMPARE(backend.mods().size(), 1); // Its packs were kept
+    }
+
+    // A mod can bring a program in a folder of its own, which looks like the real game one level down.
+    void modsNeverMoveTheGame() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(write(game + "/readme.txt", "x"));
+        QVERIFY(write(dir.filePath("mod/Tool/Tool.exe"), peHeader(0x8664)));
+        QVERIFY(write(dir.filePath("mod/Tool/Tool_Data/x"), "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "Generic", "", "alpha", ""));
+        QVERIFY(backend.installLocalMod(dir.filePath("mod")));
+        QVERIFY(QFileInfo::exists(game + "/Tool/Tool.exe"));
+        backend.rescanGames();
+        QCOMPARE(backend.currentGame().value("installPath").toString(), game);
+        backend.selectProfile("Vanilla");
+        QVERIFY(!QFileInfo::exists(game + "/Tool"));
+    }
+
     void heroicGamesKnowTheirPrefix() {
         QTemporaryDir dir;
         const QString heroic = dir.filePath("heroic");

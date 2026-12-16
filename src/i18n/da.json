@@ -78,7 +78,6 @@
   "Export code puts your mod list and settings on Thunderstore, where anyone with the code can open them.": "Eksportér kode lægger din modliste og dine indstillinger på Thunderstore, hvor alle med koden kan åbne dem.",
   "Exported r2modman/Gale code %1 (copied to clipboard).": "Eksporterede r2modman/Gale-koden %1 (kopieret til udklipsholderen).",
   "Extra DLL override (e.g. dinput8=n,b)": "Ekstra DLL-override (f.eks. dinput8=n,b)",
-  "Failed to save custom game.": "Spillet kunne ikke gemmes.",
   "Fetching profile code %1...": "Henter profilkoden %1...",
   "Files left out because they aren't settings: %1.": "Filer, der blev udeladt, fordi de ikke er indstillinger: %1.",
   "Finding mods...": "Finder mods...",

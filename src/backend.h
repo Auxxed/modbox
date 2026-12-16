@@ -144,6 +144,10 @@ public:
     bool statusError() const { return m_statusError; }
 
     // Game & profile management
+    // Every game found, with what its packs and the user's settings say about it.
+    static QList<GameEntry> gamesWithState(const DiscoveryPaths &paths, const Deployer &deployer);
+    // Adds a game by hand, or changes one, unless its folder or name already belongs to another.
+    static bool saveCustomGame(const DiscoveryPaths &paths, const Deployer &deployer, GameEntry *game, QString *error);
     static QString loaderTypeIn(const GameModState &state, const QString &current);
     Q_INVOKABLE void rescanGames();
     Q_INVOKABLE void selectGameById(const QString &gameId);
@@ -222,9 +226,9 @@ signals:
     void pendingLinkChanged();
 
 private:
+    static void applyState(GameEntry *game, const Deployer &deployer);
     const GameEntry *selectedGame() const;
     const GameEntry *gameById(const QString &gameId) const;
-    static void applyState(GameEntry *game, const GameModState &state);
     void selectRow(const QString &gameId);
     void refreshGame(const QString &gameId);
     bool isShown(const QString &source, const QString &community) const;

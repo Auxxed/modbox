@@ -119,41 +119,6 @@ bool findGame(const QList<GameEntry> &games, const QString &query, GameEntry *ou
     return false;
 }
 
-QList<GameEntry> loadEnrichedGames(const DiscoveryPaths &paths, const Deployer &deployer) {
-    QList<GameEntry> games = GameDiscovery::discoverAll(paths);
-    for (GameEntry &g : games) {
-        const GameModState st = deployer.loadState(g.id);
-        g.activeProfile = st.activeProfile;
-        g.deployedProfile = st.deployedProfile;
-        if (!st.thunderstoreSlugOverride.isEmpty()) {
-            g.thunderstoreSlug = st.thunderstoreSlugOverride;
-            g.loaderType = GameDiscovery::loaderTypeFor(g.loaderType, g.thunderstoreSlug);
-        }
-        if (!st.nexusDomainOverride.isEmpty())
-            g.nexusDomain = st.nexusDomainOverride;
-        g.loaderType = st.loaderTypeOverride.isEmpty() ? Backend::loaderTypeIn(st, g.loaderType) : st.loaderTypeOverride;
-        if (!st.customLaunchCommand.isEmpty())
-            g.customLaunchCommand = st.customLaunchCommand;
-        if (const ProfileEntry *p = st.findProfile(st.activeProfile)) {
-            g.totalModCount = p->mods.size();
-            int enabled = 0, conflicts = 0;
-            for (const ModEntry &m : p->mods) {
-                if (m.id.startsWith(Deployer::packSettingsPrefix())) {
-                    --g.totalModCount;
-                    continue;
-                }
-                if (m.enabled)
-                    ++enabled;
-                if (!m.conflicts.isEmpty())
-                    ++conflicts;
-            }
-            g.enabledModCount = enabled;
-            g.conflictCount = conflicts;
-        }
-    }
-    return games;
-}
-
 // The file name decides the format: .json is a list, .r2z is for r2modman and Gale, and anything
 // else is a Modbox pack with all its files.
 int exportSnapshot(const GameEntry &game, const QString &path, const QString &profileName, const Deployer &deployer, bool json) {
@@ -308,7 +273,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
     }
 
     if (cmd == "list") {
-        const QList<GameEntry> games = loadEnrichedGames(paths, deployer);
+        const QList<GameEntry> games = Backend::gamesWithState(paths, deployer);
         if (json) {
             QJsonArray arr;
             for (const GameEntry &g : games)
@@ -325,7 +290,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
     }
 
     if (cmd == "status") {
-        const QList<GameEntry> games = loadEnrichedGames(paths, deployer);
+        const QList<GameEntry> games = Backend::gamesWithState(paths, deployer);
         QJsonArray gamesArr;
         int totalMods = 0;
         int activeModdedGames = 0;
@@ -371,7 +336,6 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             err << "Game directory does not exist: " << dirPath << "\n";
             return 1;
         }
-        QList<GameEntry> custom = GameDiscovery::loadCustomGames(paths.customGamesJson);
         GameEntry g;
         g.id = GameDiscovery::makeGameId("custom", title);
         g.title = title;
@@ -382,20 +346,8 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         g.nexusDomain = optionValue(arguments, "--nexus");
         g.customLaunchCommand = optionValue(arguments, "--launch");
         g.isCustom = true;
-        GameDiscovery::enrichMetadata(&g);
-
-        bool replaced = false;
-        for (GameEntry &existing : custom) {
-            if (existing.id == g.id) {
-                existing = g;
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced)
-            custom.append(g);
-        if (!GameDiscovery::saveCustomGames(paths.customGamesJson, custom)) {
-            err << "Failed to save custom games file.\n";
+        if (QString error; !Backend::saveCustomGame(paths, deployer, &g, &error)) {
+            err << error << "\n";
             return 1;
         }
         if (json)
@@ -405,7 +357,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         return 0;
     }
 
-    const QList<GameEntry> games = loadEnrichedGames(paths, deployer);
+    const QList<GameEntry> games = Backend::gamesWithState(paths, deployer);
 
     if (cmd == "profiles") {
         if (pos.size() < 2) {
