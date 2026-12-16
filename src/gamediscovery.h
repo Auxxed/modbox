@@ -22,6 +22,7 @@ struct UnityBuild {
     bool il2cpp = false;
     bool is32Bit = false;
     bool nativeLinux = false;
+    QString executable; // In the game's folder
 };
 
 class GameDiscovery {

@@ -15,6 +15,8 @@ Item {
     onGameIdChanged: showModSettings = false
     readonly property bool narrow: width < 560
     readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
+    // The Linux version of a game is started by a script instead, so Proton's controls say nothing there.
+    readonly property bool nativeGame: (backend.protonReport.launchOption || "").startsWith("./")
     // The two packs every game has can't be renamed or deleted.
     readonly property bool ownPack: backend.activeProfile !== "Vanilla" && backend.activeProfile !== "Default"
 
@@ -414,7 +416,7 @@ Item {
 
                     CheckBox {
                         Layout.fillWidth: true
-                        visible: !page.blocked
+                        visible: !page.blocked && !page.nativeGame
                         text: qsTr("Auto-configure Proton DLL overrides")
                         checked: backend.autoPatchProton
                         onToggled: backend.autoPatchProton = checked
@@ -450,6 +452,7 @@ Item {
                             onClicked: backend.copyText(backend.protonReport.launchOption, qsTr("launch option"))
                         }
                         AccentButton {
+                            visible: !page.nativeGame
                             text: qsTr("Wire Proton")
                             enabled: Boolean(backend.protonReport.prefixExists)
                             onClicked: backend.patchProtonPrefix()
@@ -459,7 +462,7 @@ Item {
                     GridLayout {
                         Layout.fillWidth: true
                         Layout.topMargin: 4
-                        visible: !page.blocked
+                        visible: !page.blocked && !page.nativeGame
                         columns: page.narrow ? 1 : 2
                         columnSpacing: 8
                         rowSpacing: 8

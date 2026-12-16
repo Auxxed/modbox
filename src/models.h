@@ -16,6 +16,7 @@ struct GameEntry {
     QString protonPrefix;         // Absolute compatdata/<appid>/pfx if Proton
     QString executable;           // Relative or absolute executable hint
     QString coverPath;            // Optional cover image from Omakade/Steam
+    QString heroCoverPath;        // Optional wide picture from Steam's library cache
     QString loaderType;           // "BepInEx", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "Generic"
     QString thunderstoreSlug;     // Thunderstore community slug, e.g. "palworld", "lethal-company"
     QString nexusDomain;          // Nexus game domain, e.g. "palworld", "liesofp"
@@ -44,6 +45,7 @@ struct GameEntry {
             {"protonPrefix", protonPrefix},
             {"executable", executable},
             {"coverPath", coverPath},
+            {"heroCoverPath", heroCoverPath},
             {"loaderType", loaderType},
             {"thunderstoreSlug", thunderstoreSlug},
             {"nexusDomain", nexusDomain},
@@ -76,6 +78,7 @@ struct GameEntry {
         g.protonPrefix = obj.value("protonPrefix").toString();
         g.executable = obj.value("executable").toString();
         g.coverPath = obj.value("coverPath").toString();
+        g.heroCoverPath = obj.value("heroCoverPath").toString();
         g.loaderType = obj.value("loaderType").toString("Generic");
         g.thunderstoreSlug = obj.value("thunderstoreSlug").toString();
         g.nexusDomain = obj.value("nexusDomain").toString();
@@ -193,6 +196,7 @@ struct StorePackage {
     QString description;
     QString downloadUrl;
     QString packageUrl;
+    QString iconUrl;
     QString dateUpdated;
     QString source;          // "thunderstore" or "nexus"
     QStringList categories;
@@ -214,6 +218,7 @@ struct StorePackage {
             {"description", description},
             {"downloadUrl", downloadUrl},
             {"packageUrl", packageUrl},
+            {"iconUrl", iconUrl},
             {"dateUpdated", dateUpdated},
             {"source", source},
             {"categories", cats},

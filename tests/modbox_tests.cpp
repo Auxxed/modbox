@@ -1854,12 +1854,22 @@ private slots:
         QVERIFY(write(il2cpp + "/Game_Data/il2cpp_data/x", "x"));
         QCOMPARE(StoreClient::bepInExFor(GameDiscovery::inspectUnity(il2cpp)).fullName, QString("BepInEx-BepInExPack_IL2CPP"));
 
-        // A Linux build can still be called .exe, and Windows loaders do nothing in it.
+        // A Linux build can still be called .exe, and gets the Linux loader.
         const QString native = dir.filePath("native");
         QVERIFY(write(native + "/Game.exe", QByteArray("\x7f" "ELF\x02", 5)));
         QVERIFY(write(native + "/Game_Data/x", "x"));
         QVERIFY(GameDiscovery::inspectUnity(native).nativeLinux);
-        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).fullName.isEmpty());
+        const UnityBuild linuxMono = GameDiscovery::inspectUnity(native);
+        QCOMPARE(linuxMono.executable, QString("Game.exe"));
+        QVERIFY(StoreClient::bepInExFor(linuxMono).downloadUrl.endsWith("BepInEx_linux_x64_5.4.23.6.zip"));
+        // A pack from Thunderstore keeps its name, so mods that need it find it.
+        const StorePackage swapped = StoreClient::installable(package("denikson-BepInExPack_Valheim"), linuxMono);
+        QCOMPARE(swapped.fullName, QString("denikson-BepInExPack_Valheim"));
+        QVERIFY(swapped.downloadUrl.contains("linux"));
+        QVERIFY(write(native + "/GameAssembly.so", "x"));
+        QCOMPARE(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).name, QString("BepInExPack_IL2CPP_Linux"));
+        QVERIFY(write(native + "/Game.exe", QByteArray("\x7f" "ELF\x01", 5)));
+        QVERIFY(StoreClient::bepInExFor(GameDiscovery::inspectUnity(native)).fullName.isEmpty()); // No 32-bit IL2CPP build
 
         // An Unreal game without an exe on top is already the right folder.
         QVERIFY(QDir().mkpath(dir.filePath("ue/ProjectX/Content/Paks")));
@@ -3486,6 +3496,182 @@ private slots:
         for (int i = 0; i < 20000; ++i)
             catalog << package("A-M" + QString::number(i), {"A-M" + QString::number(i + 1) + "-1.0.0"});
         QVERIFY(StoreClient::resolveDependencies(catalog, "A-M0").size() < 500);
+    }
+
+    void extraFoldersAndWindowsPathsComeApart() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "custom-wrap";
+        game.title = "Wrap";
+        game.installPath = dir.filePath("Game");
+        game.loaderType = "BepInEx";
+        QVERIFY(QDir().mkpath(game.installPath));
+        const Deployer deployer(dir.filePath("data"));
+        const auto files = [&](const QString &name, const QMap<QString, QByteArray> &contents, bool packed = false) {
+            for (auto it = contents.begin(); it != contents.end(); ++it)
+                write(dir.filePath(name + "/" + it.key()), it.value());
+            ModEntry hint, installed;
+            hint.id = name;
+            if (packed)
+                zip(dir.filePath(name), dir.filePath(name + ".zip"));
+            QString error;
+            if (!deployer.installFromPath(game, "Default", dir.filePath(packed ? name + ".zip" : name), hint, &installed, &error))
+                return QStringList{error};
+            return installed.files;
+        };
+        QCOMPARE(files("wrapped", {{"CoolMod-1234-1-0/BepInEx/plugins/Cool.dll", "x"}, {"README.md", "x"}}, true), QStringList{"BepInEx/plugins/Cool.dll"});
+        QCOMPARE(files("win", {{"BepInEx\\plugins\\WinMod.dll", "x"}}, true), QStringList{"BepInEx/plugins/WinMod.dll"});
+        QCOMPARE(files("evil", {{"..\\..\\evil.dll", "x"}, {"ok.dll", "x"}}, true), QStringList{"BepInEx/plugins/evil/ok.dll"});
+        QVERIFY(!QFileInfo::exists(dir.filePath("data/evil.dll")));
+        QCOMPARE(files("same", {{"Cool/Cool/a.dll", "x"}, {"Cool/plugins/b.dll", "x"}}, true).size(), 2);
+
+        // A folder the game has itself says where the files go.
+        game.loaderType = "Generic";
+        QVERIFY(QDir().mkpath(game.installPath + "/Engine2"));
+        QCOMPARE(files("own", {{"engine2/bin/a.dll", "x"}}), QStringList{"engine2/bin/a.dll"});
+        QCOMPARE(files("other", {{"Some Mod/bin/b.dll", "x"}}), QStringList{"bin/b.dll"});
+    }
+
+    void updatesComeWithWhatTheyNeed() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path());
+        QVERIFY(store.add("Dev-CoreLib-2.0.0", {{"plugins/CoreLib.dll", "V2"}}));
+        QVERIFY(store.add("Dev-New-1.0.0", {{"plugins/New.dll", "x"}}));
+        const QByteArray url = store.url().toUtf8() + "/package/download/Dev/";
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"),
+                      "[{\"name\":\"CoreLib\",\"full_name\":\"Dev-CoreLib\",\"owner\":\"Dev\",\"versions\":[{\"version_number\":\"2.0.0\","
+                      "\"dependencies\":[\"Dev-New-1.0.0\"],\"icon\":\"https://x/i.png\",\"download_url\":\"" + url + "CoreLib/2.0.0/\"}]},"
+                      "{\"name\":\"New\",\"full_name\":\"Dev-New\",\"owner\":\"Dev\",\"versions\":[{\"version_number\":\"1.0.0\",\"dependencies\":[],"
+                      "\"download_url\":\"" + url + "New/1.0.0/\"}]}]"));
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(QDir().mkpath(game + "/BepInEx"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "BepInEx", "alpha", "", ""));
+        QVERIFY(write(dir.filePath("v1/plugins/CoreLib.dll"), "V1"));
+        QVERIFY(write(dir.filePath("app/plugins/App.dll"), "x"));
+        const Deployer deployer(dir.filePath("data"));
+        ModEntry core, app;
+        core.id = "Dev-CoreLib";
+        core.name = "CoreLib";
+        core.version = "1.10.0";
+        app.id = "Dev-App";
+        app.name = "App";
+        app.dependencies = {"Dev-CoreLib-1.0.0"};
+        const GameEntry entry = GameDiscovery::loadCustomGames(dir.filePath("custom.json")).first();
+        QVERIFY(deployer.installFromPath(entry, "Default", dir.filePath("v1"), core));
+        QVERIFY(deployer.installFromPath(entry, "Default", dir.filePath("app"), app));
+        QTRY_COMPARE(backend.outdatedModCount(), 1);
+        QCOMPARE(backend.mods()[0].toMap().value("latestVersion").toString(), QString("2.0.0"));
+        backend.toggleMod("Dev-CoreLib");
+        QVERIFY2(backend.statusMessage().contains("App"), qPrintable(backend.statusMessage()));
+        backend.updateAllMods();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.outdatedModCount(), 0);
+        QCOMPARE(backend.mods().size(), 3);
+        QVERIFY(!backend.mods()[0].toMap().value("enabled").toBool()); // An update doesn't turn a mod on
+        backend.toggleMod("Dev-CoreLib");
+        QCOMPARE(read(game + "/BepInEx/plugins/CoreLib.dll"), QByteArray("V2"));
+
+        QVERIFY(Backend::isNewerVersion("1.9.0", "1.10.0"));
+        QVERIFY(!Backend::isNewerVersion("2.0", "2.0.0"));
+        QVERIFY(!Backend::isNewerVersion("2.0.1", "2.0.0"));
+        QVERIFY(!Backend::isNewerVersion("1.0.0", ""));
+    }
+
+    void nexusFilesTakeTheOldOnesPlace() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("mod/plugins/sky.dll"), "x"));
+        QVERIFY(zip(dir.filePath("mod"), dir.filePath("mod.zip")));
+        const QByteArray archive = contents(dir.filePath("mod.zip"));
+        QTcpServer nexus;
+        QVERIFY(nexus.listen(QHostAddress::LocalHost));
+        const QByteArray url = "http://127.0.0.1:" + QByteArray::number(nexus.serverPort());
+        QByteArray files;
+        QStringList asked;
+        connect(&nexus, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = nexus.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [&, socket] {
+                const QByteArray request = socket->readAll(), path = request.split(' ').value(1);
+                asked << QString::fromLatin1(path);
+                const QByteArray body =
+                    path == "/v2/graphql" ? QByteArray("{\"data\":{\"mods\":{\"nodes\":[{\"modId\":12,\"name\":\"Sky\",\"version\":\"2\",\"downloads\":5,"
+                                                       "\"thumbnailUrl\":\"https://x/y.png\"},{\"modId\":13,\"name\":\"Not for everyone\",\"adultContent\":true}]}}}")
+                    : path.contains("download_link") ? "[{\"URI\":\"" + url + "/file/sky.zip\"}]"
+                    : path.startsWith("/file/")      ? archive
+                                                     : files;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        QVERIFY(QDir().mkpath(dir.filePath("Alpha/BepInEx")));
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setNexusUrl(url);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "", "alpha", ""));
+        backend.setStoreSource("nexus");
+        backend.refreshStore(true);
+        QTRY_COMPARE(backend.storePackages().size(), 1); // The one for adults is left out
+        const QVariantMap sky = backend.storePackages()[0].toMap();
+        QCOMPARE(sky.value("iconUrl").toString(), QString("https://x/y.png"));
+        QVERIFY(!sky.value("installed").toBool());
+
+        backend.setNexusApiKey("secret");
+        const auto file = [](int id, const QByteArray &kind, int time) {
+            return "{\"file_id\":" + QByteArray::number(id) + ",\"category_name\":\"" + kind + "\",\"version\":\"1." + QByteArray::number(id)
+                   + "\",\"uploaded_timestamp\":" + QByteArray::number(time) + "}";
+        };
+        files = "{\"files\":[" + file(33, "OLD_VERSION", 99) + "," + file(34, "MAIN", 10) + "," + file(35, "OPTIONAL", 50) + "]}";
+        const auto install = [&] { backend.installNexusMod(sky.value("packageUrl").toString(), sky.value("fullName").toString(), "Sky"); };
+        install();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.mods().size(), 1);
+        QCOMPARE(backend.mods()[0].toMap().value("version").toString(), QString("1.34"));
+        QVERIFY(backend.storePackages()[0].toMap().value("installed").toBool());
+
+        // The next version says which file it replaces, so there is still one mod.
+        files = "{\"files\":[" + file(40, "MAIN", 60) + "," + file(35, "OPTIONAL", 50) + "],\"file_updates\":[{\"old_file_id\":34,\"new_file_id\":38},"
+                "{\"old_file_id\":38,\"new_file_id\":40}]}";
+        install();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.mods().size(), 1);
+        QCOMPARE(backend.mods()[0].toMap().value("version").toString(), QString("1.40"));
+
+        // Only pages on Nexus itself.
+        asked.clear();
+        backend.installNexusMod("https://evil.example/www.nexusmods.com/alpha/mods/12", "x", "x");
+        QVERIFY(!backend.busy() && asked.isEmpty());
+    }
+
+    void linuxGamesStartWithTheirLoader() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Vampires");
+        QVERIFY(write(game + "/Vampires.exe", QByteArray("\x7f" "ELF\x02", 5)));
+        QVERIFY(write(game + "/GameAssembly.so", "x"));
+        QVERIFY(QDir().mkpath(game + "/Vampires_Data"));
+        const QString loader = dir.filePath("loader");
+        QVERIFY(write(loader + "/libdoorstop.so", "x"));
+        QVERIFY(write(loader + "/run_bepinex.sh", "#!/bin/sh\necho \"$PWD $1\" > started\n"));
+        QVERIFY(write(loader + "/BepInEx/core/BepInEx.dll", "x"));
+        QVERIFY(write(loader + "/dotnet/System.dll", "x"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Vampires", game, "BepInEx", "", "vampires", ""));
+        QCOMPARE(backend.setupStep(), QString("setup"));
+        QVERIFY(backend.installLocalMod(loader));
+        QCOMPARE(backend.setupStep(), QString("ready"));
+        QVERIFY(QFileInfo(game + "/run_bepinex.sh").isExecutable());
+        QCOMPARE(backend.protonReport().value("effectiveOverrides").toList().size(), 0);
+        QCOMPARE(backend.protonReport().value("launchOption").toString(), QString("./run_bepinex.sh"));
+        backend.launchWithMods();
+        QTRY_COMPARE(read(game + "/started").trimmed(), QFileInfo(game).canonicalFilePath().toUtf8() + " ./Vampires.exe");
+        QVERIFY(QFile::remove(game + "/started"));
+        backend.launchOriginalGame();
+        QVERIFY(!QFileInfo::exists(game + "/run_bepinex.sh"));
+        QVERIFY(!QFileInfo::exists(game + "/dotnet"));
     }
 
     void commandsNeverGuessBetweenGames() {
