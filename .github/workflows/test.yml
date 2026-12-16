@@ -100,4 +100,7 @@ jobs:
           $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --qmldir src build\Release\modbox.exe
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --qmldir src build\Release\modbox_tests.exe
-          & .\build\Release\modbox_tests.exe -o -,txt
+          & .\build\Release\modbox_tests.exe -o "test-results.txt,txt"
+          $code = $LASTEXITCODE
+          if (Test-Path test-results.txt) { Get-Content test-results.txt }
+          exit $code
