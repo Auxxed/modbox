@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Package Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 6 & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build \
+            qt6-base-dev qt6-declarative-dev qt6-svg-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtquick-window \
+            libarchive-tools libsqlite3-dev
+      - name: Build & Package
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          cmake --install build --prefix dist/modbox-linux-x86_64
+          cp -r plugin dist/modbox-linux-x86_64/omarchy-plugin
+          tar -czf modbox-linux-x86_64.tar.gz -C dist modbox-linux-x86_64
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" modbox-linux-x86_64.tar.gz --clobber
+
+  build-windows:
+    name: Package Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          target: desktop
+          arch: win64_msvc2022_64
+      - name: Build & Package
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+          New-Item -ItemType Directory -Force -Path dist\modbox-windows-x64 | Out-Null
+          Copy-Item build\Release\modbox.exe dist\modbox-windows-x64\
+          Copy-Item LICENSE, README.md dist\modbox-windows-x64\
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --qmldir src dist\modbox-windows-x64\modbox.exe
+          Compress-Archive -Path dist\modbox-windows-x64 -DestinationPath modbox-windows-x64.zip -Force
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" modbox-windows-x64.zip --clobber
+
+  build-macos:
+    name: Package macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.9.*'
+          host: mac
+          target: desktop
+          arch: clang_64
+      - name: Build & Package
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          mkdir -p dist/modbox-macos
+          cp build/modbox LICENSE README.md dist/modbox-macos/
+          tar -czf modbox-macos.tar.gz -C dist modbox-macos
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" modbox-macos.tar.gz --clobber
