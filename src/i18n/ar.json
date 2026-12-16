@@ -387,6 +387,7 @@
   "The mod list in this pack can't be read.": "تعذّرت قراءة قائمة التعديلات في هذه الحزمة.",
   "The mod settings that came with this pack.": "إعدادات التعديلات المرفقة بهذه الحزمة.",
   "The mods are in %1, but that folder can't be found. Connect its drive and try again. Modbox keeps the original files until then.": "التعديلات في %1، لكن تعذّر العثور على ذلك المجلد. وصّل القرص الذي يحتويه وحاول مرة أخرى. يحتفظ Modbox بالملفات الأصلية حتى ذلك الحين.",
+  "The mods aren't turned on in %1 yet.": "لم تُفعَّل التعديلات في %1 بعد.",
   "The mods aren't turned on in %1 yet. Start the game once, quit it, then click Play with Mods.": "لم تُفعَّل التعديلات في %1 بعد. شغّل اللعبة مرة واحدة ثم أغلقها وانقر على تشغيل مع التعديلات.",
   "The mods were in %1 before, and that folder can't be found. Modbox keeps its original files in case it comes back.": "كانت التعديلات في %1 سابقًا، وتعذّر العثور على ذلك المجلد. يحتفظ Modbox بملفاته الأصلية تحسبًا لعودته.",
   "The original game is back. Your mods are still in Modbox.": "عادت اللعبة الأصلية. لا تزال تعديلاتك في Modbox.",

@@ -2360,7 +2360,10 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
     plan.path = creationEnginePluginsTxt(game, &usesAsterisk);
     if (plan.path.isEmpty() || !QFileInfo::exists(game.protonPrefix + "/user.reg")) {
         plan.path.clear();
-        plan.notice = tr("The mods aren't turned on in %1 yet. Start the game once, quit it, then click Play with Mods.").arg(game.title);
+        // For a folder added by hand, starting it once doesn't help: nothing tells Modbox where Proton keeps it.
+        plan.notice = (game.isCustom && game.protonPrefix.isEmpty() ? tr("The mods aren't turned on in %1 yet.")
+                                                                    : tr("The mods aren't turned on in %1 yet. Start the game once, quit it, then click Play with Mods."))
+                          .arg(game.title);
         return plan;
     }
 
