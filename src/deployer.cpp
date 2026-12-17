@@ -1767,11 +1767,24 @@ bool Deployer::installFromPath(const GameEntry &game,
     ProfileEntry *profile = profileToChange(state, profileName, error);
     if (!canTakeMods(profile))
         return false;
+    QString replacing; // under another id
     if (metadataHint.source.isEmpty() || metadataHint.source == "local") {
         // Before 0.5.0 the version was part of the id: "red4ext-1.32.1". The next version still replaces it.
         for (const ModEntry &m : std::as_const(profile->mods)) {
             if (m.id != mod.id && m.source == "local" && readFileName(m.id).id() == mod.id) {
                 mod.id = m.id;
+                break;
+            }
+        }
+    }
+    if (game.loaderType == "SMAPI" && std::none_of(profile->mods.cbegin(), profile->mods.cend(), [&](const ModEntry &m) { return m.id == mod.id; })) {
+        // SMAPI knows a mod by its UniqueID, wherever it came from. Two of one would both be left out,
+        // and both go into the same folder of the game.
+        for (const ModEntry &m : std::as_const(profile->mods)) {
+            const bool same = std::any_of(m.provides.cbegin(), m.provides.cend(), [&](const QString &id) { return mod.provides.contains(id, Qt::CaseInsensitive); });
+            if (same) {
+                // The id of a mod from Nexus or Thunderstore says where to look for its updates.
+                (metadataHint.id.isEmpty() ? mod.id : replacing) = m.id;
                 break;
             }
         }
@@ -1785,7 +1798,7 @@ bool Deployer::installFromPath(const GameEntry &game,
         return fail(tr("Couldn't save the mod's files in %1.").arg(mod.stagingPath));
 
     // Update existing mod entry if reinstalling/upgrading, otherwise append at highest priority.
-    const auto existing = std::find_if(profile->mods.begin(), profile->mods.end(), [&](const ModEntry &m) { return m.id == mod.id; });
+    const auto existing = std::find_if(profile->mods.begin(), profile->mods.end(), [&](const ModEntry &m) { return m.id == mod.id || m.id == replacing; });
     int maxPrio = 0;
     for (const ModEntry &m : std::as_const(profile->mods))
         maxPrio = std::max(maxPrio, m.priority);

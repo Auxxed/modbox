@@ -6132,6 +6132,22 @@ private slots:
         QVERIFY(deployer.undeploy(game, false).ok);
         QCOMPARE(read(folder + "/Content/Data/a.xnb"), QByteArray("GAMES OWN"));
         QCOMPARE(QDir(folder + "/Mods").entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"Own"});
+
+        // SMAPI knows a mod by its UniqueID: a newer one from anywhere takes the place of the one there.
+        const qsizetype count = mods.size();
+        QVERIFY(write(dir.filePath("cp25/ContentPatcher/manifest.json"), R"({"Name":"Content Patcher","Version":"2.5.0","UniqueID":"Pathoschild.ContentPatcher"})"));
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("cp25"), {}, &mod));
+        QCOMPARE(mod.id, patcherId);
+        QVERIFY(write(dir.filePath("cp26/ContentPatcher/manifest.json"), R"({"Name":"Content Patcher","Version":"2.6.0","UniqueID":"Pathoschild.ContentPatcher"})"));
+        ModEntry fromNexus;
+        fromNexus.id = "nexus-stardewvalley-1915-999";
+        fromNexus.source = "nexus";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("cp26"), fromNexus, &mod));
+        const QList<ModEntry> after = deployer.loadState(game.id).findProfile("Default")->mods;
+        QCOMPARE(after.size(), count);
+        QVERIFY(std::none_of(after.cbegin(), after.cend(), [&](const ModEntry &m) { return m.id == patcherId; }));
+        const auto fromThere = std::find_if(after.cbegin(), after.cend(), [](const ModEntry &m) { return m.id == "nexus-stardewvalley-1915-999"; });
+        QVERIFY(fromThere != after.cend() && fromThere->version == "2.6.0" && fromThere->source == "nexus");
     }
 
     void smapiGoesInAndOutOfTheGame() {
