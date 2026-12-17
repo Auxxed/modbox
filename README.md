@@ -50,7 +50,7 @@ Some Unity games that run as a Linux version get the Linux BepInEx. Most other m
 sudo pacman -U ./modbox-mod-manager-*.pkg.tar.zst
 ```
 
-**Ubuntu, Fedora, Mint, SteamOS and others:** download `Modbox-….AppImage` from the same page. It is one file that runs by itself on any 64-bit PC with a Linux from 2022 or later. The first start also adds Modbox to your app menu.
+**Ubuntu, Fedora, Mint, SteamOS and others:** download `Modbox-….AppImage` from the same page (from version 0.5.0 on). It is one file that runs by itself on any 64-bit PC with a Linux from 2022 or later. The first start also adds Modbox to your app menu.
 
 ```bash
 chmod +x Modbox-*.AppImage && ./Modbox-*.AppImage
