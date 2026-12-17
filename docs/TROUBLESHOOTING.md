@@ -79,7 +79,7 @@ Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for 
 
 ## Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077
 
-Support for these is new. Stardew Valley and Cyberpunk 2077 were set up on copies of the real games with real mods, but nobody has played with them yet. If something is off, please [report it](#report-a-problem).
+Support for these is new. Stardew Valley started with SMAPI and real mods loaded, on a copy of the real game. Cyberpunk 2077 was set up with real mods on a copy of the real game, but not started. Nobody has played a save with either yet. If something is off, please [report it](#report-a-problem).
 
 **Stardew Valley** mods need SMAPI, which **1-Click Mod Setup** adds as a mod in your pack. This works with the Linux version of the game. If Steam runs the Windows version, setup tells you how to switch. If a mod needs another one that you don't have, **My Mods** names it.
 
