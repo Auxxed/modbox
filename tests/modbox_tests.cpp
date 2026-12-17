@@ -6369,6 +6369,24 @@ private slots:
         QCOMPARE(read(game + "/Pal/Binaries/Win64/UE4SS.dll"), QByteArray("UE4SS 2"));
     }
 
+    void logWindowFindsHell2ModdingAndXnvse() {
+        QTemporaryDir dir;
+        GameEntry hades;
+        hades.id = "steam-1145350";
+        hades.installPath = dir.filePath("Hades II");
+        hades.loaderType = "ReturnOfModding";
+        QVERIFY(write(hades.installPath + "/Ship/ReturnOfModding/LogOutput.log", "[INFO] Hell2Modding loaded"));
+        QList<LoaderLogEntry> logs = LogReader::discoverLogs(hades);
+        QVERIFY(logs.size() == 1 && logs.first().label == "Return of Modding");
+        GameEntry nv;
+        nv.id = "steam-22380";
+        nv.installPath = dir.filePath("Fallout New Vegas");
+        nv.loaderType = "CreationEngine";
+        QVERIFY(write(nv.installPath + "/nvse.log", "NVSE runtime"));
+        logs = LogReader::discoverLogs(nv);
+        QVERIFY(logs.size() == 1 && logs.first().label == "xNVSE");
+    }
+
     void hadesTwoModsGoWhereReturnOfModdingLooks() {
         QTemporaryDir dir;
         GameEntry game = customGame(dir.filePath("Hades II"), "ReturnOfModding");

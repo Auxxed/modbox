@@ -31,6 +31,8 @@ Work down this list and try the game after each step.
    | BepInEx | `BepInEx/LogOutput.log` |
    | MelonLoader | `MelonLoader/Latest.log` |
    | UE4SS | `UE4SS.log`, next to the game's `.exe` or in a `ue4ss` folder there |
+   | Hell2Modding | `Ship/ReturnOfModding/LogOutput.log` |
+   | xNVSE | `nvse.log` |
 
    - **No log, or an old one:** the loader isn't starting. Go to [the next section](#modbox-cant-find-the-proton-prefix).
    - **A fresh log:** the loader works and a mod is the problem. The log usually names it.

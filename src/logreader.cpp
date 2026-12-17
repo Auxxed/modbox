@@ -101,6 +101,16 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         addInGame(QStringLiteral("Cyber Engine Tweaks"), QStringLiteral("bin/x64/plugins/cyber_engine_tweaks/cyber_engine_tweaks.log"));
     }
 
+    // Return of Modding (Hell2Modding for Hades II): next to the game's program.
+    if (game.loaderType == "ReturnOfModding") {
+        addInGame(QStringLiteral("Return of Modding"), QStringLiteral("Ship/ReturnOfModding/LogOutput.log"));
+        addInGame(QStringLiteral("Return of Modding"), QStringLiteral("ReturnOfModding/LogOutput.log"));
+    }
+
+    // xNVSE writes its log beside the game.
+    if (game.loaderType == "CreationEngine")
+        addInGame(QStringLiteral("xNVSE"), QStringLiteral("nvse.log"));
+
     // Baldur's Gate 3 Script Extender logs.
     if (game.loaderType == "BG3") {
         addInGame(QStringLiteral("BG3 Script Extender"), QStringLiteral("bin/ScriptExtender.log"));
@@ -114,6 +124,7 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         addInPrefix(QStringLiteral("SKSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Skyrim/SKSE/skse.log"));
         addInPrefix(QStringLiteral("F4SE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Fallout4/F4SE/f4se.log"));
         addInPrefix(QStringLiteral("SFSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Starfield/SFSE/sfse.log"));
+        addInPrefix(QStringLiteral("SFSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Starfield/SFSE/Logs/sfse.txt"));
     }
 
     std::stable_sort(found.begin(), found.end(), [](const LoaderLogEntry &a, const LoaderLogEntry &b) {
