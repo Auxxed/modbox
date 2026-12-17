@@ -355,6 +355,8 @@ const QList<GithubTool> &StoreClient::githubTools() {
          "https://github.com/psiberx/cp2077-tweak-xl/releases/download/v1.13.1/TweakXL-1.13.1.zip"},
         {"Codeware", "Codeware", "psiberx", "psiberx/cp2077-codeware", "^Codeware-[0-9.]+\\.zip$", "1.22.2",
          "https://github.com/psiberx/cp2077-codeware/releases/download/v1.22.2/Codeware-1.22.2.zip"},
+        {"xNVSE", "xNVSE", "xNVSE", "xNVSE/NVSE", "^nvse_[0-9]+_[0-9]+_[0-9]+\\.7z$", "6.4.9",
+         "https://github.com/xNVSE/NVSE/releases/download/6.4.9/nvse_6_4_9.7z"},
     };
     return tools;
 }
@@ -368,7 +370,10 @@ const GithubTool *StoreClient::githubTool(const QString &modId) {
 }
 
 QList<GithubTool> StoreClient::cyberpunkTools() {
-    return githubTools().mid(1);
+    QList<GithubTool> tools;
+    for (const char *id : {"red4ext", "cet", "redscript", "ArchiveXL", "TweakXL", "Codeware"})
+        tools << *githubTool(QLatin1StringView(id));
+    return tools;
 }
 
 StorePackage StoreClient::githubPackage(const GithubTool &tool) {

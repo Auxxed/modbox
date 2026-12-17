@@ -3310,6 +3310,46 @@ void Backend::updateMod(const QString &modId) {
     }
 }
 
+// A Bethesda game's script extender: whether it is there, and whether Modbox can get it by itself.
+QVariantMap Backend::scriptExtender() const {
+    const GameEntry *g = selectedGame();
+    const ScriptExtender *extender = g ? Deployer::scriptExtenderFor(*g) : nullptr;
+    const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!extender || !pack || pack->isVanilla)
+        return {};
+    bool present = std::any_of(pack->mods.cbegin(), pack->mods.cend(), [&](const ModEntry &m) {
+        return m.enabled && m.files.contains(extender->loader, Qt::CaseInsensitive);
+    });
+    const QFileInfo byHand(g->installPath + "/" + Deployer::resolveCaseInsensitivePath(g->installPath, extender->loader));
+    present = present || (byHand.isFile() && !byHand.isSymLink());
+    return {{"name", extender->name}, {"present", present}, {"automatic", !extender->githubTool.isEmpty()}, {"startsFromSteam", !extender->launcher.isEmpty()}};
+}
+
+void Backend::addScriptExtender() {
+    const GameEntry *g = selectedGame();
+    const ScriptExtender *extender = g ? Deployer::scriptExtenderFor(*g) : nullptr;
+    if (!extender || refusedForAntiCheat(*g))
+        return;
+    const GithubTool *tool = extender->githubTool.isEmpty() ? nullptr : StoreClient::githubTool(extender->githubTool);
+    if (!tool) {
+        QDesktopServices::openUrl(QUrl(extender->page));
+        setStatus(tr("Download %1 on the page that just opened. Mod Manager Download sends it straight to Modbox, or drop the downloaded file on this window.").arg(extender->name));
+        return;
+    }
+    setBusy(true);
+    setStatus(tr("Downloading %1...").arg(extender->name));
+    fetchGithubReleases({*tool}, [this, gameId = g->id, tool](const QList<StorePackage> &newest) {
+        const GameEntry *game = selectedGame();
+        StorePackage pkg = newest.value(0);
+        if (pkg.fullName.isEmpty()) { // The version Modbox was tried with
+            pkg = StoreClient::githubPackage(*tool);
+            pkg.downloadUrl.replace(QStringLiteral("https://github.com"), m_githubWeb);
+        }
+        if (!game || game->id != gameId || queueChain(*game, {pkg}, {pkg.fullName}) == 0)
+            setBusy(false);
+    });
+}
+
 // SMAPI's server says where a newer version is: on Nexus it comes straight in with a key, anywhere else
 // the page opens, and what is downloaded there takes the old one's place.
 void Backend::updateFromSmapiAnswer(const GameEntry &game, const ModEntry &mod) {

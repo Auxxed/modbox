@@ -63,17 +63,16 @@ Some downloads hold several mods in folders of their own, such as `00 Core` and 
 
 Fallout 3, Fallout 4 and Starfield also ignore loose files, such as new textures, until a setting allows them. Modbox sets it in `Fallout.ini`, `Fallout4Custom.ini` or `StarfieldCustom.ini` while your mods are on. The list is in the game's Proton folder, so start the game once before you play with mods.
 
-Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for Starfield. Modbox tells you when one is missing.
+Most mods with code of their own need the game's script extender: xNVSE for New Vegas, F4SE for Fallout 4, SKSE for Skyrim, xOBSE for Oblivion, FOSE for Fallout 3, SFSE for Starfield. **My Mods** shows a card while it is missing:
 
-1. Download the version that fits your game, from [skse.silverlock.org](https://skse.silverlock.org) or Nexus Mods. For the newest Fallout 4, F4SE is only on Nexus Mods.
-2. Drop the file onto Modbox, like any other mod.
-3. Start the game through it. For Skyrim Special Edition in Steam, open the game's **Properties** and paste this into **Launch Options**:
+- **New Vegas:** **Add xNVSE** gets the newest one from its GitHub page, and **Check updates** keeps it current.
+- **The others:** **Get** opens the page with the version that fits the newest game. On Nexus Mods, **Mod Manager Download** sends it straight to Modbox (with your Nexus key in **Share & Settings**). Otherwise drop the downloaded file onto Modbox.
 
-   ```
-   bash -c 'exec "${@/SkyrimSELauncher.exe/skse64_loader.exe}"' -- %command%
-   ```
+Once it is in your mods, Steam's **Play** starts the game through it: Modbox puts the extender's loader in place of the game's launcher, such as `FalloutNVLauncher.exe`, while mods are on, and **Play Original** brings the launcher back. Starfield has no launcher, so start it through `sfse_loader.exe` yourself: in Steam, open the game's **Properties** and paste this into **Launch Options**:
 
-   For another game, put its own launcher and script extender there. Take the line out again when you stop using mods.
+```
+bash -c 'exec "${@/Starfield.exe/sfse_loader.exe}"' -- %command%
+```
 
 **Hades II** mods need Hell2Modding, which **1-Click Mod Setup** adds from Thunderstore, with the mods they need. Each mod goes into `Ship/ReturnOfModding/plugins` in its own folder, as Hell2Modding expects. Its menu in the game opens with the Insert key. This was set up on a copy of the real game with real mods, but not started yet.
 

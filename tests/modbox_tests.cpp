@@ -6150,6 +6150,72 @@ private slots:
         QVERIFY(fromThere != after.cend() && fromThere->version == "2.6.0" && fromThere->source == "nexus");
     }
 
+    void newVegasGetsXnvseAndSteamStartsTheGameThroughIt() {
+        QTemporaryDir dir;
+        // A stand-in for GitHub, with a newer xNVSE than the one Modbox knows
+        const GithubTool &xnvse = *StoreClient::githubTool("xNVSE");
+        QMap<QString, QByteArray> answers;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString web = "http://127.0.0.1:" + QString::number(server.serverPort());
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &answers] {
+                const QByteArray body = answers.value(QString::fromLatin1(socket->readAll().split(' ').value(1)));
+                socket->write(QByteArray("HTTP/1.1 ") + (body.isEmpty() ? "404 Not Found" : "200 OK") + "\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const QString release = dir.filePath("up/nvse");
+        for (const char *f : {"nvse_loader.exe", "nvse_1_4.dll", "nvse_steam_loader.dll", "Data/NVSE/nvse_config.ini"})
+            QVERIFY(write(release + "/" + f, QByteArray("xNVSE 6.5.0 ") + f));
+        QCOMPARE(QProcess::execute("bsdtar", {"--format", "7zip", "-cf", dir.filePath("up/nvse_6_5_0.7z"), "-C", release, "nvse_loader.exe", "nvse_1_4.dll", "nvse_steam_loader.dll", "Data"}), 0);
+        answers.insert("/xNVSE/NVSE/releases/download/6.5.0/nvse_6_5_0.7z", contents(dir.filePath("up/nvse_6_5_0.7z")));
+        answers.insert("/repos/xNVSE/NVSE/releases/latest",
+                       QJsonDocument(QJsonObject{{"tag_name", "6.5.0"}, {"assets", QJsonArray{QJsonObject{{"name", "nvse_6_5_0.7z"}, {"browser_download_url", web + "/xNVSE/NVSE/releases/download/6.5.0/nvse_6_5_0.7z"}}}}}).toJson());
+
+        const QString game = dir.filePath("Fallout New Vegas");
+        QVERIFY(write(game + "/FalloutNV.exe", "GAME") && write(game + "/FalloutNVLauncher.exe", "LAUNCHER") && write(game + "/Data/FalloutNV.esm", "ESM"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setGithubUrls(web, web);
+        QVERIFY(backend.addCustomGame("Fallout: New Vegas", game, "CreationEngine", "", "newvegas", ""));
+        QVariantMap extender = backend.scriptExtender();
+        QCOMPARE(extender.value("name").toString(), QString("xNVSE"));
+        QVERIFY(!extender.value("present").toBool() && extender.value("automatic").toBool() && extender.value("startsFromSteam").toBool());
+
+        backend.addScriptExtender();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY2(!backend.statusError(), qPrintable(backend.statusMessage()));
+        QVERIFY(backend.scriptExtender().value("present").toBool());
+        const QVariantMap row = backend.mods().value(0).toMap();
+        QCOMPARE(row.value("name").toString() + " " + row.value("version").toString(), QString("xNVSE 6.5.0"));
+
+        // In the game, Steam's launcher starts the game through xNVSE, and undo brings it back.
+        backend.deployActiveProfile();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY2(!backend.statusError() && !backend.statusMessage().contains("NVSE"), qPrintable(backend.statusMessage()));
+        QCOMPARE(read(game + "/FalloutNVLauncher.exe"), QByteArray("xNVSE 6.5.0 nvse_loader.exe"));
+        QCOMPARE(read(game + "/nvse_1_4.dll"), QByteArray("xNVSE 6.5.0 nvse_1_4.dll"));
+        QVERIFY(QFileInfo::exists(game + "/Data/NVSE/nvse_config.ini"));
+        backend.undeployCurrentGame();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QCOMPARE(read(game + "/FalloutNVLauncher.exe"), QByteArray("LAUNCHER"));
+        QVERIFY(!QFileInfo::exists(game + "/nvse_1_4.dll"));
+
+        // Fallout 4's comes from Nexus Mods, so its page opens.
+        const QString fo4 = dir.filePath("Fallout 4");
+        QVERIFY(write(fo4 + "/Fallout4.exe", "GAME") && write(fo4 + "/Fallout4Launcher.exe", "LAUNCHER") && write(fo4 + "/Data/Fallout4.esm", "ESM"));
+        QVERIFY(backend.addCustomGame("Fallout 4", fo4, "CreationEngine", "", "fallout4", ""));
+        extender = backend.scriptExtender();
+        QVERIFY(extender.value("name").toString() == "F4SE" && !extender.value("automatic").toBool());
+        OpenedPages pages;
+        backend.addScriptExtender();
+        QCOMPARE(pages.urls, QStringList{"https://www.nexusmods.com/fallout4/mods/42147?tab=files"});
+    }
+
     void hadesTwoModsGoWhereReturnOfModdingLooks() {
         QTemporaryDir dir;
         GameEntry game = customGame(dir.filePath("Hades II"), "ReturnOfModding");

@@ -42,6 +42,15 @@ struct DeployResult {
     QString notice;  // Only what went differently than usual, such as an original that was kept elsewhere
 };
 
+// The program that starts a Bethesda game with the mods that need it.
+struct ScriptExtender {
+    QString name;       // "xNVSE"
+    QString loader;     // "nvse_loader.exe"
+    QString launcher;   // What Steam starts, which the loader takes the place of; "" where Steam starts the game itself
+    QString page;       // Where to get it
+    QString githubTool; // Modbox gets it from GitHub itself
+};
+
 class Deployer {
     Q_DECLARE_TR_FUNCTIONS(Deployer)
 
@@ -130,6 +139,8 @@ public:
         QString id() const { return sanitizeModId(nexusModId.isEmpty() ? key : key + "-" + nexusModId); }
     };
     static FileName readFileName(const QString &stem); // a name without its ending
+    // The script extender of a Bethesda game, or nullptr.
+    static const ScriptExtender *scriptExtenderFor(const GameEntry &game);
     static FileName readFileName(const QFileInfo &path);
     // What a mod is called when nothing else says so.
     static QString nameFromPath(const QFileInfo &path) { return readFileName(path).name; }

@@ -649,7 +649,8 @@ Deployer::FileName Deployer::readFileName(const QString &stem) {
         QRegularExpression::CaseInsensitiveOption);
     // Names short enough that nobody would know them.
     static const QHash<QString, QString> spelledOut = {{"cet", "Cyber Engine Tweaks"}, {"red4ext", "RED4ext"}, {"smapi", "SMAPI"},
-                                                       {"bg3se", "BG3 Script Extender"}, {"ue4ss", "UE4SS"}};
+                                                       {"bg3se", "BG3 Script Extender"}, {"ue4ss", "UE4SS"}, {"nvse", "xNVSE"},
+                                                       {"f4se", "F4SE"}, {"skse64", "SKSE64"}, {"obse", "xOBSE"}, {"fose", "FOSE"}, {"sfse", "SFSE"}};
     FileName out;
     QString rest = stem;
     rest.remove(again);
@@ -1842,6 +1843,15 @@ bool Deployer::installFromPath(const GameEntry &game,
     for (const ModEntry &m : std::as_const(profile->mods))
         maxPrio = std::max(maxPrio, m.priority);
     QString previousStaging;
+    // Steam starts these games through a launcher of their own. In its place the script extender's loader
+    // starts the game with the mods that need it, from Steam's Play too, and undo brings the launcher back.
+    if (const ScriptExtender *extender = scriptExtenderFor(game); extender && !extender->launcher.isEmpty()) {
+        const QString loader = mod.stagingPath + "/" + resolveCaseInsensitivePath(mod.stagingPath, extender->loader);
+        const QString launcher = resolveCaseInsensitivePath(game.installPath, extender->launcher);
+        if (QFileInfo(loader).isFile() && !QFileInfo(loader).isSymLink() && QFileInfo(game.installPath + "/" + launcher).isFile()
+            && !QFileInfo::exists(mod.stagingPath + "/" + launcher))
+            QFile::copy(loader, mod.stagingPath + "/" + launcher);
+    }
     rememberShippedSettings(mod.stagingPath);
     if (!choices.isEmpty())
         FomodInstaller::saveChoices(mod.stagingPath, choices);
@@ -3125,6 +3135,25 @@ FomodFileState Deployer::fileStates(const GameEntry &game, const QString &profil
     };
 }
 
+const ScriptExtender *Deployer::scriptExtenderFor(const GameEntry &game) {
+    if (game.loaderType != "CreationEngine" || game.installPath.isEmpty())
+        return nullptr;
+    static const QList<std::pair<QString, ScriptExtender>> known = {
+        {"FalloutNV.exe", {"xNVSE", "nvse_loader.exe", "FalloutNVLauncher.exe", "https://github.com/xNVSE/NVSE/releases/latest", "xNVSE"}},
+        {"Fallout4.exe", {"F4SE", "f4se_loader.exe", "Fallout4Launcher.exe", "https://www.nexusmods.com/fallout4/mods/42147?tab=files", ""}},
+        {"SkyrimSE.exe", {"SKSE64", "skse64_loader.exe", "SkyrimSELauncher.exe", "https://skse.silverlock.org/", ""}},
+        {"TESV.exe", {"SKSE", "skse_loader.exe", "SkyrimLauncher.exe", "https://skse.silverlock.org/", ""}},
+        {"Oblivion.exe", {"xOBSE", "obse_loader.exe", "OblivionLauncher.exe", "https://github.com/llde/xOBSE/releases/latest", ""}},
+        {"Fallout3.exe", {"FOSE", "fose_loader.exe", "FalloutLauncher.exe", "https://fose.silverlock.org/", ""}},
+        {"Starfield.exe", {"SFSE", "sfse_loader.exe", "", "https://sfse.silverlock.org/", ""}},
+    };
+    for (const auto &[exe, extender] : known) {
+        if (QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, exe)).isFile())
+            return &extender;
+    }
+    return nullptr;
+}
+
 // Mods with code of their own need a script extender, and only run when the game starts through it.
 static QString extenderNotice(const GameEntry &game, const QStringList &files) {
     static const QRegularExpression needs("^data/(skse|f4se|sfse|nvse|fose|obse)/plugins/[^/]+\\.dll$", QRegularExpression::CaseInsensitiveOption);
@@ -3138,6 +3167,10 @@ static QString extenderNotice(const GameEntry &game, const QStringList &files) {
         return {};
     const QRegularExpression loader("^" + name + "[0-9]*_loader\\.exe$", QRegularExpression::CaseInsensitiveOption);
     const QStringList there = (files + QDir(game.installPath).entryList(QDir::Files | QDir::System)).filter(loader);
+    // In the launcher's place, Steam's Play starts the game through it.
+    if (const ScriptExtender *extender = Deployer::scriptExtenderFor(game);
+        !there.isEmpty() && extender && !extender->launcher.isEmpty() && files.contains(extender->launcher, Qt::CaseInsensitive))
+        return {};
     return there.isEmpty() ? Deployer::tr("Some of these mods need %1, which isn't in the game. Get it from %2 and add it here like any other mod.")
                                  .arg(name, source.value(name, QStringLiteral("nexusmods.com")))
                            : Deployer::tr("Some of these mods only work when the game starts through %1.").arg(there.first());

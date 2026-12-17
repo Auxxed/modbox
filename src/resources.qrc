@@ -2,6 +2,7 @@
   <qresource prefix="/">
     <file>Main.qml</file>
     <file>ModsPage.qml</file>
+    <file>ExtenderCard.qml</file>
     <file>BrowsePage.qml</file>
     <file>SettingsSharePage.qml</file>
     <file>AccentButton.qml</file>

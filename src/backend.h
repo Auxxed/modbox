@@ -48,6 +48,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
+    Q_PROPERTY(QVariantMap scriptExtender READ scriptExtender NOTIFY profileStateChanged)
     Q_PROPERTY(bool canCheckUpdates READ canCheckUpdates NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
     Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
@@ -268,6 +269,8 @@ public:
     Q_INVOKABLE void forgetCollection(); // Leaves what is here and what isn't as it is
     Q_INVOKABLE void openModWebPage(const QString &url);
     Q_INVOKABLE void checkModUpdates();
+    QVariantMap scriptExtender() const;
+    Q_INVOKABLE void addScriptExtender();
     Q_INVOKABLE void updateMod(const QString &modId);
     Q_INVOKABLE void updateAllMods();
     Q_INVOKABLE void runOneClickSetup();

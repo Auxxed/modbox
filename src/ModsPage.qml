@@ -83,6 +83,8 @@ Item {
             visible: wanted && !(page.unsupported && backend.mods.length === 0) // Then the empty list says it
         }
 
+        ExtenderCard { Layout.fillWidth: true }
+
         CollectionCard { Layout.fillWidth: true }
 
         // Mods are paused
