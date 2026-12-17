@@ -13,7 +13,17 @@ struct SmapiMod {
     QString id, name, author, version, description;
     QString packFor;   // The mod that reads this one, if it has no code of its own
     QStringList needs; // Ids of mods that must be there, packFor included
+    QStringList updateKeys; // Where SMAPI looks for newer versions, such as "Nexus:1915"
 };
+
+struct SmapiUpdate {
+    QString version, url;
+};
+
+// What to ask smapi.io, the server SMAPI itself asks, about these mods.
+QByteArray smapiUpdateQuestion(const QList<SmapiMod> &mods, const QString &smapiVersion);
+// Its answer: each UniqueID in lower case that has a newer version, and where to get it.
+QHash<QString, SmapiUpdate> readSmapiUpdates(const QByteArray &answer, bool *understood = nullptr);
 
 // SMAPI takes JSON with comments and with a comma after the last item, and mods have both.
 QJsonObject readRelaxedJson(QByteArray text);

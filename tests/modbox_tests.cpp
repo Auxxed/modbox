@@ -6150,6 +6150,75 @@ private slots:
         QVERIFY(fromThere != after.cend() && fromThere->version == "2.6.0" && fromThere->source == "nexus");
     }
 
+    void stardewModsFindUpdatesWhereSmapiDoes() {
+        // What smapi.io answers: only a web page counts as where to get it.
+        bool understood = false;
+        const QHash<QString, SmapiUpdate> said = readSmapiUpdates(
+            R"([{"id":"Me.A","suggestedUpdate":{"version":"1.1.0","url":"https://www.nexusmods.com/stardewvalley/mods/5"}},{"id":"Me.B","errors":[]},)"
+            R"({"id":"Me.C","suggestedUpdate":{"version":"2.0.0","url":"file:///etc/passwd"}}])",
+            &understood);
+        QVERIFY(understood);
+        QCOMPARE(said.size(), 2);
+        QCOMPARE(said.value("me.a").version, QString("1.1.0"));
+        QVERIFY(said.value("me.c").url.isEmpty());
+        readSmapiUpdates("<html>", &understood);
+        QVERIFY(!understood);
+
+        QTemporaryDir dir;
+        QByteArray question;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &question] {
+                question += socket->readAll();
+                if (!question.contains("\r\n\r\n{") || !question.endsWith('}'))
+                    return; // Not all of it yet
+                const QByteArray body = question.startsWith("POST /api/v4.0.0/mods ")
+                                            ? R"([{"id":"Me.Farm","suggestedUpdate":{"version":"1.1.0","url":"https://www.nexusmods.com/stardewvalley/mods/5"}},{"id":"Me.Farm.CP","errors":[]}])"
+                                            : QByteArray();
+                socket->write(QByteArray("HTTP/1.1 ") + (body.isEmpty() ? "404 Not Found" : "200 OK") + "\r\nContent-Type: application/json\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const QString game = dir.filePath("Stardew Valley");
+        QVERIFY(write(game + "/Stardew Valley.dll", "GAME"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setSmapiUrl("http://127.0.0.1:" + QString::number(server.serverPort()) + "/api");
+        QVERIFY(backend.addCustomGame("Stardew Valley", game, "SMAPI", "", "stardewvalley", ""));
+        QVERIFY(write(dir.filePath("Farm/Farm/manifest.json"), R"({"Name":"Farm","Version":"1.0.0","UniqueID":"Me.Farm","UpdateKeys":["Nexus:5"]})"));
+        QVERIFY(write(dir.filePath("Farm/[CP] Farm/manifest.json"), R"({"Name":"Farm CP","Version":"1.0.0","UniqueID":"Me.Farm.CP","ContentPackFor":{"UniqueID":"Me.Farm"}})"));
+        QVERIFY(backend.installLocalMod(dir.filePath("Farm")));
+        QVERIFY(backend.canCheckUpdates());
+
+        backend.checkModUpdates();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.statusMessage().contains("one mod"), 20000);
+        QVERIFY(question.contains(R"("updateKeys":["Nexus:5"])") && question.contains("Me.Farm.CP"));
+        QCOMPARE(backend.outdatedModCount(), 1);
+        const QVariantMap row = backend.mods().value(0).toMap();
+        QVERIFY(row.value("updateAvailable").toBool());
+        QCOMPARE(row.value("latestVersion").toString(), QString("1.1.0"));
+
+        // Without a Nexus key, the page opens, and what comes from there takes the old one's place.
+        OpenedPages pages;
+        backend.updateMod(row.value("id").toString());
+        QCOMPARE(pages.urls, QStringList{"https://www.nexusmods.com/stardewvalley/mods/5"});
+        QVERIFY(write(dir.filePath("Farm 1.1/Farm/manifest.json"), R"({"Name":"Farm","Version":"1.1.0","UniqueID":"Me.Farm","UpdateKeys":["Nexus:5"]})"));
+        QVERIFY(backend.installLocalMod(dir.filePath("Farm 1.1")));
+        QCOMPARE(backend.mods().size(), 1);
+        QCOMPARE(backend.outdatedModCount(), 0);
+
+        // An answer that isn't one doesn't say that all is well.
+        backend.setSmapiUrl("http://127.0.0.1:" + QString::number(server.serverPort()) + "/nothing");
+        question.clear();
+        backend.checkModUpdates();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.statusMessage().contains("SMAPI's update server"), 20000);
+        QVERIFY(backend.statusError());
+    }
+
     void smapiGoesInAndOutOfTheGame() {
         QTemporaryDir dir;
         const GameEntry game = customGame(dir.filePath("Stardew Valley"), "SMAPI");

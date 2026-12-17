@@ -18,6 +18,7 @@
 #include "models.h"
 #include "nexuscollection.h"
 #include "packsync.h"
+#include "stardew.h"
 #include "storeclient.h"
 
 class QNetworkReply;
@@ -172,6 +173,7 @@ public:
         m_githubApi = api;
         m_githubWeb = web;
     }
+    void setSmapiUrl(const QString &url) { m_smapiApi = url; } // for tests
     void setNexusUrl(const QString &url) {
         m_nexusUrl = url;
         m_store.setNexusUrl(url);
@@ -390,6 +392,8 @@ private:
     // The newest release of each tool, in the same order; an empty fullName where GitHub had none.
     void fetchGithubReleases(const QList<GithubTool> &tools, std::function<void(const QList<StorePackage> &)> done);
     StorePackage githubUpdate(const ModEntry &mod) const;
+    SmapiUpdate smapiUpdate(const ModEntry &mod) const;
+    void updateFromSmapiAnswer(const GameEntry &game, const ModEntry &mod);
     void failSetup(const QString &message);
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile, const QString &loaderType);
@@ -458,6 +462,7 @@ private:
     QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
     QString m_githubApi = QStringLiteral("https://api.github.com");
     QString m_githubWeb = QStringLiteral("https://github.com");
+    QString m_smapiApi = QStringLiteral("https://smapi.io/api");
     QString m_releaseUrl = QStringLiteral("https://api.github.com/repos/Auxxed/modbox/releases/latest");
     bool m_lookForNewVersion = true;
     QString m_newestVersion;
@@ -518,6 +523,8 @@ private:
     QHash<QString, NexusFileUpdate> m_nexusUpdates; // mod.id.toLower() -> verified file_updates replacement
     QHash<QString, StorePackage> m_githubUpdates;   // tool id, lower case -> newest release
     QString m_githubUpdatesGame;
+    QHash<QString, SmapiUpdate> m_smapiUpdates; // UniqueID, lower case -> what smapi.io says is newer
+    QString m_smapiUpdatesGame;
     QList<NexusUpdateGroup> m_nexusUpdateQueue;
     QPointer<QNetworkReply> m_nexusUpdateReply;
     quint64 m_nexusUpdateGen = 0;

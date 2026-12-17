@@ -832,9 +832,13 @@ QVariantList Backend::mods() const {
         map.insert("conflictSummary", overlaps.join(", "));
         const StorePackage newest = update(m, build);
         const NexusFileUpdate nexusNewest = newest.fullName.isEmpty() ? nexusUpdate(m) : NexusFileUpdate{};
-        const bool hasUpdate = !newest.fullName.isEmpty() || !nexusNewest.fileId.isEmpty();
+        const SmapiUpdate smapiNewest = newest.fullName.isEmpty() && nexusNewest.fileId.isEmpty() ? smapiUpdate(m) : SmapiUpdate{};
+        const bool hasUpdate = !newest.fullName.isEmpty() || !nexusNewest.fileId.isEmpty() || !smapiNewest.version.isEmpty();
         map.insert("updateAvailable", hasUpdate);
-        map.insert("latestVersion", !newest.fullName.isEmpty() ? newest.latestVersion : !nexusNewest.fileId.isEmpty() ? nexusNewest.version : m.version);
+        map.insert("latestVersion", !newest.fullName.isEmpty()        ? newest.latestVersion
+                                    : !nexusNewest.fileId.isEmpty()   ? nexusNewest.version
+                                    : !smapiNewest.version.isEmpty() ? smapiNewest.version
+                                                                      : m.version);
         out.append(map);
     }
     return out;
@@ -3045,6 +3049,17 @@ StorePackage Backend::githubUpdate(const ModEntry &mod) const {
     return newest;
 }
 
+SmapiUpdate Backend::smapiUpdate(const ModEntry &mod) const {
+    if (m_smapiUpdatesGame.isEmpty() || m_smapiUpdatesGame != selectedGameId())
+        return {};
+    for (const QString &id : mod.provides) {
+        const SmapiUpdate newer = m_smapiUpdates.value(id.toLower());
+        if (!newer.version.isEmpty() && isNewerVersion(mod.version, newer.version))
+            return newer;
+    }
+    return {};
+}
+
 bool Backend::canCheckUpdates() const {
     const GameEntry *g = selectedGame();
     if (!g)
@@ -3054,6 +3069,8 @@ bool Backend::canCheckUpdates() const {
     const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
     if (!pack)
         return false;
+    if (g->loaderType == "SMAPI" && std::any_of(pack->mods.cbegin(), pack->mods.cend(), [](const ModEntry &m) { return !m.provides.isEmpty() && !githubToolFor(m); }))
+        return true;
     return std::any_of(pack->mods.cbegin(), pack->mods.cend(), [](const ModEntry &m) { return nexusFileIdentity(m) || githubToolFor(m); });
 }
 
@@ -3063,7 +3080,7 @@ int Backend::outdatedModCount() const {
         return 0;
     const UnityBuild build = GameDiscovery::inspectUnity(selectedGame()->installPath);
     return int(std::count_if(pack->mods.cbegin(), pack->mods.cend(),
-                             [&](const ModEntry &m) { return !update(m, build).fullName.isEmpty() || !nexusUpdate(m).fileId.isEmpty(); }));
+                             [&](const ModEntry &m) { return !update(m, build).fullName.isEmpty() || !nexusUpdate(m).fileId.isEmpty() || !smapiUpdate(m).version.isEmpty(); }));
 }
 
 void Backend::finishOneUpdateCheck(const QString &error) {
@@ -3140,12 +3157,18 @@ void Backend::checkModUpdates() {
     QList<NexusUpdateGroup> nexusGroups;
     QHash<QString, qsizetype> groupIdx;
     QList<GithubTool> tools;
+    QList<SmapiMod> smapiMods; // Stardew Valley: SMAPI's own server knows about mods from everywhere
+    QString smapiVersion = QStringLiteral("4.0.0");
     if (const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile)) {
         for (const ModEntry &m : pack->mods) {
             if (const GithubTool *tool = githubToolFor(m)) {
                 tools << *tool;
+                if (tool->id == "Pathoschild-SMAPI" && !m.version.isEmpty())
+                    smapiVersion = m.version;
                 continue;
             }
+            if (g->loaderType == "SMAPI" && !m.provides.isEmpty() && !m.stagingPath.isEmpty())
+                smapiMods << smapiModsIn(m.stagingPath);
             QString domain, modId, fileId;
             if (!nexusFileIdentity(m, &domain, &modId, &fileId))
                 continue;
@@ -3159,12 +3182,12 @@ void Backend::checkModUpdates() {
             nexusGroups[idx].mods.append(NexusUpdateTarget{m.id.toLower(), fileId, m.version});
         }
     }
-    if (!checkTs && nexusGroups.isEmpty() && tools.isEmpty()) {
+    if (!checkTs && nexusGroups.isEmpty() && tools.isEmpty() && smapiMods.isEmpty()) {
         setStatus(tr("Modbox can only check for updates of mods from Thunderstore or Nexus Mods."));
         return;
     }
     const bool hasKey = !m_nexusApiKey.trimmed().isEmpty();
-    if (!checkTs && !hasKey && tools.isEmpty()) {
+    if (!checkTs && !hasKey && tools.isEmpty() && smapiMods.isEmpty()) {
         setStatus(tr("Add your free Nexus Mods key in Share & Settings to check Nexus Mods for updates."));
         return;
     }
@@ -3175,7 +3198,7 @@ void Backend::checkModUpdates() {
     m_nexusUpdateQueue = checkNexus ? nexusGroups : QList<NexusUpdateGroup>{};
     m_checkingUpdates = true;
     m_updateCheckGame = g->id;
-    m_pendingUpdateChecks = (checkTs ? 1 : 0) + (checkNexus ? 1 : 0) + (tools.isEmpty() ? 0 : 1);
+    m_pendingUpdateChecks = (checkTs ? 1 : 0) + (checkNexus ? 1 : 0) + (tools.isEmpty() ? 0 : 1) + (smapiMods.isEmpty() ? 0 : 1);
     m_updateCheckErrors.clear();
     setStatus(tr("Looking for updates..."));
     if (!tools.isEmpty()) {
@@ -3189,6 +3212,25 @@ void Backend::checkModUpdates() {
                     m_githubUpdates.insert(pkg.fullName.toLower(), pkg);
             }
             finishOneUpdateCheck(m_githubUpdates.isEmpty() ? tr("Can't reach GitHub right now. Try again in a moment.") : QString());
+        });
+    }
+    if (!smapiMods.isEmpty()) {
+        QNetworkRequest req(QUrl(m_smapiApi + "/v" + smapiVersion + "/mods"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+        req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        req.setTransferTimeout(20000);
+        QNetworkReply *reply = m_nam.post(req, smapiUpdateQuestion(smapiMods, smapiVersion));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, gen, gameId = g->id] {
+            reply->deleteLater();
+            if (gen != m_nexusUpdateGen)
+                return;
+            bool understood = false;
+            const QHash<QString, SmapiUpdate> found = readSmapiUpdates(reply->error() == QNetworkReply::NoError ? reply->read(4 * 1024 * 1024) : QByteArray(), &understood);
+            if (understood) {
+                m_smapiUpdates = found;
+                m_smapiUpdatesGame = gameId;
+            }
+            finishOneUpdateCheck(understood ? QString() : tr("Can't reach SMAPI's update server right now. Try again in a moment."));
         });
     }
     if (checkTs)
@@ -3241,8 +3283,10 @@ void Backend::updateMod(const QString &modId) {
             continue;
         const NexusFileUpdate upd = nexusUpdate(m);
         QString domain, nexusId;
-        if (upd.fileId.isEmpty() || !nexusFileIdentity(m, &domain, &nexusId))
+        if (upd.fileId.isEmpty() || !nexusFileIdentity(m, &domain, &nexusId)) {
+            updateFromSmapiAnswer(*g, m);
             return;
+        }
         NexusLink link;
         link.url = QStringLiteral("https://www.nexusmods.com/%1/mods/%2").arg(domain, nexusId);
         link.domain = domain;
@@ -3255,6 +3299,27 @@ void Backend::updateMod(const QString &modId) {
     }
 }
 
+// SMAPI's server says where a newer version is: on Nexus it comes straight in with a key, anywhere else
+// the page opens, and what is downloaded there takes the old one's place.
+void Backend::updateFromSmapiAnswer(const GameEntry &game, const ModEntry &mod) {
+    const SmapiUpdate newer = smapiUpdate(mod);
+    if (newer.version.isEmpty() || newer.url.isEmpty())
+        return;
+    static const QRegularExpression onNexus(QStringLiteral("^https?://(?:www\\.)?nexusmods\\.com/stardewvalley/mods/(\\d+)/?$"), QRegularExpression::CaseInsensitiveOption);
+    if (const QRegularExpressionMatch found = onNexus.match(newer.url); found.hasMatch() && !m_nexusApiKey.trimmed().isEmpty()) {
+        NexusLink link;
+        link.url = newer.url;
+        link.domain = QStringLiteral("stardewvalley");
+        link.modId = found.captured(1);
+        link.gameId = game.id;
+        link.modName = mod.name;
+        downloadFromNexus(link, m_currentState.activeProfile);
+        return;
+    }
+    QDesktopServices::openUrl(QUrl(newer.url));
+    setStatus(tr("The new version of %1 is on the page that just opened. Download it there, and it takes the old one's place.").arg(mod.name));
+}
+
 void Backend::updateAllMods() {
     const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
     if (!pack || !selectedGame())
@@ -3265,7 +3330,7 @@ void Backend::updateAllMods() {
     for (const ModEntry &m : pack->mods) {
         if (!update(m, build).fullName.isEmpty())
             tsIds << m.id;
-        else if (!nexusUpdate(m).fileId.isEmpty())
+        else if (!nexusUpdate(m).fileId.isEmpty() || !smapiUpdate(m).version.isEmpty())
             nexusIds << m.id;
     }
     if (tsIds.isEmpty() && nexusIds.isEmpty()) {
