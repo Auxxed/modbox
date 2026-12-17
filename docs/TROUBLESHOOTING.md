@@ -79,13 +79,15 @@ Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for 
 
 ## Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077
 
-Support for these is new and was not yet tried with the real games. If something is off, please [report it](#report-a-problem).
+Support for these is new. Stardew Valley and Cyberpunk 2077 were set up on copies of the real games with real mods, but nobody has played with them yet. If something is off, please [report it](#report-a-problem).
 
 **Stardew Valley** mods need SMAPI, which **1-Click Mod Setup** adds as a mod in your pack. This works with the Linux version of the game. If Steam runs the Windows version, setup tells you how to switch. If a mod needs another one that you don't have, **My Mods** names it.
 
 **Baldur's Gate 3** keeps its own list of mods in `modsettings.lsx`. Modbox adds yours in the order of your pack, leaves the ones from the game's own mod manager alone, and takes only its own out again. Start the game once before you add mods, so that the list is there. Mods that need the Script Extender also need `DWrite.dll` from [its download page](https://github.com/Norbyte/bg3se/releases): drop the file you get there onto Modbox.
 
-**Cyberpunk 2077** mods go where each kind belongs: `.archive` files, REDmods, scripts and Cyber Engine Tweaks. Many mods need one of these first: Cyber Engine Tweaks, RED4ext, redscript, ArchiveXL or TweakXL. Add them like any other mod. Modbox also sets what Proton needs to load them.
+**Cyberpunk 2077** mods go where each kind belongs: `.archive` files, REDmods, scripts and Cyber Engine Tweaks. Most mods need some of RED4ext, Cyber Engine Tweaks, redscript, ArchiveXL, TweakXL and Codeware. **1-Click Mod Setup** adds all six from their makers' own GitHub pages and sets what Proton needs to load them. After the game gets a patch, click **Check updates**, since these tools often need a new version for it. If a mod needs one of them and it isn't there, Modbox says so.
+
+Mods made for REDmod that hold only `.archive` files work without it: Modbox puts them with the others. Those with scripts, tweaks or sounds need REDmod, a free DLC of the game, and Modbox tells you when it is missing.
 
 ## Setup says no
 

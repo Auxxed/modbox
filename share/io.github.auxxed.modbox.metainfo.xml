@@ -40,9 +40,9 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.5.0" date="2026-12-16">
+    <release version="0.5.0" date="2026-12-17">
       <description>
-        <p>Installs collections from Nexus Mods, with a free account too, and sorts your load order with the rules of LOOT. Adds support for Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077, not yet tried with the real games. Modbox now also comes as one file that runs on Ubuntu, Fedora, SteamOS and other Linux systems.</p>
+        <p>Installs collections from Nexus Mods, with a free account too, and sorts your load order with the rules of LOOT. Adds support for Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077: one click sets up SMAPI, or the six tools most Cyberpunk mods need, and keeps them up to date. Stardew Valley and Cyberpunk 2077 were set up on copies of the real games, but not played yet. Mods added from a file now show their real name and version. Modbox now also comes as one file that runs on Ubuntu, Fedora, SteamOS and other Linux systems.</p>
       </description>
     </release>
     <release version="0.4.1" date="2026-12-16">
