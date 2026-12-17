@@ -1,5 +1,7 @@
 #include "deployer.h"
 
+#include "insidepath.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -88,11 +90,13 @@ bool copyDirRecursive(const QString &srcDir, const QString &dstDir, QString *err
             *error = Deployer::tr("Couldn't save the mod's files in %1.").arg(dstDir);
         return false;
     }
-    QDirIterator it(srcDir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    // NoSymLinks is not enough on its own: a link to a directory is followed and the
+    // files inside look ordinary. pathStaysInside() rejects those too.
+    QDirIterator it(srcDir, QDir::Files | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString srcFile = it.next();
         const QString rel = src.relativeFilePath(srcFile);
-        if (!isSafeRelativePath(rel))
+        if (!isSafeRelativePath(rel) || !pathStaysInside(srcDir, srcFile))
             continue;
         const QString dstFile = dstDir + "/" + rel;
         QDir().mkpath(QFileInfo(dstFile).absolutePath());
@@ -1664,6 +1668,8 @@ bool Deployer::installFromPath(const GameEntry &game,
         unwrap(unpacked, game);
     } else {
         hash = sha256File(localPath);
+        if (!pathStaysInside(srcInfo.absolutePath(), localPath))
+            return fail(tr("Couldn't copy %1.").arg(srcInfo.fileName()));
         if (!QFile::copy(localPath, unpacked + "/" + srcInfo.fileName()))
             return fail(tr("Couldn't copy %1.").arg(srcInfo.fileName()));
     }
@@ -1881,6 +1887,8 @@ bool Deployer::copyStaged(const QString &from, const QString &to) {
     QDirIterator it(from, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString path = it.next();
+        if (!pathStaysInside(from, path))
+            continue;
         const QString copy = to + "/" + QDir(from).relativeFilePath(path);
         QDir().mkpath(QFileInfo(copy).absolutePath());
         // Big files can share their space on the disk: settings never are big, and the rest of a

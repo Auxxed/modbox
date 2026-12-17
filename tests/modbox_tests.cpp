@@ -6809,6 +6809,48 @@ private slots:
         QCOMPARE(app.backend.activeProfile(), QString("Essentials & More (3)"));
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
+
+    void aDroppedFolderCannotFollowLinks() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString secret = dir.filePath("secret");
+        const QString outside = dir.filePath("outside");
+        QVERIFY(write(secret, "SECRET"));
+        QVERIFY(write(outside + "/id_rsa", "KEY"));
+        const QString mod = dir.filePath("mod");
+        QVERIFY(write(mod + "/BepInEx/plugins/ok.dll", "OK"));
+        QVERIFY(QFile::link(secret, mod + "/BepInEx/plugins/leak.txt"));
+        QVERIFY(QFile::link(outside, mod + "/BepInEx/plugins/linked"));
+
+        GameEntry game;
+        game.id = "g";
+        game.title = "G";
+        game.installPath = dir.filePath("game");
+        game.loaderType = "Generic";
+        QVERIFY(QDir().mkpath(game.installPath));
+        const Deployer deployer(dir.filePath("data"));
+        ModEntry hint;
+        hint.id = hint.name = "m";
+        hint.version = "1";
+        ModEntry installed;
+        QString error;
+        QVERIFY2(deployer.installFromPath(game, "Default", mod, hint, &installed, &error), qPrintable(error));
+        QDirIterator it(installed.stagingPath, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const QByteArray body = read(path);
+            QVERIFY2(body != "SECRET" && body != "KEY", qPrintable(path + " holds outside data"));
+        }
+        QCOMPARE(read(secret), QByteArray("SECRET"));
+        QCOMPARE(read(outside + "/id_rsa"), QByteArray("KEY"));
+        QCOMPARE(read(installed.stagingPath + "/BepInEx/plugins/ok.dll"), QByteArray("OK"));
+
+        const QString only = dir.filePath("only-link");
+        QVERIFY(QFile::link(secret, only));
+        hint.id = hint.name = "link";
+        QVERIFY2(!deployer.installFromPath(game, "Default", only, hint, nullptr, &error), qPrintable(error));
+        QCOMPARE(read(secret), QByteArray("SECRET"));
+    }
 };
 
 QTEST_MAIN(ModboxTests)
