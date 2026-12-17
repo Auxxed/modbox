@@ -90,6 +90,17 @@ Support for these is new. Stardew Valley started with SMAPI and real mods loaded
 
 Mods made for REDmod that hold only `.archive` files work without it: Modbox puts them with the others. Those with scripts, tweaks or sounds need REDmod, a free DLC of the game, and Modbox tells you when it is missing.
 
+## Elden Ring and other FromSoftware games
+
+Support for these is new, and no game has been started through it yet. It was tried with a stand-in for Elden Ring, the real me3 and two real mods. If something is off, please [report it](#report-a-problem).
+
+**Elden Ring**, **Elden Ring Nightreign**, **Sekiro**, **Dark Souls III** and **Armored Core VI** start their mods through [me3](https://github.com/garyttierney/me3). **1-Click Mod Setup** gets it from its GitHub page and keeps it in Modbox's own folder.
+
+- Nothing goes into the game's folder. **Play with Mods** writes a list of your mods for me3 and starts the game through it, offline. **Steam's Play** and **Play Original** start the game as it came, online and with its anti-cheat.
+- Mods made for Mod Engine 2 work too: Modbox hands me3 their `mod` folder and leaves Mod Engine 2 itself out. DLL mods, such as Seamless Co-op or those made for Elden Mod Loader, are loaded by me3 from where Modbox keeps them.
+- Steam has to be running before you click **Play with Mods**.
+- Playing online with mods can get your account banned. Leave online play to **Steam's Play**.
+
 ## Setup says no
 
 - **"… is running its Linux version"**: this game's mods only work in the Windows version. In Steam, open the game's **Properties > Compatibility**, force a Proton version, let the game update, start it once and run setup again.

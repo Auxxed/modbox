@@ -1123,6 +1123,14 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    // FromSoftware games start through me3, which reads each mod where Modbox keeps it: nothing goes
+    // into the game, and Steam's Play stays the game as it came, online and with its anti-cheat.
+    if (game.loaderType == "ME3") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("me3");
+        return map;
+    }
+
     // Detect BepInExPack root wrapper (Thunderstore standard for BepInExPack).
     QString packPrefix;
     for (const QString &f : stagedFiles) {
@@ -2338,6 +2346,7 @@ DeployResult Deployer::restoreOthers(const GameEntry &game) const {
 DeployResult Deployer::restoreGame(const GameEntry &game, bool unpatchProton) const {
     DeployResult res;
     res.ok = true;
+    QFile::remove(me3ProfilePath(game.id));
     const QStringList overrides = unpatchProton ? deployedOverrides(game) : QStringList();
     QStringList staged;
     for (const QString &key : recordKeys(game.id)) {
@@ -3175,6 +3184,103 @@ FomodFileState Deployer::fileStates(const GameEntry &game, const QString &profil
     };
 }
 
+QString Deployer::me3ProfilePath(const QString &gameId) const {
+    return m_dataRoot + "/me3/" + gameId + ".me3";
+}
+
+QString Deployer::me3GameName(const GameEntry &game) {
+    if (game.loaderType != "ME3")
+        return {};
+    static const QList<std::pair<QString, QString>> games = {
+        {"eldenring.exe", "eldenring"}, {"nightreign.exe", "nightreign"}, {"sekiro.exe", "sekiro"},
+        {"DarkSoulsIII.exe", "darksouls3"}, {"armoredcore6.exe", "armoredcore6"},
+    };
+    for (const auto &[exe, name] : games) {
+        for (const QString &in : {QStringLiteral("Game/"), QString()}) {
+            if (QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, in + exe)).isFile())
+                return name;
+        }
+    }
+    return {};
+}
+
+static bool isMe3(const ModEntry &m) {
+    return QFileInfo(m.stagingPath + "/bin/me3").isFile() && QFileInfo(m.stagingPath + "/bin/win64/me3_mod_host.dll").isFile();
+}
+
+QString Deployer::me3Program(const ProfileEntry &pack) {
+    for (const ModEntry &m : pack.mods) {
+        if (m.enabled && isMe3(m))
+            return m.stagingPath + "/bin/me3";
+    }
+    return {};
+}
+
+// A string for a TOML file.
+static QString tomlString(const QString &s) {
+    if (!s.contains('\'') && !s.contains('\n') && !s.contains('\r'))
+        return "'" + s + "'";
+    QString escaped = s;
+    escaped.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+    return "\"" + escaped + "\"";
+}
+
+// What me3 starts the game with: each mod's folder of game files (a "package"), and its DLLs ("natives"),
+// in the order of the pack.
+static bool writeMe3Profile(const QString &path, const QString &gameName, const QList<ModEntry> &mods, QString *error) {
+    // The game's own folders, which a package holds; regulation.bin sits beside them.
+    static const QSet<QString> gameFolders = {"action", "asset", "chr", "cutscene", "event", "expression", "font", "map", "material",
+                                              "menu", "movie", "msg", "obj", "other", "param", "parts", "script", "sd", "sfx",
+                                              "shader", "sound"};
+    // Loaders of their own, which me3 takes the place of.
+    static const QSet<QString> notNatives = {"dinput8.dll", "dxgi.dll", "winmm.dll", "version.dll", "d3d12.dll", "me3_mod_host.dll"};
+    QString text = "profileVersion = \"v1\"\n\n[[supports]]\ngame = " + tomlString(gameName) + "\n";
+    for (const ModEntry &mod : mods) {
+        if (isMe3(mod))
+            continue;
+        QStringList packages, natives, files;
+        QDirIterator it(mod.stagingPath, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext())
+            files << QDir(mod.stagingPath).relativeFilePath(it.next());
+        files.sort();
+        for (const QString &file : std::as_const(files)) {
+            const QStringList parts = file.split('/');
+            const QString name = parts.last().toLower();
+            if (parts.first().compare("modengine2", Qt::CaseInsensitive) == 0)
+                continue;
+            qsizetype at = -1;
+            for (qsizetype i = 0; i + 1 < parts.size() && at < 0; ++i) {
+                if (gameFolders.contains(parts[i].toLower()))
+                    at = i;
+            }
+            if (at < 0 && name == "regulation.bin")
+                at = parts.size() - 1;
+            if (at >= 0) {
+                const QString root = parts.mid(0, at).join('/');
+                if (!packages.contains(root))
+                    packages << root;
+            } else if (name.endsWith(".dll") && !notNatives.contains(name)) {
+                natives << file;
+            }
+        }
+        const QString id = QString(mod.id).replace(QRegularExpression("[^A-Za-z0-9_.-]"), "-");
+        for (qsizetype i = 0; i < packages.size(); ++i) {
+            text += "\n[[packages]]\nid = " + tomlString(packages.size() == 1 ? id : id + "-" + QString::number(i + 1)) + "\npath = "
+                    + tomlString(QDir::cleanPath(mod.stagingPath + "/" + packages[i])) + "\n";
+        }
+        for (const QString &dll : std::as_const(natives))
+            text += "\n[[natives]]\npath = " + tomlString(QDir::cleanPath(mod.stagingPath + "/" + dll)) + "\n";
+    }
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly) || out.write(text.toUtf8()) < 0 || !out.commit()) {
+        if (error)
+            *error = Deployer::tr("Couldn't write the list of mods for me3: %1").arg(out.errorString());
+        return false;
+    }
+    return true;
+}
+
 const ScriptExtender *Deployer::scriptExtenderFor(const GameEntry &game) {
     if (game.loaderType != "CreationEngine" || game.installPath.isEmpty())
         return nullptr;
@@ -3390,6 +3496,12 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     if (game.modsBlocked && !enabledMods.isEmpty())
         return finish(false, antiCheatRefusal(game));
 
+    if (const QString me3Game = me3GameName(game); !me3Game.isEmpty()) {
+        QString error;
+        if (!writeMe3Profile(me3ProfilePath(game.id), me3Game, enabledMods, &error))
+            return finish(false, error);
+    }
+
     // Plan everything before the game folder is touched: target -> staged file.
     QMap<QString, QString> plan;
     QStringList inModOrder; // What the game loads last wins
@@ -3548,5 +3660,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     notices << protonError << saveError;
 
     res.filesDeployed = plan.size() + record.value("outside").toArray().size();
+    if (!me3GameName(game).isEmpty() && !enabledMods.isEmpty())
+        return finish(true, tr("Your mods are ready. Play with Mods starts the game through me3 with them, offline; Steam's Play starts it as it came."));
     return finish(true, enabledMods.isEmpty() ? tr("No mods are turned on, so the game is as it was.") : tr("Mods are in the game."));
 }

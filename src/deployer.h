@@ -61,6 +61,12 @@ public:
     QString stagingRoot(const QString &gameId) const;
     QString backupRoot(const QString &gameId) const;
     QString deploymentRecordPath(const QString &gameId) const;
+    // FromSoftware games: the me3 profile that lists the mods to start the game with, and the name me3 knows
+    // the game by ("eldenring"), or "" for other games.
+    QString me3ProfilePath(const QString &gameId) const;
+    static QString me3GameName(const GameEntry &game);
+    // The me3 program in the pack's enabled mods, or "".
+    static QString me3Program(const ProfileEntry &pack);
     QString stateFilePath(const QString &gameId) const;
 
     // Load/save per-game profile & mod state (always guarantees Vanilla + Default exist).

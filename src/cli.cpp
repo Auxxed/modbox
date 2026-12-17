@@ -1097,7 +1097,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             err << dep.message << "\n";
             return 1;
         }
-        const Backend::Started started = Backend::startGame(game, prof);
+        const Backend::Started started = Backend::startGame(game, prof, deployer);
         if (started == Backend::Started::NeedsSteam) {
             err << "Open Steam first.\n";
             return 1;

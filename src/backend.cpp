@@ -550,6 +550,9 @@ bool Backend::loaderReady(const GameEntry &game) const {
     if (g->loaderType == "SMAPI")
         return hasLoaderInProfile() || hasSmapi(g->installPath);
 
+    if (g->loaderType == "ME3")
+        return hasLoaderInProfile();
+
     // If a loader (like UE4SS on an UnrealPak game) is installed, Proton still must be wired.
     if (hasLoaderInProfile() && !protonOk)
         return false;
@@ -787,6 +790,8 @@ QString Backend::modSetupSummary() const {
         return tr("Installs RED4ext, Cyber Engine Tweaks, redscript, ArchiveXL, TweakXL and Codeware, which most mods for %1 need, and sets up Proton for them.").arg(g->title);
     if (g->loaderType == "REDengine")
         return tr("Creates the game's mods folder, so downloaded mods work when you drop them here.");
+    if (g->loaderType == "ME3")
+        return tr("Gets me3, which starts %1 with your mods, offline. Nothing goes into the game's folder, so Steam's Play stays the game as it came.").arg(g->title);
     return tr("This game has no standard mod loader. Modbox links the mods you drop here straight into the game folder.");
 }
 
@@ -1792,7 +1797,7 @@ void Backend::launchCurrentGame() {
     const QString step = setupStep();
     const bool tellHow = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) != 0 && (step == "firstStart" || step == "launchOption");
     QString text;
-    switch (startGame(game, m_currentState.activeProfile)) {
+    switch (startGame(game, m_currentState.activeProfile, m_deployer)) {
     case Started::Yes:
         text = tr("Launching %1...").arg(game.title);
         break;
@@ -1810,7 +1815,10 @@ void Backend::launchCurrentGame() {
     setStatus(text, tellHow && step == "launchOption");
 }
 
-Backend::Started Backend::startGame(const GameEntry &game, const QString &profile) {
+Backend::Started Backend::startGame(const GameEntry &game, const QString &profile, const Deployer &deployer) {
+    const GameModState state = deployer.loadState(game.id);
+    const ProfileEntry *pack = state.findProfile(profile);
+    const QString me3 = pack && !pack->isVanilla && !Deployer::me3GameName(game).isEmpty() ? Deployer::me3Program(*pack) : QString();
     const bool onSteam = !game.appId.isEmpty() && game.source == "Steam";
     const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath);
     if (!game.customLaunchCommand.isEmpty()) {
@@ -1831,6 +1839,16 @@ Backend::Started Backend::startGame(const GameEntry &game, const QString &profil
         script.setArguments({"./run_bepinex.sh", "./" + unity.executable});
         script.setWorkingDirectory(game.installPath);
         script.startDetached();
+    } else if (!me3.isEmpty()) {
+        // me3 starts the game through Steam with the mods it lists, offline unless a mod asks otherwise.
+        if (onSteam) {
+            QFile pid(QDir::homePath() + "/.steam/steam.pid");
+            if (pid.open(QIODevice::ReadOnly) && !QFileInfo::exists("/proc/" + QString::fromLatin1(pid.readAll()).trimmed()))
+                return Started::NeedsSteam;
+        }
+        QFile::setPermissions(me3, QFile::permissions(me3) | QFileDevice::ExeOwner | QFileDevice::ExeUser);
+        const QString bin = QFileInfo(me3).absolutePath();
+        QProcess::startDetached(me3, {"--windows-binaries-dir", bin + "/win64", "launch", "-p", deployer.me3ProfilePath(game.id)}, bin);
     } else if (onSteam && !QStandardPaths::findExecutable("steam").isEmpty()) {
         QProcess::startDetached("steam", {"-applaunch", game.appId});
     } else if (onSteam) {
@@ -2722,6 +2740,8 @@ void Backend::installSetupPackages(QList<StorePackage> packages) {
             fromGithub = {*StoreClient::githubTool(QStringLiteral("Pathoschild-SMAPI"))};
     } else if (packages.isEmpty() && Deployer::partsKind(*g) == "Cyberpunk") {
         fromGithub = StoreClient::cyberpunkTools();
+    } else if (packages.isEmpty() && g->loaderType == "ME3") {
+        fromGithub = {*StoreClient::githubTool(QStringLiteral("me3"))};
     } else if (packages.isEmpty() && g->loaderType == "GDWeave") {
         packages = {StoreClient::gdWeavePackage()};
     } else if (packages.isEmpty() && (melon || g->loaderType == "BepInEx")) {

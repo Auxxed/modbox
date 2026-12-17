@@ -3688,18 +3688,18 @@ private slots:
 
     void unsupportedGamesSayWhatTheyNeed() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("Ring/eldenring.exe"), "x"));
-        QVERIFY(write(dir.filePath("mod/thing.dll"), "x"));
+        QVERIFY(write(dir.filePath("Spire/SlayTheSpire.exe"), "x"));
+        QVERIFY(write(dir.filePath("mod/thing.jar"), "x"));
         DiscoveryPaths paths;
         paths.customGamesJson = dir.filePath("custom.json");
         Backend backend(paths, dir.filePath("data"), true);
-        QVERIFY(backend.addCustomGame("Elden Ring", dir.filePath("Ring"), "", "", "eldenring", ""));
+        QVERIFY(backend.addCustomGame("Slay the Spire", dir.filePath("Spire"), "", "", "slaythespire", ""));
         QCOMPARE(backend.setupStep(), QString("unsupported"));
-        QVERIFY(backend.unsupportedReason().contains("Mod Engine"));
+        QVERIFY(backend.unsupportedReason().contains("ModTheSpire"));
         backend.runOneClickSetup();
         QVERIFY(backend.statusError() && !backend.busy());
         QVERIFY(backend.installLocalMod(dir.filePath("mod")));
-        QVERIFY2(backend.statusMessage().contains("Mod Engine") && !backend.statusMessage().contains("ready"), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.statusMessage().contains("ModTheSpire") && !backend.statusMessage().contains("ready"), qPrintable(backend.statusMessage()));
     }
 
     void handAddedLoadersDecideTheKind() {
@@ -6246,6 +6246,88 @@ private slots:
         OpenedPages pages;
         backend.addScriptExtender();
         QCOMPARE(pages.urls, QStringList{"https://www.nexusmods.com/fallout4/mods/42147?tab=files"});
+    }
+
+    void eldenRingStartsThroughMe3AndTheGameStaysAsItCame() {
+        QTemporaryDir dir;
+        // A stand-in for GitHub, with me3's Linux release
+        QMap<QString, QByteArray> answers;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString web = "http://127.0.0.1:" + QString::number(server.serverPort());
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &answers] {
+                const QByteArray body = answers.value(QString::fromLatin1(socket->readAll().split(' ').value(1)));
+                socket->write(QByteArray("HTTP/1.1 ") + (body.isEmpty() ? "404 Not Found" : "200 OK") + "\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const QString release = dir.filePath("up/me3");
+        for (const char *f : {"bin/me3", "bin/win64/me3_mod_host.dll", "bin/win64/me3-launcher.exe", "eldenring-default.me3", "LICENSE-MIT"})
+            QVERIFY(write(release + "/" + f, f));
+        QCOMPARE(QProcess::execute("bsdtar", {"-czf", dir.filePath("up/me3-linux-amd64.tar.gz"), "-C", release, "."}), 0);
+        answers.insert("/garyttierney/me3/releases/download/v0.13.1/me3-linux-amd64.tar.gz", contents(dir.filePath("up/me3-linux-amd64.tar.gz")));
+        answers.insert("/repos/garyttierney/me3/releases/latest",
+                       QJsonDocument(QJsonObject{{"tag_name", "v0.13.1"}, {"assets", QJsonArray{QJsonObject{{"name", "me3-linux-amd64.tar.gz"}, {"browser_download_url", web + "/garyttierney/me3/releases/download/v0.13.1/me3-linux-amd64.tar.gz"}}}}}).toJson());
+
+        const QString game = dir.filePath("ELDEN RING");
+        QVERIFY(write(game + "/Game/eldenring.exe", "GAME") && write(game + "/Game/regulation.bin", "REGULATION"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("it's data"), true); // A quote in the path, which TOML must read right
+        backend.setGithubUrls(web, web);
+        QVERIFY(backend.addCustomGame("ELDEN RING", game, "ME3", "", "eldenring", ""));
+        QCOMPARE(backend.setupStep(), QString("setup"));
+        backend.runOneClickSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY2(!backend.statusError(), qPrintable(backend.statusMessage()));
+        QCOMPARE(backend.setupStep(), QString("ready"));
+        QCOMPARE(backend.mods().value(0).toMap().value("version").toString(), QString("0.13.1"));
+
+        // A DLL mod, a mod of game files, and one packed for Mod Engine 2
+        const QString coop = dir.filePath("mods/coop");
+        QVERIFY(write(coop + "/SeamlessCoop/ersc.dll", "DLL") && write(coop + "/SeamlessCoop/ersc_settings.ini", "INI")
+                && write(coop + "/ersc_launcher.exe", "EXE"));
+        const QString weapons = dir.filePath("mods/weapons");
+        QVERIFY(write(weapons + "/regulation.bin", "R") && write(weapons + "/parts/wp_a_0100.partsbnd.dcx", "P"));
+        const QString old = dir.filePath("mods/old's");
+        QVERIFY(write(old + "/modengine2/bin/modengine2.dll", "ME2") && write(old + "/launchmod_eldenring.bat", "BAT")
+                && write(old + "/mod/menu/hi_rez.tpf.dcx", "M") && write(old + "/dinput8.dll", "EML"));
+        for (const QString &m : {coop, weapons, old}) {
+            backend.handleDroppedUrls({QUrl::fromLocalFile(m)});
+            QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        }
+        QCOMPARE(backend.mods().size(), 4);
+
+        backend.deployActiveProfile();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY2(!backend.statusError(), qPrintable(backend.statusMessage()));
+        // Nothing went into the game.
+        QDirIterator inGame(game, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System | QDir::Hidden, QDirIterator::Subdirectories);
+        QStringList there;
+        while (inGame.hasNext())
+            there << QDir(game).relativeFilePath(inGame.next());
+        there.sort();
+        QCOMPARE(there, (QStringList{"Game", "Game/eldenring.exe", "Game/regulation.bin"}));
+
+        const QString profile = QString::fromUtf8(read(dir.filePath("it's data/me3/custom-elden-ring.me3")));
+        QVERIFY2(profile.startsWith("profileVersion = \"v1\"\n\n[[supports]]\ngame = 'eldenring'\n"), qPrintable(profile));
+        const QString staging = dir.filePath("it's data/staging/custom-elden-ring");
+        QVERIFY2(profile.contains("[[natives]]\npath = \"" + staging + "/coop@"), qPrintable(profile));
+        QVERIFY(profile.contains("/SeamlessCoop/ersc.dll\"\n"));
+        QVERIFY2(QRegularExpression("\\[\\[packages\\]\\]\nid = 'weapons'\npath = \"" + QRegularExpression::escape(staging) + "/weapons@[^/\"]*\"\n").match(profile).hasMatch(), qPrintable(profile));
+        // Mod Engine 2 and its dinput8.dll stay out.
+        QVERIFY2(profile.contains("path = \"" + staging + "/olds@"), qPrintable(profile));
+        QVERIFY(profile.contains("/mod\"\n") && !profile.contains("modengine2") && !profile.contains("dinput8") && !profile.contains("/bin/me3"));
+        QCOMPARE(profile.count("[[packages]]"), 2);
+        QCOMPARE(profile.count("[[natives]]"), 1);
+
+        // Play Original: the list goes, and Steam starts the game as it came.
+        backend.undeployCurrentGame();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY(!QFileInfo::exists(dir.filePath("it's data/me3/custom-elden-ring.me3")));
     }
 
     void unrealModsLaidOutLikeTheGameKeepTheirPlaces() {

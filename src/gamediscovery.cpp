@@ -66,7 +66,12 @@ const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
         {"3146520", {"webfishing", "webfishing", "GDWeave", false, false}},
         {"1086940", {"", "baldursgate3", "BG3", false, false}},
         {"413150", {"", "stardewvalley", "SMAPI", false, false}},
-        {"1245620", {"", "eldenring", "ASI/DLL", false, false}},
+        // FromSoftware games, whose mods start through me3
+        {"1245620", {"", "eldenring", "ME3", false, false}},
+        {"2622380", {"", "eldenringnightreign", "ME3", false, false}},
+        {"814380", {"", "sekiro", "ME3", false, false}},
+        {"374320", {"", "darksouls3", "ME3", false, false}},
+        {"1888160", {"", "armoredcore6firesofrubicon", "ME3", false, false}},
         {"1942280", {"brotato", "brotato", "Generic", true, false}},
         {"1092790", {"inscryption", "inscryption", "BepInEx", false, false}},
         {"646570", {"", "slaythespire", "Generic", true, false}},
@@ -679,7 +684,7 @@ static QString missingLoaderFor(const QString &communityLoader, const QString &n
     if (!communityLoader.isEmpty())
         return {};
     static const QHash<QString, QString> byNexus = {
-        {"eldenring", "Mod Engine"}, {"slaythespire", "ModTheSpire"},
+        {"slaythespire", "ModTheSpire"},
     };
     return byNexus.value(nexusDomain);
 }

@@ -210,7 +210,7 @@ public:
     static bool saveCustomGame(const DiscoveryPaths &paths, const Deployer &deployer, GameEntry *game, QString *error);
     // Starts a game with or without its mods. NeedsSteam: Steam isn't running, and has to be.
     enum class Started { No, Yes, NeedsSteam };
-    static Started startGame(const GameEntry &game, const QString &profile);
+    static Started startGame(const GameEntry &game, const QString &profile, const Deployer &deployer);
     static bool isNewerVersion(const QString &have, const QString &latest);
     static QString nexusDisplayName(const QString &modName, const QString &fileName);
     static QString loaderTypeIn(const GameModState &state, const QString &current);
