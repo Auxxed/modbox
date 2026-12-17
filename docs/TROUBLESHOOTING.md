@@ -75,6 +75,8 @@ Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for 
 
    For another game, put its own launcher and script extender there. Take the line out again when you stop using mods.
 
+**Hades II** mods need Hell2Modding, which **1-Click Mod Setup** adds from Thunderstore, with the mods they need. Each mod goes into `Ship/ReturnOfModding/plugins` in its own folder, as Hell2Modding expects. Its menu in the game opens with the Insert key. This was set up on a copy of the real game with real mods, but not started yet.
+
 **Webfishing** mods need GDWeave, which **1-Click Mod Setup** adds. GDWeave is no longer updated, and it needs .NET 8: install Protontricks and run `protontricks 3146520 dotnet8` once. If the game then doesn't open at all, see the tips for Proton in [GDWeave's README](https://github.com/NotNite/GDWeave#troubleshootingtips).
 
 ## Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077

@@ -6150,6 +6150,52 @@ private slots:
         QVERIFY(fromThere != after.cend() && fromThere->version == "2.6.0" && fromThere->source == "nexus");
     }
 
+    void hadesTwoModsGoWhereReturnOfModdingLooks() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("Hades II"), "ReturnOfModding");
+        QVERIFY(write(game.installPath + "/Ship/Hades2.exe", "MZ"));
+        QVERIFY(write(game.installPath + "/Content/Game/a.sjson", "GAMES OWN"));
+        QCOMPARE(GameDiscovery::loaderTypeFor("Generic", "hades-ii"), QString("ReturnOfModding"));
+        Deployer deployer(dir.filePath("data"));
+        const auto add = [&](const QString &id, const QStringList &files) {
+            const QString folder = dir.filePath(id);
+            for (const QString &f : files)
+                write(folder + "/" + f, (id + " " + f).toUtf8());
+            ModEntry hint, mod;
+            hint.id = id;
+            hint.source = QStringLiteral("thunderstore");
+            if (!deployer.installFromPath(game, "Default", folder, hint, &mod))
+                return QStringList{"failed"};
+            QStringList files2 = mod.files;
+            files2.sort();
+            return files2;
+        };
+        // Hell2Modding: only its DLL goes into the game, next to the program.
+        QCOMPARE(add("Hell2Modding-Hell2Modding", {"ReturnOfModdingPack/d3d12.dll", "manifest.json", "README.md", "icon.png"}), QStringList{"Ship/d3d12.dll"});
+        QCOMPARE(StoreClient::loaderFamily("Hell2Modding-Hell2Modding"), QString("return-of-modding"));
+        // A mod: all of it in a folder named like it, its manifest too, and its data and settings beside it.
+        QCOMPARE(add("SGG_Modding-ModUtil", {"main.lua", "manifest.json", "lib/a.lua", "plugins_data/cache/x.bin", "config/ModUtil.cfg"}),
+                 (QStringList{"Ship/ReturnOfModding/config/SGG_Modding-ModUtil/ModUtil.cfg", "Ship/ReturnOfModding/plugins/SGG_Modding-ModUtil/lib/a.lua",
+                              "Ship/ReturnOfModding/plugins/SGG_Modding-ModUtil/main.lua", "Ship/ReturnOfModding/plugins/SGG_Modding-ModUtil/manifest.json",
+                              "Ship/ReturnOfModding/plugins_data/SGG_Modding-ModUtil/cache/x.bin"}));
+        // Zipped in a folder of its own, or with the plugins folder already there.
+        QCOMPARE(add("Me-Wrapped", {"Wrapped/main.lua", "Wrapped/manifest.json"}),
+                 (QStringList{"Ship/ReturnOfModding/plugins/Me-Wrapped/main.lua", "Ship/ReturnOfModding/plugins/Me-Wrapped/manifest.json"}));
+        QCOMPARE(add("Me-Deep", {"plugins/main.lua", "manifest.json"}),
+                 (QStringList{"Ship/ReturnOfModding/plugins/Me-Deep/main.lua", "Ship/ReturnOfModding/plugins/Me-Deep/manifest.json"}));
+
+        DeployResult res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QCOMPARE(read(game.installPath + "/Ship/d3d12.dll"), QByteArray("Hell2Modding-Hell2Modding ReturnOfModdingPack/d3d12.dll"));
+        QCOMPARE(read(game.installPath + "/Ship/ReturnOfModding/plugins/SGG_Modding-ModUtil/main.lua"), QByteArray("SGG_Modding-ModUtil main.lua"));
+        // What the loader writes while the game runs stays; the rest goes.
+        QVERIFY(write(game.installPath + "/Ship/ReturnOfModding/LogOutput.log", "LOG"));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QVERIFY(!QFileInfo::exists(game.installPath + "/Ship/d3d12.dll"));
+        QVERIFY(!QFileInfo::exists(game.installPath + "/Ship/ReturnOfModding/plugins"));
+        QCOMPARE(read(game.installPath + "/Content/Game/a.sjson"), QByteArray("GAMES OWN"));
+    }
+
     void stardewModsFindUpdatesWhereSmapiDoes() {
         // What smapi.io answers: only a web page counts as where to get it.
         bool understood = false;

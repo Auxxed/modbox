@@ -165,7 +165,7 @@ void unwrap(const QString &folder, const GameEntry &game) {
     }
     static const QSet<QString> known = {"bepinex", "plugins", "patchers", "config", "monomod", "core", "mods", "dlc", "r6", "red4ext", "archive",
                                         "bin", "engine", "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts", "melonloader", "userlibs", "userdata",
-                                        "gdweave", "fomod"};
+                                        "gdweave", "fomod", "returnofmodding", "returnofmoddingpack", "plugins_data"};
     const bool isBethesda = game.loaderType == "CreationEngine";
     const QString lower = wrapper.toLower();
     // The Witcher 3 tells mods by modName and dlcName folders, and a game's own folder says where to go.
@@ -187,7 +187,7 @@ void unwrap(const QString &folder, const GameEntry &game) {
     const bool isUnreal = game.loaderType == "UE4SS" || game.loaderType == "UnrealPak";
     const bool isRoot = std::any_of(inside.cbegin(), inside.cend(), [&](const QFileInfo &entry) {
         static const QSet<QString> folders = {"bepinex", "plugins", "patchers", "config", "r6", "red4ext", "archive", "bin", "mods", "ue4ss", "mod", "pak",
-                                              "melonloader", "gdweave"};
+                                              "melonloader", "gdweave", "returnofmoddingpack"};
         static const QSet<QString> files = {"winhttp.dll", "version.dll", "dwmapi.dll", "winmm.dll", "doorstop_config.ini", "run_bepinex.sh"};
         const QString name = entry.fileName().toLower();
         if (entry.isDir())
@@ -371,7 +371,7 @@ QString leadsOutside(const QString &gameRoot, const QString &folder) {
     static const QRegularExpression modFolder(
         "^(?:mods|plugins|scripts|nativemods|qmods|melonloader|userlibs|userdata|gdweave(?:/(?:core|mods|configs))?|data(?:/(?:meshes|textures|scripts|interface|sound|music|skse|f4se|sfse))?|ue4ss(?:/mods)?"
         "|bepinex(?:/(?:plugins|patchers|config|core|monomod))?|reframework(?:/plugins)?|red4ext(?:/plugins)?"
-        "|archive/pc/mod|r6/(?:scripts|tweaks)|bin/x64/plugins"
+        "|archive/pc/mod|r6/(?:scripts|tweaks)|bin/x64/plugins|(?:ship/)?returnofmodding(?:/(?:plugins|plugins_data|config))?"
         "|(?:.+/)?(?:~mods|logicmods)|.+/binaries/win64/(?:mods|ue4ss(?:/mods)?))$",
         QRegularExpression::CaseInsensitiveOption);
     QStringList allowed{QFileInfo(gameRoot).canonicalFilePath()};
@@ -1228,6 +1228,45 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
             else if (target.isEmpty())
                 target = fallback + "/" + modId + "/" + f;
             map.insert(f, target);
+        }
+        return map;
+    }
+
+    // Return of Modding (Hades II, Risk of Rain Returns): its DLL next to the game's program, each mod in a
+    // folder named Team-Name under ReturnOfModding/plugins, and its data and settings in folders of that
+    // name under plugins_data and config.
+    const bool isRomLoader = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+        return f.startsWith("ReturnOfModdingPack/", Qt::CaseInsensitive);
+    });
+    if (game.loaderType == "ReturnOfModding" || isRomLoader) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("returnofmodding");
+        // Hades II keeps its program in Ship/.
+        const QString root = !game.installPath.isEmpty() && QDir(game.installPath).entryList({"*.exe"}, QDir::Files).isEmpty()
+                                     && QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, "Ship")).isDir()
+                                 ? resolveCaseInsensitivePath(game.installPath, "Ship") + "/"
+                                 : QString();
+        if (isRomLoader) {
+            for (const QString &f : stagedFiles) {
+                if (f.startsWith("ReturnOfModdingPack/", Qt::CaseInsensitive))
+                    map.insert(f, root + f.mid(20));
+            }
+            return map;
+        }
+        // A download with the mod in a folder of its own.
+        QString around = stagedFiles.isEmpty() ? QString() : stagedFiles.first().section('/', 0, 0) + "/";
+        if (around.size() < 2 || std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) { return !f.startsWith(around); })
+            || !std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) {
+                   return f.compare(around + "main.lua", Qt::CaseInsensitive) == 0 || f.compare(around + "manifest.json", Qt::CaseInsensitive) == 0;
+               }))
+            around.clear();
+        for (const QString &staged : stagedFiles) {
+            const QString f = staged.mid(around.size());
+            const QString top = f.section('/', 0, 0).toLower();
+            if (f.contains('/') && (top == "plugins_data" || top == "config" || top == "plugins"))
+                map.insert(staged, root + "ReturnOfModding/" + top + "/" + modId + f.mid(top.size()));
+            else
+                map.insert(staged, root + "ReturnOfModding/plugins/" + modId + "/" + f); // Its manifest.json too: the loader reads it
         }
         return map;
     }

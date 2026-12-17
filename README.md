@@ -34,6 +34,7 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 | `.pak` mods with a mod list | Baldur's Gate 3 | New, see below |
 | `.archive`, REDmod, Cyber Engine Tweaks | Cyberpunk 2077 | New, see below |
 | GDWeave | Webfishing | New, see below |
+| Hell2Modding (Return of Modding) | Hades II, Risk of Rain Returns | New, see below |
 | Mod Engine, Northstar and others | Elden Ring, Titanfall 2 | Not yet |
 
 **New, see below:** of these, only Fallout 4 and New Vegas were played with mods. Stardew Valley started with SMAPI and real mods loaded, on a copy of the real game, but nobody has played a save with them yet. Cyberpunk 2077 was set up and modded on a copy of the real game, but not started. For the others, the files were checked but nobody has played with them yet, so please [report what happens](https://github.com/Auxxed/modbox/issues). In Skyrim, Fallout and Starfield, mods that need SKSE, F4SE or SFSE also need you to add that program and start the game through it. Webfishing also needs .NET 8 in its Proton folder. [How to do both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing), and [what to know about the other three](docs/TROUBLESHOOTING.md#stardew-valley-baldurs-gate-3-and-cyberpunk-2077).

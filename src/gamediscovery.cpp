@@ -671,7 +671,7 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
 // Names what a game's mods need when Modbox can't set it up, so it never claims they'll work.
 static QString missingLoaderFor(const QString &communityLoader, const QString &nexusDomain) {
     static const QHash<QString, QString> byCommunity = {
-        {"godotml", "Godot Mod Loader"}, {"umm", "Unity Mod Manager"}, {"return-of-modding", "Return of Modding"},
+        {"godotml", "Godot Mod Loader"}, {"umm", "Unity Mod Manager"},
         {"mio", "MIO"}, {"northstar", "Northstar"}, {"bepisloader", "BepisLoader"}, {"rivet", "Rivet"},
     };
     if (byCommunity.contains(communityLoader))
@@ -788,6 +788,8 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
             game->loaderType = QStringLiteral("BepInEx");
         else if (communityLoader(game->thunderstoreSlug) == "gdweave")
             game->loaderType = QStringLiteral("GDWeave");
+        else if (communityLoader(game->thunderstoreSlug) == "return-of-modding")
+            game->loaderType = QStringLiteral("ReturnOfModding");
         else
             game->loaderType = QStringLiteral("Generic");
     }
@@ -1244,6 +1246,8 @@ QString GameDiscovery::loaderTypeFor(const QString &detected, const QString &slu
         return QStringLiteral("MelonLoader");
     if (open && loader == "gdweave")
         return QStringLiteral("GDWeave");
+    if (open && loader == "return-of-modding")
+        return QStringLiteral("ReturnOfModding");
     return detected;
 }
 

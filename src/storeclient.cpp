@@ -235,7 +235,7 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
 
 bool StoreClient::isSupportedLoader(const QString &family) {
     return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss"
-        || family == "melonloader" || family == "gdweave" || family == "smapi";
+        || family == "melonloader" || family == "gdweave" || family == "smapi" || family == "return-of-modding" || family == "hell2modding";
 }
 
 QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {

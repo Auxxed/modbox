@@ -513,6 +513,16 @@ bool Backend::loaderReady(const GameEntry &game) const {
         return inPack || (QFileInfo(g->installPath + "/run_bepinex.sh").isFile() && QDir(g->installPath + "/BepInEx/core").exists());
     }
 
+    if (g->loaderType == "ReturnOfModding") { // Hell2Modding for Hades II, and the same loader by another name elsewhere
+        const bool inPack = std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(), [&](const ProfileEntry &p) {
+            return (vanilla || p.name == m_currentState.activeProfile) && (profileHasLoader(p, "return-of-modding") || profileHasLoader(p, "hell2modding"));
+        });
+        const auto byHand = [&](const QString &root) {
+            return QDir(g->installPath + root).exists("ReturnOfModding") && (QFileInfo::exists(g->installPath + root + "/d3d12.dll") || QFileInfo::exists(g->installPath + root + "/version.dll"));
+        };
+        return inPack || byHand("/Ship") || byHand(QString());
+    }
+
     if (g->loaderType == "BepInEx" || g->loaderType == "MelonLoader" || g->loaderType == "Lovely" || g->loaderType == "GDWeave") {
         // While mods are paused, any pack that has the loader counts.
         const bool installed = hasLoaderInProfile()
@@ -799,6 +809,7 @@ QVariantList Backend::mods() const {
         if (k == "bepinex") return QStringLiteral("BepInEx");
         if (k == "melonloader") return QStringLiteral("MelonLoader");
         if (k == "gdweave") return QStringLiteral("GDWeave");
+        if (k == "returnofmodding") return QStringLiteral("Return of Modding");
         if (k == "creation_engine") return QStringLiteral("Creation Engine");
         if (k == "smapi") return QStringLiteral("SMAPI");
         if (k == "bg3") return QStringLiteral("Baldur's Gate 3");
