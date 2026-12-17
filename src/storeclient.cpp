@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -335,15 +336,76 @@ StorePackage StoreClient::gdWeavePackage() {
 }
 
 StorePackage StoreClient::smapiPackage() {
+    return githubPackage(*githubTool(QStringLiteral("Pathoschild-SMAPI")));
+}
+
+const QList<GithubTool> &StoreClient::githubTools() {
+    static const QList<GithubTool> tools = {
+        {"Pathoschild-SMAPI", "SMAPI", "Pathoschild", "Pathoschild/SMAPI", "^SMAPI-[0-9.]+-installer\\.zip$", "4.5.2",
+         "https://github.com/Pathoschild/SMAPI/releases/download/4.5.2/SMAPI-4.5.2-installer.zip"},
+        {"red4ext", "RED4ext", "wopss", "wopss/RED4ext", "^red4ext-[0-9.]+\\.zip$", "1.32.1",
+         "https://github.com/wopss/RED4ext/releases/download/v1.32.1/red4ext-1.32.1.zip"},
+        {"cet", "Cyber Engine Tweaks", "maximegmd", "maximegmd/CyberEngineTweaks", "^cet_[0-9_]+\\.zip$", "1.39.2",
+         "https://github.com/maximegmd/CyberEngineTweaks/releases/download/v1.39.2/cet_1_39_2.zip"},
+        {"redscript", "redscript", "jac3km4", "jac3km4/redscript", "^redscript-v?[0-9.]+-windows\\.zip$", "1.0.5",
+         "https://github.com/jac3km4/redscript/releases/download/v1.0.5/redscript-v1.0.5-windows.zip"},
+        {"ArchiveXL", "ArchiveXL", "psiberx", "psiberx/cp2077-archive-xl", "^ArchiveXL-[0-9.]+\\.zip$", "1.29.1",
+         "https://github.com/psiberx/cp2077-archive-xl/releases/download/v1.29.1/ArchiveXL-1.29.1.zip"},
+        {"TweakXL", "TweakXL", "psiberx", "psiberx/cp2077-tweak-xl", "^TweakXL-[0-9.]+\\.zip$", "1.13.1",
+         "https://github.com/psiberx/cp2077-tweak-xl/releases/download/v1.13.1/TweakXL-1.13.1.zip"},
+        {"Codeware", "Codeware", "psiberx", "psiberx/cp2077-codeware", "^Codeware-[0-9.]+\\.zip$", "1.22.2",
+         "https://github.com/psiberx/cp2077-codeware/releases/download/v1.22.2/Codeware-1.22.2.zip"},
+    };
+    return tools;
+}
+
+const GithubTool *StoreClient::githubTool(const QString &modId) {
+    for (const GithubTool &tool : githubTools()) {
+        if (tool.id.compare(modId, Qt::CaseInsensitive) == 0)
+            return &tool;
+    }
+    return nullptr;
+}
+
+QList<GithubTool> StoreClient::cyberpunkTools() {
+    return githubTools().mid(1);
+}
+
+StorePackage StoreClient::githubPackage(const GithubTool &tool) {
     StorePackage pkg;
-    pkg.owner = QStringLiteral("Pathoschild");
-    pkg.name = QStringLiteral("SMAPI");
-    pkg.fullName = QStringLiteral("Pathoschild-SMAPI");
+    pkg.fullName = tool.id;
+    pkg.name = tool.name;
+    pkg.owner = tool.owner;
     pkg.source = QStringLiteral("url");
-    pkg.description = QStringLiteral("Stardew Valley mod loader installed by Modbox");
-    pkg.latestVersion = QStringLiteral("4.5.2");
-    pkg.downloadUrl = QStringLiteral("https://github.com/Pathoschild/SMAPI/releases/download/%1/SMAPI-%1-installer.zip").arg(pkg.latestVersion);
+    pkg.packageUrl = "https://github.com/" + tool.repo;
+    pkg.latestVersion = tool.version;
+    pkg.downloadUrl = tool.url;
     return pkg;
+}
+
+StorePackage StoreClient::githubPackage(const GithubTool &tool, const QByteArray &latestRelease, const QString &web) {
+    const QJsonObject release = QJsonDocument::fromJson(latestRelease).object();
+    if (release.value("draft").toBool() || release.value("prerelease").toBool())
+        return {};
+    QString version = release.value("tag_name").toString().trimmed();
+    if (version.startsWith('v', Qt::CaseInsensitive))
+        version.remove(0, 1);
+    static const QRegularExpression plain(QStringLiteral("^[0-9]+(?:\\.[0-9]+){0,3}$"));
+    if (!plain.match(version).hasMatch())
+        return {};
+    const QRegularExpression asset(tool.asset);
+    // Only from the tool's own releases, whatever the answer says
+    const QString from = web + "/" + tool.repo + "/releases/download/";
+    for (const QJsonValue &v : release.value("assets").toArray()) {
+        const QString name = v.toObject().value("name").toString(), url = v.toObject().value("browser_download_url").toString();
+        if (asset.match(name).hasMatch() && url.startsWith(from) && !url.contains("..")) {
+            StorePackage pkg = githubPackage(tool);
+            pkg.latestVersion = version;
+            pkg.downloadUrl = url;
+            return pkg;
+        }
+    }
+    return {};
 }
 
 StorePackage StoreClient::installable(const StorePackage &pkg, const UnityBuild &build) {

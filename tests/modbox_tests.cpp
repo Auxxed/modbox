@@ -1376,6 +1376,58 @@ private slots:
         QVERIFY(QFileInfo::exists(b.inGame(QString::fromUtf8("Mods/caf\xC3\xA9.lua"))));
     }
 
+    void aFilesNameGivesTheModsNameAndVersion() {
+        const auto parse = [](const QString &stem) {
+            const Deployer::FileName f = Deployer::readFileName(stem);
+            return QStringList{f.name, f.version, f.nexusModId, f.id()};
+        };
+        // Downloaded by hand from Nexus, and once more by the browser
+        QCOMPARE(parse("Cyber Engine Tweaks-107-1-39-2-1765432100"), (QStringList{"Cyber Engine Tweaks", "1.39.2", "107", "Cyber-Engine-Tweaks-107"}));
+        QCOMPARE(parse("Cyber Engine Tweaks-107-1-39-2-1765432100 (1)"), (QStringList{"Cyber Engine Tweaks", "1.39.2", "107", "Cyber-Engine-Tweaks-107"}));
+        QCOMPARE(parse("Unofficial Skyrim Special Edition Patch-266-4-3-6a-1736356458"),
+                 (QStringList{"Unofficial Skyrim Special Edition Patch", "4.3.6a", "266", "Unofficial-Skyrim-Special-Edition-Patch-266"}));
+        QCOMPARE(parse("Mod-2-Thing-107-v2-0-1700000000"), (QStringList{"Mod-2-Thing", "2.0", "107", "Mod-2-Thing-107"}));
+        // The real Cyberpunk 2077 and Stardew Valley downloads from GitHub
+        QCOMPARE(parse("cet_1_39_2"), (QStringList{"Cyber Engine Tweaks", "1.39.2", "", "cet"}));
+        QCOMPARE(parse("red4ext-1.32.1"), (QStringList{"RED4ext", "1.32.1", "", "red4ext"}));
+        QCOMPARE(parse("redscript-v1.0.5-windows"), (QStringList{"redscript", "1.0.5", "", "redscript"}));
+        QCOMPARE(parse("let_there_be_flight_v0.4.18"), (QStringList{"let there be flight", "0.4.18", "", "let_there_be_flight"}));
+        QCOMPARE(parse("BetterGameMenu.0.5.10"), (QStringList{"BetterGameMenu", "0.5.10", "", "BetterGameMenu"}));
+        QCOMPARE(parse("SMAPI-4.5.2-installer"), (QStringList{"SMAPI", "4.5.2", "", "SMAPI"}));
+        QCOMPARE(parse("Water 2.1"), (QStringList{"Water", "2.1", "", "Water"}));
+        // Nothing that looks like a version stays part of the name
+        QCOMPARE(parse("BG3SE-Updater-20261012"), (QStringList{"BG3SE-Updater-20261012", "", "", "BG3SE-Updater-20261012"}));
+        QCOMPARE(parse("2077"), (QStringList{"2077", "", "", "2077"}));
+        QCOMPARE(parse("Cool Mod"), (QStringList{"Cool Mod", "", "", "Cool-Mod"}));
+
+        // A newer file replaces the one before, also one added before the id lost its version.
+        ModBench b;
+        for (const char *name : {"red4ext-1.31.0", "red4ext-1.32.1"}) {
+            QVERIFY(write(b.dir.filePath(QString("in/%1/red4ext/RED4ext.dll").arg(name)), name));
+            QVERIFY(zip(b.dir.filePath(QString("in/") + name), b.dir.filePath(QString(name) + ".zip")));
+        }
+        QVERIFY(write(b.dir.filePath("data/state/g.json"),
+                      R"({"gameId":"g","activeProfile":"Default","profiles":[{"name":"Default","mods":[{"id":"red4ext-1.30.0","name":"red4ext-1.30.0",)"
+                      R"("version":"1.0.0","source":"local","enabled":true,"priority":10,"files":[]}]}]})"));
+        ModEntry mod;
+        QVERIFY2(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("red4ext-1.31.0.zip"), {}, &mod, &b.error), qPrintable(b.error));
+        QCOMPARE(mod.id, QString("red4ext-1.30.0"));
+        QCOMPARE(mod.name, QString("RED4ext"));
+        QCOMPARE(mod.version, QString("1.31.0"));
+        QVERIFY2(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("red4ext-1.32.1.zip"), {}, &mod, &b.error), qPrintable(b.error));
+        const ProfileEntry *pack = b.deployer.loadState("g").findProfile("Default");
+        QCOMPARE(pack->mods.size(), 1);
+        QCOMPARE(pack->mods.first().version, QString("1.32.1"));
+        QVERIFY2(b.apply(), qPrintable(b.error));
+        QCOMPARE(read(b.inGame("red4ext/RED4ext.dll")), QByteArray("red4ext-1.32.1"));
+
+        // What the mod says about itself counts for more than its file's name.
+        QVERIFY(write(b.dir.filePath("ts/Cool-9.9.9/manifest.json"), R"({"name":"Cool","version_number":"1.2.3"})"));
+        QVERIFY(write(b.dir.filePath("ts/Cool-9.9.9/plugins/cool.dll"), "x"));
+        QVERIFY(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("ts/Cool-9.9.9"), {}, &mod, &b.error));
+        QCOMPARE(mod.version, QString("1.2.3"));
+    }
+
     void whatAManifestSaysIsPlainText() {
         ModBench b;
         const QByteArray manifest = "{\"name\": \"<img src=http://x/y.png>\\u001b]0;owned\\u0007\\u001b[31mCool\\u202e Mod\", \"version_number\": \"1.2<b>\\n3\", \"description\": \""
@@ -4249,14 +4301,14 @@ private slots:
         QVERIFY2(app.addMod("BepInEx_win_x64", {"winhttp.dll", "doorstop_config.ini", "BepInEx/core/BepInEx.Preloader.dll"}), qPrintable(app.backend.statusMessage()));
         QVERIFY2(app.addMod("BiggerBags", {"plugins/bags.dll"}), qPrintable(app.backend.statusMessage()));
         QVERIFY(app.show());
-        QVERIFY(app.isOn("BepInEx_win_x64") && app.isOn("BiggerBags"));
+        QVERIFY(app.isOn("BepInEx win x64") && app.isOn("BiggerBags"));
 
         // Space used to flip the first mod, whatever the window was showing.
         QTest::keyClick(app.window, Qt::Key_3);
         QTest::keyClick(app.window, Qt::Key_Space);
         QTest::keyClick(app.window, Qt::Key_1);
         QTest::keyClick(app.window, Qt::Key_Space);
-        QVERIFY(app.isOn("BepInEx_win_x64") && app.isOn("BiggerBags"));
+        QVERIFY(app.isOn("BepInEx win x64") && app.isOn("BiggerBags"));
 
         auto *list = app.find("modList");
         QVERIFY(list);
@@ -4279,7 +4331,7 @@ private slots:
         QTRY_VERIFY(question->property("opened").toBool());
         QTest::keyClick(app.window, Qt::Key_Return);
         QTRY_VERIFY(!question->property("visible").toBool());
-        QVERIFY(app.isOn("BepInEx_win_x64"));
+        QVERIFY(app.isOn("BepInEx win x64"));
         QTest::keyClick(app.window, Qt::Key_Delete);
         QTRY_VERIFY(question->property("opened").toBool());
         QMetaObject::invokeMethod(question, "submit");
@@ -5213,7 +5265,8 @@ private slots:
         QCOMPARE(mod.files, (Files{"Data/Q.esp", "How to.pdf"}));
         QVERIFY(QDir().rename(dir.filePath("one"), dir.filePath("Water 2.1")));
         QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("Water 2.1"), ModEntry{}, &mod, &error));
-        QCOMPARE(mod.name, QString("Water 2.1"));
+        QCOMPARE(mod.name, QString("Water"));
+        QCOMPARE(mod.version, QString("2.1"));
 
         // What mods bring for menus and for the settings menu of Fallout 4 goes into Data too.
         QVERIFY(write(dir.filePath("ui/menus/main.xml"), "x") && write(dir.filePath("ui/MCM/Config/a/config.json"), "{}") && write(dir.filePath("ui/shaders/a.sdp"), "s"));
@@ -6191,9 +6244,104 @@ private slots:
         QCOMPARE(modParts({"Red/archive/pc/mod/c.archive", "Blue/archive/pc/mod/c.archive"}, "Cyberpunk"), (Files{"Blue", "Red"}));
         QCOMPARE(add("colors", {"Red/c.archive", "Blue/c.archive"}), (Files{"archive/pc/mod/c.archive"}));
 
-        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        // The game leaves out a mod whose framework is missing, without a word.
+        DeployResult res = deployer.deployProfile(game, "Default", false);
+        QVERIFY(res.ok);
+        QVERIFY2(res.notice.contains("whole needs RED4ext, whole needs redscript, loose needs ArchiveXL"), qPrintable(res.notice));
+        QVERIFY2(!res.notice.contains("Cyber Engine Tweaks"), qPrintable(res.notice));
+        QVERIFY(!add("red4ext-1.32.1", {"bin/x64/winmm.dll", "red4ext/RED4ext.dll"}).isEmpty());
+        QVERIFY(!add("ArchiveXL-1.29.1", {"red4ext/plugins/ArchiveXL/ArchiveXL.dll", "red4ext/plugins/ArchiveXL/Bundle/Own.xl"}).isEmpty());
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && res.notice.contains("whole needs redscript") && !res.notice.contains("RED4ext") && !res.notice.contains("ArchiveXL"), qPrintable(res.notice));
+        QVERIFY(write(game.installPath + "/engine/tools/scc.exe", "put there by hand"));
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && !res.notice.contains("needs"), qPrintable(res.notice));
         const ProtonReport proton = ProtonBridge::inspect(game, *deployer.loadState(game.id).findProfile("Default"), dir.filePath("data"));
         QVERIFY(proton.effectiveOverrides.contains("winmm=n,b") && proton.effectiveOverrides.contains("version=n,b"));
+    }
+
+    void cyberpunkSetupBringsItsToolsFromGithub() {
+        // What GitHub says about a release: only the tool's own file of its own repo counts.
+        const GithubTool &red4ext = *StoreClient::githubTool("RED4ext");
+        const auto release = [](const QString &tag, const QStringList &files, const QString &web, const QString &repo, bool pre = false) {
+            QJsonArray assets;
+            for (const QString &file : files)
+                assets.append(QJsonObject{{"name", file}, {"browser_download_url", web + "/" + repo + "/releases/download/" + tag + "/" + file}});
+            return QJsonDocument(QJsonObject{{"tag_name", tag}, {"prerelease", pre}, {"assets", assets}}).toJson();
+        };
+        StorePackage pkg = StoreClient::githubPackage(red4ext, release("v1.40.0", {"red4ext-symbols-1.40.0.zip", "red4ext-1.40.0.zip"}, "https://github.com", "wopss/RED4ext"));
+        QCOMPARE(pkg.latestVersion, QString("1.40.0"));
+        QCOMPARE(pkg.downloadUrl, QString("https://github.com/wopss/RED4ext/releases/download/v1.40.0/red4ext-1.40.0.zip"));
+        QCOMPARE(pkg.fullName, QString("red4ext"));
+        QVERIFY(StoreClient::githubPackage(red4ext, release("v1.40.0", {"red4ext-1.40.0.zip"}, "https://github.com", "wopss/RED4ext", true)).fullName.isEmpty());
+        QVERIFY(StoreClient::githubPackage(red4ext, release("v1.40.0", {"red4ext-1.40.0.zip"}, "https://github.com", "evil/RED4ext")).fullName.isEmpty());
+        QVERIFY(StoreClient::githubPackage(red4ext, release("nightly", {"red4ext-1.40.0.zip"}, "https://github.com", "wopss/RED4ext")).fullName.isEmpty());
+        QVERIFY(StoreClient::githubPackage(red4ext, "<html>").fullName.isEmpty());
+
+        // A stand-in for GitHub, where one tool can't be asked about
+        QTemporaryDir dir;
+        QMap<QString, QByteArray> answers;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QString web = "http://127.0.0.1:" + QString::number(server.serverPort());
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &answers] {
+                const QByteArray body = answers.value(QString::fromLatin1(socket->readAll().split(' ').value(1)));
+                socket->write(QByteArray("HTTP/1.1 ") + (body.isEmpty() ? "404 Not Found" : "200 OK") + "\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const QMap<QString, QStringList> inside = {{"red4ext", {"bin/x64/winmm.dll", "red4ext/RED4ext.dll"}}, {"cet", {"bin/x64/version.dll", "bin/x64/plugins/cyber_engine_tweaks/a.lua"}},
+                                                   {"redscript", {"engine/tools/scc.exe", "engine/config/base/scripts.ini"}}, {"ArchiveXL", {"red4ext/plugins/ArchiveXL/ArchiveXL.dll"}},
+                                                   {"TweakXL", {"red4ext/plugins/TweakXL/TweakXL.dll"}}, {"Codeware", {"red4ext/plugins/Codeware/Codeware.dll"}}};
+        const auto offer = [&](const GithubTool &tool, const QString &version, bool viaApi) {
+            QString file = QUrl(tool.url).fileName().replace(tool.version, version);
+            if (tool.id == "cet")
+                file = "cet_" + QString(version).replace('.', '_') + ".zip";
+            const QString tag = (tool.id == "Pathoschild-SMAPI" ? "" : "v") + version, folder = dir.filePath("up/" + tool.id + "-" + version);
+            for (const QString &f : inside.value(tool.id))
+                write(folder + "/" + f, (tool.id + " " + version).toUtf8());
+            zip(folder, folder + ".zip");
+            answers.insert("/" + tool.repo + "/releases/download/" + tag + "/" + file, contents(folder + ".zip"));
+            if (viaApi)
+                answers.insert("/repos/" + tool.repo + "/releases/latest", release(tag, {file}, web, tool.repo));
+        };
+        for (const GithubTool &tool : StoreClient::cyberpunkTools())
+            offer(tool, tool.id == "TweakXL" ? tool.version : tool.id == "red4ext" ? "1.40.0" : tool.version, tool.id != "TweakXL");
+
+        const QString game = dir.filePath("Cyberpunk 2077");
+        QVERIFY(write(game + "/bin/x64/Cyberpunk2077.exe", peHeader(0x8664)) && QDir().mkpath(game + "/archive/pc/content"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setGithubUrls(web, web);
+        QVERIFY(backend.addCustomGame("Cyberpunk 2077", game, "REDengine", "", "cyberpunk2077", ""));
+        QCOMPARE(backend.setupStep(), QString("setup"));
+        backend.runOneClickSetup();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY2(!backend.statusError(), qPrintable(backend.statusMessage()));
+        QStringList got;
+        for (const QVariant &mod : backend.mods())
+            got << mod.toMap().value("name").toString() + " " + mod.toMap().value("version").toString();
+        got.sort();
+        QCOMPARE(got, (QStringList{"ArchiveXL 1.29.1", "Codeware 1.22.2", "Cyber Engine Tweaks 1.39.2", "RED4ext 1.40.0", "TweakXL 1.13.1", "redscript 1.0.5"}));
+        QCOMPARE(read(game + "/red4ext/RED4ext.dll"), QByteArray("red4ext 1.40.0"));
+        QCOMPARE(read(game + "/red4ext/plugins/TweakXL/TweakXL.dll"), QByteArray("TweakXL 1.13.1")); // What Modbox knows, when GitHub doesn't answer
+        QVERIFY(QFileInfo::exists(game + "/engine/tools/scc.exe") && QFileInfo::exists(game + "/bin/x64/version.dll"));
+
+        // A newer one shows as an update, and takes the old one's place.
+        offer(red4ext, "1.41.0", true);
+        backend.checkModUpdates();
+        QTRY_VERIFY_WITH_TIMEOUT(backend.outdatedModCount() == 1, 20000);
+        QTRY_VERIFY(backend.statusMessage().contains("one mod"));
+        backend.updateMod("red4ext");
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 20000);
+        QVERIFY2(!backend.statusError(), qPrintable(backend.statusMessage()));
+        QCOMPARE(backend.mods().size(), 6);
+        QCOMPARE(read(game + "/red4ext/RED4ext.dll"), QByteArray("red4ext 1.41.0"));
+        QCOMPARE(backend.outdatedModCount(), 0);
     }
 
     void baldursGate3ListKeepsWhatThePlayerAdded() {

@@ -11,6 +11,17 @@
 #include "gamediscovery.h"
 #include "models.h"
 
+// A tool Modbox installs from its makers' own releases on GitHub, and keeps up to date from there.
+struct GithubTool {
+    QString id;      // the mod's id, the same as for its file added by hand
+    QString name;
+    QString owner;
+    QString repo;    // "wopss/RED4ext"
+    QString asset;   // which file of a release it is
+    QString version; // the one Modbox was tried with, for when GitHub can't be asked
+    QString url;
+};
+
 struct ThunderstoreCommunity {
     QString identifier;
     QString name;
@@ -59,6 +70,13 @@ public:
     static StorePackage melonLoaderFor(const UnityBuild &build);
     static StorePackage gdWeavePackage();
     static StorePackage smapiPackage();
+    static const QList<GithubTool> &githubTools();
+    static const GithubTool *githubTool(const QString &modId);
+    static QList<GithubTool> cyberpunkTools(); // what nearly every mod for Cyberpunk 2077 needs
+    // The package of a tool: the version Modbox knows, or the newest from GitHub's answer for
+    // /releases/latest. An empty fullName means the answer has nothing that fits.
+    static StorePackage githubPackage(const GithubTool &tool);
+    static StorePackage githubPackage(const GithubTool &tool, const QByteArray &latestRelease, const QString &web = QStringLiteral("https://github.com"));
 
     // Swaps packages that only work inside other mod managers, only in 64-bit games or only in
     // Windows games for the real thing.

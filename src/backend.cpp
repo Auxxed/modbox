@@ -772,6 +772,8 @@ QString Backend::modSetupSummary() const {
         return tr("Places Baldur's Gate 3 .pak mods and updates the game's own mod list automatically.");
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
+    if (Deployer::partsKind(*g) == "Cyberpunk")
+        return tr("Installs RED4ext, Cyber Engine Tweaks, redscript, ArchiveXL, TweakXL and Codeware, which most mods for %1 need, and sets up Proton for them.").arg(g->title);
     if (g->loaderType == "REDengine")
         return tr("Creates the game's mods folder, so downloaded mods work when you drop them here.");
     return tr("This game has no standard mod loader. Modbox links the mods you drop here straight into the game folder.");
@@ -2682,12 +2684,16 @@ void Backend::installSetupPackages(QList<StorePackage> packages) {
     g = gameById(m_setup.gameId);
     const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
     const bool melon = g->loaderType == "MelonLoader";
+    QList<GithubTool> fromGithub;
     if (g->loaderType == "SMAPI") {
         if (!isLinuxStardew(g->installPath)) {
             failSetup(tr("This is the Windows version of %1. Switch it to the Linux version: in Steam, open the game's Properties and turn off the compatibility tool.").arg(g->title));
             return;
         }
-        packages = {StoreClient::smapiPackage()};
+        if (packages.isEmpty())
+            fromGithub = {*StoreClient::githubTool(QStringLiteral("Pathoschild-SMAPI"))};
+    } else if (packages.isEmpty() && Deployer::partsKind(*g) == "Cyberpunk") {
+        fromGithub = StoreClient::cyberpunkTools();
     } else if (packages.isEmpty() && g->loaderType == "GDWeave") {
         packages = {StoreClient::gdWeavePackage()};
     } else if (packages.isEmpty() && (melon || g->loaderType == "BepInEx")) {
@@ -2696,6 +2702,25 @@ void Backend::installSetupPackages(QList<StorePackage> packages) {
             failSetup(tr("Modbox has no mod loader that fits this version of %1.").arg(g->title));
             return;
         }
+    }
+    if (!fromGithub.isEmpty()) {
+        // The newest release, so that a game's update doesn't need one of Modbox first. The version
+        // Modbox was tried with when GitHub can't be asked.
+        setStatus(tr("Checking required mod loaders for %1...").arg(g->title));
+        const QString gameId = g->id;
+        fetchGithubReleases(fromGithub, [this, gameId, fromGithub](const QList<StorePackage> &newest) {
+            if (m_setup.gameId != gameId)
+                return;
+            QList<StorePackage> chosen;
+            for (qsizetype i = 0; i < fromGithub.size(); ++i) {
+                StorePackage known = StoreClient::githubPackage(fromGithub[i]);
+                known.downloadUrl.replace(QStringLiteral("https://github.com"), m_githubWeb);
+                const StorePackage found = newest.value(i);
+                chosen << (!found.fullName.isEmpty() && !isNewerVersion(found.latestVersion, known.latestVersion) ? found : known);
+            }
+            installSetupPackages(chosen);
+        });
+        return;
     }
     for (const StorePackage &pkg : packages) {
         const QString family = StoreClient::loaderFamily(pkg.fullName);
@@ -2966,12 +2991,58 @@ Backend::NexusFileUpdate Backend::nexusUpdate(const ModEntry &mod) const {
 }
 
 StorePackage Backend::update(const ModEntry &mod, const UnityBuild &build) const {
+    if (StorePackage fromGithub = githubUpdate(mod); !fromGithub.fullName.isEmpty())
+        return fromGithub;
     const GameEntry *g = selectedGame();
     const qsizetype at = m_updateIndex.value(mod.id.toLower(), -1);
     if (at < 0 || !g || m_updateCommunity != g->thunderstoreSlug.toLower())
         return {};
     const StorePackage newest = StoreClient::installable(m_updateCatalog[at], build);
     return isNewerVersion(mod.version, newest.latestVersion) ? newest : StorePackage();
+}
+
+void Backend::fetchGithubReleases(const QList<GithubTool> &tools, std::function<void(const QList<StorePackage> &)> done) {
+    struct Run {
+        QList<StorePackage> found;
+        qsizetype left = 0;
+        std::function<void(const QList<StorePackage> &)> done;
+    };
+    auto run = std::make_shared<Run>(Run{QList<StorePackage>(tools.size()), tools.size(), std::move(done)});
+    if (tools.isEmpty()) {
+        run->done({});
+        return;
+    }
+    for (qsizetype i = 0; i < tools.size(); ++i) {
+        QNetworkRequest req(QUrl(m_githubApi + "/repos/" + tools[i].repo + "/releases/latest"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+        req.setRawHeader("Accept", "application/vnd.github+json");
+        req.setTransferTimeout(15000);
+        QNetworkReply *reply = m_nam.get(req);
+        connect(reply, &QNetworkReply::finished, this, [reply, run, i, tool = tools[i], web = m_githubWeb] {
+            reply->deleteLater();
+            if (reply->error() == QNetworkReply::NoError)
+                run->found[i] = StoreClient::githubPackage(tool, reply->read(1024 * 1024), web);
+            if (--run->left == 0)
+                run->done(run->found);
+        });
+    }
+}
+
+// Also under the id it had before 0.5.0, such as "red4ext-1.32.1".
+static const GithubTool *githubToolFor(const ModEntry &mod) {
+    const GithubTool *tool = StoreClient::githubTool(mod.id);
+    return tool ? tool : StoreClient::githubTool(Deployer::readFileName(mod.id).id());
+}
+
+StorePackage Backend::githubUpdate(const ModEntry &mod) const {
+    const GithubTool *tool = githubToolFor(mod);
+    if (!tool || m_githubUpdatesGame != selectedGameId())
+        return {};
+    StorePackage newest = m_githubUpdates.value(tool->id.toLower());
+    if (newest.fullName.isEmpty() || !isNewerVersion(mod.version, newest.latestVersion))
+        return {};
+    newest.fullName = mod.id; // It keeps its place in the pack
+    return newest;
 }
 
 bool Backend::canCheckUpdates() const {
@@ -2983,7 +3054,7 @@ bool Backend::canCheckUpdates() const {
     const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
     if (!pack)
         return false;
-    return std::any_of(pack->mods.cbegin(), pack->mods.cend(), [](const ModEntry &m) { return nexusFileIdentity(m); });
+    return std::any_of(pack->mods.cbegin(), pack->mods.cend(), [](const ModEntry &m) { return nexusFileIdentity(m) || githubToolFor(m); });
 }
 
 int Backend::outdatedModCount() const {
@@ -3068,8 +3139,13 @@ void Backend::checkModUpdates() {
     const bool checkTs = !g->thunderstoreSlug.isEmpty();
     QList<NexusUpdateGroup> nexusGroups;
     QHash<QString, qsizetype> groupIdx;
+    QList<GithubTool> tools;
     if (const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile)) {
         for (const ModEntry &m : pack->mods) {
+            if (const GithubTool *tool = githubToolFor(m)) {
+                tools << *tool;
+                continue;
+            }
             QString domain, modId, fileId;
             if (!nexusFileIdentity(m, &domain, &modId, &fileId))
                 continue;
@@ -3083,12 +3159,12 @@ void Backend::checkModUpdates() {
             nexusGroups[idx].mods.append(NexusUpdateTarget{m.id.toLower(), fileId, m.version});
         }
     }
-    if (!checkTs && nexusGroups.isEmpty()) {
+    if (!checkTs && nexusGroups.isEmpty() && tools.isEmpty()) {
         setStatus(tr("Modbox can only check for updates of mods from Thunderstore or Nexus Mods."));
         return;
     }
     const bool hasKey = !m_nexusApiKey.trimmed().isEmpty();
-    if (!checkTs && !hasKey) {
+    if (!checkTs && !hasKey && tools.isEmpty()) {
         setStatus(tr("Add your free Nexus Mods key in Share & Settings to check Nexus Mods for updates."));
         return;
     }
@@ -3099,9 +3175,22 @@ void Backend::checkModUpdates() {
     m_nexusUpdateQueue = checkNexus ? nexusGroups : QList<NexusUpdateGroup>{};
     m_checkingUpdates = true;
     m_updateCheckGame = g->id;
-    m_pendingUpdateChecks = (checkTs ? 1 : 0) + (checkNexus ? 1 : 0);
+    m_pendingUpdateChecks = (checkTs ? 1 : 0) + (checkNexus ? 1 : 0) + (tools.isEmpty() ? 0 : 1);
     m_updateCheckErrors.clear();
     setStatus(tr("Looking for updates..."));
+    if (!tools.isEmpty()) {
+        fetchGithubReleases(tools, [this, gen, gameId = g->id](const QList<StorePackage> &newest) {
+            if (gen != m_nexusUpdateGen)
+                return;
+            m_githubUpdates.clear();
+            m_githubUpdatesGame = gameId;
+            for (const StorePackage &pkg : newest) {
+                if (!pkg.fullName.isEmpty())
+                    m_githubUpdates.insert(pkg.fullName.toLower(), pkg);
+            }
+            finishOneUpdateCheck(m_githubUpdates.isEmpty() ? tr("Can't reach GitHub right now. Try again in a moment.") : QString());
+        });
+    }
     if (checkTs)
         m_store.fetchThunderstoreCatalog(g->thunderstoreSlug, true);
     if (checkNexus)
@@ -3114,7 +3203,17 @@ void Backend::updateMods(const QStringList &ids) {
         return;
     const GameEntry game = *g;
     QList<StorePackage> chain;
+    const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
     for (const QString &id : ids) {
+        StorePackage fromGithub;
+        for (const ModEntry &m : pack ? pack->mods : QList<ModEntry>()) {
+            if (m.id.compare(id, Qt::CaseInsensitive) == 0)
+                fromGithub = githubUpdate(m);
+        }
+        if (!fromGithub.fullName.isEmpty()) {
+            chain << fromGithub;
+            continue;
+        }
         for (const StorePackage &pkg : StoreClient::resolveDependencies(m_updateCatalog, id)) { // A new version can need more
             if (std::none_of(chain.cbegin(), chain.cend(), [&](const StorePackage &p) { return p.fullName == pkg.fullName; }))
                 chain << pkg;
@@ -3125,7 +3224,11 @@ void Backend::updateMods(const QStringList &ids) {
 }
 
 void Backend::updateMod(const QString &modId) {
-    if (m_updateIndex.contains(modId.toLower())) {
+    const ProfileEntry *current = m_currentState.findProfile(m_currentState.activeProfile);
+    const bool fromGithub = current && std::any_of(current->mods.cbegin(), current->mods.cend(), [&](const ModEntry &m) {
+        return m.id.compare(modId, Qt::CaseInsensitive) == 0 && !githubUpdate(m).fullName.isEmpty();
+    });
+    if (m_updateIndex.contains(modId.toLower()) || fromGithub) {
         updateMods({modId});
         return;
     }
@@ -3785,7 +3888,7 @@ bool Backend::startFomodWizard(const GameEntry &game,
 
     // Start from what was picked for this mod the last time.
     const QString baseName = hint.name.isEmpty() ? Deployer::nameFromPath(fi) : hint.name;
-    const QString modId = Deployer::sanitizeModId(!hint.id.isEmpty() ? hint.id : hint.name.isEmpty() ? fi.completeBaseName() : hint.name);
+    const QString modId = Deployer::sanitizeModId(!hint.id.isEmpty() ? hint.id : hint.name.isEmpty() ? Deployer::readFileName(fi).id() : hint.name);
     session->config.fileState = m_deployer.fileStates(game, profile, modId);
     const QString before = installedFolder(game.id, profile, modId);
     session->selections = FomodInstaller::applySavedChoices(session->config, before.isEmpty() ? QJsonObject() : FomodInstaller::savedChoices(before));
@@ -3979,15 +4082,16 @@ void Backend::confirmFomodInstall() {
 
     const QFileInfo srcFi(session->sourcePath);
     ModEntry hint = session->hint;
-    const QString fallbackName = Deployer::nameFromPath(srcFi);
+    const Deployer::FileName fromName = Deployer::readFileName(srcFi);
+    const QString fallbackName = fromName.name;
     if (hint.id.isEmpty())
-        hint.id = Deployer::sanitizeModId(hint.name.isEmpty() ? srcFi.completeBaseName() : hint.name);
+        hint.id = hint.name.isEmpty() ? fromName.id() : Deployer::sanitizeModId(hint.name);
     if (hint.name.isEmpty())
         hint.name = !session->config.moduleName.isEmpty() ? session->config.moduleName : fallbackName;
     if (hint.author.isEmpty() && !session->config.moduleAuthor.isEmpty())
         hint.author = session->config.moduleAuthor;
-    if (hint.version.isEmpty() && !session->config.moduleVersion.isEmpty())
-        hint.version = session->config.moduleVersion;
+    if (hint.version.isEmpty())
+        hint.version = !session->config.moduleVersion.isEmpty() ? session->config.moduleVersion : fromName.version;
     if (hint.description.isEmpty() && !session->config.moduleDescription.isEmpty())
         hint.description = session->config.moduleDescription;
     if (srcFi.isFile() && hint.sha256.isEmpty())

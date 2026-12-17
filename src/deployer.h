@@ -118,8 +118,21 @@ public:
     static QString findUnrealPaksDir(const QString &installPath);
     static QString findUnrealWin64Dir(const QString &installPath);
     static QString sanitizeModId(const QString &raw);
-    // What a mod is called when nothing else says so. A folder has no ending to take off: "Water 2.1" stays that.
-    static QString nameFromPath(const QFileInfo &path) { return path.isDir() ? path.fileName() : path.completeBaseName(); }
+    // What a download's name says about the mod in it. Nexus calls a file downloaded by hand
+    // "Cyber Engine Tweaks-107-1-39-2-1765432100": version 1.39.2 of its mod 107. Others are
+    // mostly "red4ext-1.32.1" or "mod_settings_v0.2.39".
+    struct FileName {
+        QString key;     // the name as written, without the version
+        QString name;    // for people
+        QString version; // "" when the name has none
+        QString nexusModId;
+        // The same for every version of it, so that a newer one takes the place of the one before.
+        QString id() const { return sanitizeModId(nexusModId.isEmpty() ? key : key + "-" + nexusModId); }
+    };
+    static FileName readFileName(const QString &stem); // a name without its ending
+    static FileName readFileName(const QFileInfo &path);
+    // What a mod is called when nothing else says so.
+    static QString nameFromPath(const QFileInfo &path) { return readFileName(path).name; }
     // Text from a stranger as one plain line: no markup, control characters or more than maxLength.
     static QString plainText(const QString &text, int maxLength);
     // By its extension. Wide, so ask it only about files a mod brought or a pack lists as settings.

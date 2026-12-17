@@ -629,6 +629,52 @@ QString Deployer::sanitizeModId(const QString &raw) {
     return (out.isEmpty() ? QStringLiteral("mod") : out) + "-" + hash;
 }
 
+Deployer::FileName Deployer::readFileName(const QFileInfo &path) {
+    if (path.isDir())
+        return readFileName(path.fileName());
+    QString stem = path.completeBaseName();
+    if (stem.endsWith(".tar", Qt::CaseInsensitive))
+        stem.chop(4);
+    return readFileName(stem);
+}
+
+Deployer::FileName Deployer::readFileName(const QString &stem) {
+    // A browser adds " (1)" when the same file is downloaded again.
+    static const QRegularExpression again(QStringLiteral("\\s*\\(\\d{1,3}\\)$"));
+    // Name-mod-version-time; the version has '-' where it had points.
+    static const QRegularExpression nexus(QStringLiteral("^(.*?\\S)-(\\d{1,8})-(v?\\d[0-9A-Za-z]*(?:-[0-9A-Za-z]+)*?)-(\\d{10})$"));
+    static const QRegularExpression versioned(
+        QStringLiteral("^(.*?[A-Za-z].*?)[-_ .]+(?:v(\\d+(?:[._]\\d+)*[a-z]?)|(\\d+(?:[._]\\d+)+[a-z]?))"
+                       "((?:[-_ .]+(?:windows|win64|win|x64|linux|installer|release|final|main|full))*)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    // Names short enough that nobody would know them.
+    static const QHash<QString, QString> spelledOut = {{"cet", "Cyber Engine Tweaks"}, {"red4ext", "RED4ext"}, {"smapi", "SMAPI"},
+                                                       {"bg3se", "BG3 Script Extender"}, {"ue4ss", "UE4SS"}};
+    FileName out;
+    QString rest = stem;
+    rest.remove(again);
+    if (const auto m = nexus.match(rest); m.hasMatch()) {
+        out.key = m.captured(1);
+        out.nexusModId = m.captured(2);
+        out.version = m.captured(3).replace('-', '.');
+        if (out.version.startsWith('v', Qt::CaseInsensitive))
+            out.version.remove(0, 1);
+    } else if (const auto v = versioned.match(rest); v.hasMatch()) {
+        out.key = v.captured(1);
+        out.version = (v.hasCaptured(2) ? v.captured(2) : v.captured(3)).replace('_', '.');
+    } else {
+        out.key = rest;
+    }
+    out.key = out.key.trimmed();
+    if (out.key.isEmpty())
+        out.key = stem;
+    out.name = out.key;
+    if (!out.name.contains(' ') && out.name.count('_') >= 1)
+        out.name.replace('_', ' ');
+    out.name = spelledOut.value(out.name.toLower(), out.name);
+    return out;
+}
+
 QString Deployer::plainText(const QString &text, int maxLength) {
     static const QRegularExpression markup("\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)|<[^<>]*>");
     QString out;
@@ -1539,9 +1585,10 @@ bool Deployer::installFromPath(const GameEntry &game,
             return false;
     }
 
-    const QString baseName = metadataHint.name.isEmpty() ? nameFromPath(srcInfo) : metadataHint.name;
-    // Without the number after the last point, so that the next version of a folder replaces this one.
-    QString modId = sanitizeModId(!metadataHint.id.isEmpty() ? metadataHint.id : metadataHint.name.isEmpty() ? srcInfo.completeBaseName() : baseName);
+    const FileName fromName = readFileName(srcInfo);
+    const QString baseName = metadataHint.name.isEmpty() ? fromName.name : metadataHint.name;
+    // Without the version, so that the next version of a file replaces this one.
+    QString modId = sanitizeModId(!metadataHint.id.isEmpty() ? metadataHint.id : metadataHint.name.isEmpty() ? fromName.id() : baseName);
 
     // Unpack to one side first: a broken download can't damage a copy that works, and other
     // changes to the game don't have to wait for it.
@@ -1625,8 +1672,6 @@ bool Deployer::installFromPath(const GameEntry &game,
     mod.id = modId;
     if (mod.name.isEmpty())
         mod.name = baseName;
-    if (mod.version.isEmpty())
-        mod.version = QStringLiteral("1.0.0");
     if (mod.source.isEmpty())
         mod.source = QStringLiteral("local");
     if (!hash.isEmpty())
@@ -1637,7 +1682,7 @@ bool Deployer::installFromPath(const GameEntry &game,
         const QJsonObject mObj = QJsonDocument::fromJson(tsManifest.read(kMaxSettingBytes)).object();
         if (mod.name == baseName && !mObj.value("name").toString().isEmpty())
             mod.name = mObj.value("name").toString();
-        if (mod.version == "1.0.0" && !mObj.value("version_number").toString().isEmpty())
+        if (mod.version.isEmpty() && !mObj.value("version_number").toString().isEmpty())
             mod.version = mObj.value("version_number").toString();
         if (mod.description.isEmpty())
             mod.description = mObj.value("description").toString();
@@ -1652,7 +1697,7 @@ bool Deployer::installFromPath(const GameEntry &game,
             const SmapiMod &only = inside.first();
             if (mod.name == baseName && !only.name.isEmpty())
                 mod.name = only.name;
-            if (mod.version == "1.0.0" && !only.version.isEmpty())
+            if (mod.version.isEmpty() && !only.version.isEmpty())
                 mod.version = only.version;
             mod.author = mod.author.isEmpty() ? only.author : mod.author;
             mod.description = mod.description.isEmpty() ? only.description : mod.description;
@@ -1668,6 +1713,9 @@ bool Deployer::installFromPath(const GameEntry &game,
             }
         }
     }
+
+    if (mod.version.isEmpty())
+        mod.version = fromName.version;
 
     // All of this is shown on screen, and whoever made the archive wrote it.
     mod.name = plainText(mod.name, 100);
@@ -1688,6 +1736,15 @@ bool Deployer::installFromPath(const GameEntry &game,
     ProfileEntry *profile = profileToChange(state, profileName, error);
     if (!canTakeMods(profile))
         return false;
+    if (metadataHint.source.isEmpty() || metadataHint.source == "local") {
+        // Before 0.5.0 the version was part of the id: "red4ext-1.32.1". The next version still replaces it.
+        for (const ModEntry &m : std::as_const(profile->mods)) {
+            if (m.id != mod.id && m.source == "local" && readFileName(m.id).id() == mod.id) {
+                mod.id = m.id;
+                break;
+            }
+        }
+    }
 
     // Always a folder of its own: the same version may be in use by another pack or be in the game
     // right now, and neither may change because of this one.
@@ -3038,6 +3095,45 @@ static QString gdWeaveNotice(const GameEntry &game, const QStringList &files) {
     return Deployer::tr("GDWeave also needs .NET 8 from Microsoft inside the game's Proton folder. The app Protontricks can add it.");
 }
 
+// Cyberpunk 2077 leaves out a mod whose framework is missing, mostly without a word. What each
+// one needs shows in its files.
+static QString cyberpunkNotice(const GameEntry &game, const QList<ModEntry> &mods) {
+    if (game.loaderType != "REDengine" || !isCyberpunk(game))
+        return {};
+    constexpr auto anyCase = QRegularExpression::CaseInsensitiveOption;
+    struct Framework {
+        QString name;
+        QStringList files; // any one of them is it
+        QRegularExpression needs;
+    };
+    static const QList<Framework> frameworks = {
+        {"RED4ext", {"red4ext/RED4ext.dll"}, QRegularExpression("^red4ext/plugins/.+\\.dll$", anyCase)},
+        {"redscript", {"engine/tools/scc.exe", "engine/tools/scc_lib.dll"}, QRegularExpression("^r6/scripts/.+\\.reds$", anyCase)},
+        {"Cyber Engine Tweaks", {"bin/x64/version.dll", "bin/x64/plugins/cyber_engine_tweaks.asi"},
+         QRegularExpression("^bin/x64/plugins/cyber_engine_tweaks/mods/.+", anyCase)},
+        {"ArchiveXL", {"red4ext/plugins/ArchiveXL/ArchiveXL.dll"}, QRegularExpression("^(?!red4ext/plugins/archivexl/).+\\.xl$", anyCase)},
+        {"TweakXL", {"red4ext/plugins/TweakXL/TweakXL.dll"}, QRegularExpression("^r6/tweaks/.+", anyCase)},
+    };
+    QStringList missing;
+    for (const Framework &framework : frameworks) {
+        const auto isIt = [&](const QString &file) { return framework.files.contains(file, Qt::CaseInsensitive); };
+        bool there = std::any_of(framework.files.cbegin(), framework.files.cend(), [&](const QString &file) {
+            return QFileInfo::exists(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, file));
+        });
+        for (const ModEntry &mod : mods)
+            there = there || std::any_of(mod.files.cbegin(), mod.files.cend(), isIt);
+        for (const ModEntry &mod : mods) {
+            const bool needs = std::any_of(mod.files.cbegin(), mod.files.cend(), [&](const QString &file) { return framework.needs.match(file).hasMatch(); });
+            if (needs && !there)
+                missing << Deployer::tr("%1 needs %2").arg(mod.name, framework.name);
+        }
+    }
+    if (missing.isEmpty())
+        return {};
+    return Deployer::tr("Something that a mod needs isn't there: %1. Add what is missing, or turn the mod off.")
+        .arg(missing.mid(0, 3).join(", ") + (missing.size() > 3 ? " (+" + QString::number(missing.size() - 3) + ")" : QString()));
+}
+
 // SMAPI leaves out a mod that misses another one, and says so only in its own window.
 static QString smapiNotice(const GameEntry &game, const QList<ModEntry> &mods, const QStringList &files) {
     if (game.loaderType != "SMAPI")
@@ -3225,7 +3321,8 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         record.insert("looseFiles", loosePlan.record);
     if (loosePlan.notice != pluginsPlan.notice)
         notices << loosePlan.notice;
-    notices << pluginsPlan.notice << mastersNotice(game, inModOrder, plan) << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys()) << smapiNotice(game, enabledMods, plan.keys());
+    notices << pluginsPlan.notice << mastersNotice(game, inModOrder, plan) << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys()) << smapiNotice(game, enabledMods, plan.keys())
+            << cyberpunkNotice(game, enabledMods);
     if (pluginsPlan.hasChanges) {
         record.insert("pluginsTxtPath", pluginsPlan.path);
         record.insert("pluginsTxtCreated", pluginsPlan.created);

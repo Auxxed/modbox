@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 #include <memory>
 
 #include "deployer.h"
@@ -167,6 +168,10 @@ public:
     QString lastBundlePath() const { return m_lastBundlePath; }
     // Where profile codes and the mods in shared packs come from. Tests point it at their own server.
     void setThunderstoreUrl(const QString &url) { m_thunderstoreUrl = url; }
+    void setGithubUrls(const QString &api, const QString &web) { // for tests
+        m_githubApi = api;
+        m_githubWeb = web;
+    }
     void setNexusUrl(const QString &url) {
         m_nexusUrl = url;
         m_store.setNexusUrl(url);
@@ -382,6 +387,9 @@ private:
     SetupRun m_setup;
     void adoptLoaderType(const QList<StorePackage> &packages);
     void installSetupPackages(QList<StorePackage> packages);
+    // The newest release of each tool, in the same order; an empty fullName where GitHub had none.
+    void fetchGithubReleases(const QList<GithubTool> &tools, std::function<void(const QList<StorePackage> &)> done);
+    StorePackage githubUpdate(const ModEntry &mod) const;
     void failSetup(const QString &message);
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile, const QString &loaderType);
@@ -448,6 +456,8 @@ private:
     NexusLink m_link;         // Waits for the user's yes
     QString m_linkWithoutKey; // Clicked before there was an API key
     QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
+    QString m_githubApi = QStringLiteral("https://api.github.com");
+    QString m_githubWeb = QStringLiteral("https://github.com");
     QString m_releaseUrl = QStringLiteral("https://api.github.com/repos/Auxxed/modbox/releases/latest");
     bool m_lookForNewVersion = true;
     QString m_newestVersion;
@@ -506,6 +516,8 @@ private:
     QList<StorePackage> m_updateCatalog; // Thunderstore's newest for the selected game
     QHash<QString, qsizetype> m_updateIndex;
     QHash<QString, NexusFileUpdate> m_nexusUpdates; // mod.id.toLower() -> verified file_updates replacement
+    QHash<QString, StorePackage> m_githubUpdates;   // tool id, lower case -> newest release
+    QString m_githubUpdatesGame;
     QList<NexusUpdateGroup> m_nexusUpdateQueue;
     QPointer<QNetworkReply> m_nexusUpdateReply;
     quint64 m_nexusUpdateGen = 0;
