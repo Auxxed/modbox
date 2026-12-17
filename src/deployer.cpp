@@ -1499,7 +1499,38 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("cyberpunk");
         const bool knowsItsPlace = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) { return !cyberpunkPlace(f).isEmpty(); });
+        // A mod for REDmod is <name>/info.json with archives/, scripts/, tweaks/ or customSounds/ next to
+        // it, in a folder called mods or not. The game reads that folder only through its free REDmod
+        // DLC; archives alone work from archive/pc/mod as well.
+        QMap<QString, bool> redmods; // its folder, and whether it has more than archives
         for (const QString &f : stagedFiles) {
+            if (f.endsWith("/info.json", Qt::CaseInsensitive) && f.count('/') == (f.startsWith("mods/", Qt::CaseInsensitive) ? 2 : 1))
+                redmods.insert(f.chopped(9), false);
+        }
+        const auto isArchive = [](const QString &f) { return f.endsWith(".archive", Qt::CaseInsensitive) || f.endsWith(".xl", Qt::CaseInsensitive); };
+        const auto redmodOf = [&](const QString &f) {
+            auto it = redmods.begin();
+            while (it != redmods.end() && !f.startsWith(it.key(), Qt::CaseInsensitive))
+                ++it;
+            return it;
+        };
+        for (const QString &f : stagedFiles) {
+            const auto it = redmodOf(f);
+            if (it == redmods.end())
+                continue;
+            const QString rest = f.mid(it.key().size());
+            if (rest.compare("info.json", Qt::CaseInsensitive) != 0 && !isMetadataBoilerplateFile(rest) && !(rest.startsWith("archives/", Qt::CaseInsensitive) && isArchive(rest)))
+                it.value() = true;
+        }
+        for (const QString &f : stagedFiles) {
+            if (const auto it = redmodOf(f); it != redmods.end()) {
+                const QString rest = f.mid(it.key().size());
+                if (it.value())
+                    map.insert(f, "mods/" + it.key().section('/', -2, -2) + "/" + rest);
+                else if (isArchive(rest))
+                    map.insert(f, "archive/pc/mod/" + f.section('/', -1));
+                continue;
+            }
             const QString place = cyberpunkPlace(f);
             if (!place.isEmpty())
                 map.insert(f, place);
@@ -3113,6 +3144,7 @@ static QString cyberpunkNotice(const GameEntry &game, const QList<ModEntry> &mod
          QRegularExpression("^bin/x64/plugins/cyber_engine_tweaks/mods/.+", anyCase)},
         {"ArchiveXL", {"red4ext/plugins/ArchiveXL/ArchiveXL.dll"}, QRegularExpression("^(?!red4ext/plugins/archivexl/).+\\.xl$", anyCase)},
         {"TweakXL", {"red4ext/plugins/TweakXL/TweakXL.dll"}, QRegularExpression("^r6/tweaks/.+", anyCase)},
+        {"REDmod", {"tools/redmod/bin/redMod.exe"}, QRegularExpression("^mods/[^/]+/info\\.json$", anyCase)},
     };
     QStringList missing;
     for (const Framework &framework : frameworks) {

@@ -95,7 +95,7 @@ QStringList modParts(const QStringList &files, const QString &kind) {
             const QStringList path = file.mid(outer.size()).split('/', Qt::SkipEmptyParts);
             const QString first = path.value(0).toLower(), second = path.value(1).toLower();
             if (path.size() < 2) {
-                if (isFile(first))
+                if (isFile(first) || (kind == "Cyberpunk" && first == "info.json")) // That one is a mod for REDmod
                     return {};
                 continue;
             }

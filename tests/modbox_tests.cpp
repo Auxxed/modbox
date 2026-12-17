@@ -6242,6 +6242,9 @@ private slots:
         QCOMPARE(add("odd", {"something.bin"}), (Files{"something.bin"})); // Better there than lost without a word
         // Two colors of one mod: only one may go in.
         QCOMPARE(modParts({"Red/archive/pc/mod/c.archive", "Blue/archive/pc/mod/c.archive"}, "Cyberpunk"), (Files{"Blue", "Red"}));
+        QCOMPARE(modParts({"Loud/info.json", "Loud/archives/l.archive", "Loud/customSounds/a.wav"}, "Cyberpunk"), Files{});
+        QCOMPARE(modParts({"Red/mods/Red/info.json", "Red/mods/Red/archives/c.archive", "Blue/mods/Blue/info.json", "Blue/mods/Blue/archives/c.archive"}, "Cyberpunk"),
+                 (Files{"Blue", "Red"}));
         QCOMPARE(add("colors", {"Red/c.archive", "Blue/c.archive"}), (Files{"archive/pc/mod/c.archive"}));
 
         // The game leaves out a mod whose framework is missing, without a word.
@@ -6254,6 +6257,17 @@ private slots:
         res = deployer.deployProfile(game, "Default", false);
         QVERIFY2(res.ok && res.notice.contains("whole needs redscript") && !res.notice.contains("RED4ext") && !res.notice.contains("ArchiveXL"), qPrintable(res.notice));
         QVERIFY(write(game.installPath + "/engine/tools/scc.exe", "put there by hand"));
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && !res.notice.contains("needs"), qPrintable(res.notice));
+
+        // Mods for REDmod: the game's own folder for them is only read through its REDmod DLC.
+        QCOMPARE(add("pretty", {"mods/Pretty/info.json", "mods/Pretty/archives/p.archive", "mods/Pretty/archives/p.archive.xl", "readme.txt"}),
+                 (Files{"archive/pc/mod/p.archive", "archive/pc/mod/p.archive.xl"}));
+        QCOMPARE(add("loud", {"Loud/info.json", "Loud/archives/l.archive", "Loud/customSounds/a.wav"}),
+                 (Files{"mods/Loud/archives/l.archive", "mods/Loud/customSounds/a.wav", "mods/Loud/info.json"}));
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && res.notice.contains("loud needs REDmod") && !res.notice.contains("pretty"), qPrintable(res.notice));
+        QVERIFY(write(game.installPath + "/tools/redmod/bin/redMod.exe", "the DLC"));
         res = deployer.deployProfile(game, "Default", false);
         QVERIFY2(res.ok && !res.notice.contains("needs"), qPrintable(res.notice));
         const ProtonReport proton = ProtonBridge::inspect(game, *deployer.loadState(game.id).findProfile("Default"), dir.filePath("data"));
