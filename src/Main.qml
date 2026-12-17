@@ -274,6 +274,14 @@ ApplicationWindow {
                             text: qsTr("No games match your search.")
                             color: theme.secondaryText
                         }
+
+                        AccentButton {
+                            objectName: "newVersionButton"
+                            Layout.fillWidth: true
+                            visible: backend.newVersion !== ""
+                            text: qsTr("Modbox %1 is out").arg(backend.newVersion)
+                            onClicked: backend.openNewVersionPage()
+                        }
                     }
                 }
 

@@ -54,7 +54,9 @@ Take it out again when you stop using mods. Modbox doesn't change your launch op
 
 Support for these games is new. It was tried with the real Fallout 4 and Fallout: New Vegas, but not yet with the others.
 
-**Skyrim, Fallout, Oblivion and Starfield** keep their own list of mods that are turned on. Modbox adds your mods to it and takes only those lines out again. Mods load in the order of your pack: when two of them change the same thing, the lower one wins.
+**Skyrim, Fallout, Oblivion and Starfield** keep their own list of mods that are turned on. Modbox adds your mods to it and takes only those lines out again. Mods load in the order of your pack: when two of them change the same thing, the lower one wins. A plugin always loads after the ones it needs, wherever it is in the pack.
+
+Some downloads hold several mods in folders of their own, such as `00 Core` and `01 Bigger textures`. Modbox asks which ones you want. To change your mind later, add the same file again.
 
 Fallout 3, Fallout 4 and Starfield also ignore loose files, such as new textures, until a setting allows them. Modbox sets it in `Fallout.ini`, `Fallout4Custom.ini` or `StarfieldCustom.ini` while your mods are on. The list is in the game's Proton folder, so start the game once before you play with mods.
 
@@ -155,6 +157,10 @@ Everything is in `~/.local/share/modbox`:
 In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Skyrim, Fallout, Oblivion and Starfield it also adds your mods to `plugins.txt`, and for Fallout 3, Fallout 4 and Starfield it turns on loose files in the settings file named [above](#skyrim-fallout-starfield-and-webfishing). **Play Original** undoes both.
 
 > **Don't delete `staging`, `backups` or `deployments` while a game has mods on.** The originals of replaced game files are in `backups`. Click **Restore clean game** for those games first.
+
+## New versions of Modbox
+
+When Modbox opens, it asks GitHub for the number of the newest version, at most once a day. If there is a newer one, a button at the bottom left opens its download page. Nothing is installed by itself. To turn this off, go to **Share & Settings > Advanced**.
 
 ## Remove Modbox completely
 

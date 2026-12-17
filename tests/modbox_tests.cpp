@@ -78,6 +78,19 @@ QStringList names(const QList<StorePackage> &packages) {
     return out;
 }
 
+// A .esp or .esm with nothing in it but the names of the plugins it needs.
+QByteArray pluginFile(const QStringList &masters, int header = 24) {
+    const auto field = [](const QByteArray &type, const QByteArray &data) {
+        return type + char(data.size() & 0xff) + char(data.size() >> 8) + data;
+    };
+    QByteArray fields = field("HEDR", QByteArray(12, 0));
+    for (const QString &master : masters)
+        fields += field("MAST", master.toLatin1() + '\0') + field("DATA", QByteArray(8, 0));
+    QByteArray size(4, 0);
+    qToLittleEndian<quint32>(fields.size(), size.data());
+    return "TES4" + size + QByteArray(header - 8, 0) + fields;
+}
+
 QByteArray read(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
@@ -3773,11 +3786,71 @@ private slots:
     void onlyTheUserCanReadTheNexusKey() {
         QTemporaryDir dir;
         DiscoveryPaths paths;
-        Backend backend(paths, dir.filePath("data"));
-        backend.setNexusApiKey("secret");
-        const QFileInfo file(dir.filePath("data/settings.json"));
-        QVERIFY(file.exists());
-        QVERIFY(!(file.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther)));
+        const QString file = dir.filePath("data/settings.json");
+        const auto isPrivate = [&] {
+            return QFileInfo::exists(file)
+                   && !(QFile::permissions(file) & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther));
+        };
+        Backend(paths, dir.filePath("data")).setNexusApiKey("secret");
+        QVERIFY(isPrivate());
+        // Modbox 0.2.0 left it open to everyone.
+        QVERIFY(QFile::setPermissions(file, QFile::permissions(file) | QFileDevice::ReadGroup | QFileDevice::ReadOther));
+        QCOMPARE(Backend(paths, dir.filePath("data")).nexusApiKey(), QString("secret"));
+        QVERIFY(isPrivate());
+    }
+
+    void aNewModboxVersionIsShownOnceItIsOut() {
+        QTemporaryDir dir;
+        QTcpServer github;
+        QVERIFY(github.listen(QHostAddress::LocalHost));
+        QByteArray answer = R"({"tag_name":"v99.1.0"})";
+        int asked = 0;
+        connect(&github, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = github.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [&, socket] {
+                socket->readAll();
+                ++asked;
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\nConnection: close\r\n\r\n" + answer);
+                socket->disconnectFromHost();
+            });
+        });
+        int folder = 0;
+        const auto open = [&](bool fresh) {
+            auto backend = std::make_unique<Backend>(DiscoveryPaths{}, dir.filePath(QString::number(fresh ? ++folder : folder)));
+            backend->setReleaseUrl("http://127.0.0.1:" + QString::number(github.serverPort()));
+            return backend;
+        };
+        auto backend = open(true);
+        QCOMPARE(backend->newVersion(), QString());
+        backend->checkForNewVersion();
+        QTRY_COMPARE(backend->newVersion(), QString("99.1.0"));
+
+        // It remembers, and doesn't ask again the same day.
+        backend = open(false);
+        QCOMPARE(backend->newVersion(), QString("99.1.0"));
+        backend->checkForNewVersion();
+        backend->setLookForNewVersion(false);
+        QCOMPARE(backend->newVersion(), QString());
+        backend->setLookForNewVersion(true);
+        QCOMPARE(backend->newVersion(), QString("99.1.0"));
+        QTest::qWait(100);
+        QCOMPARE(asked, 1);
+
+        // Turned off, it never asks. This version, an older one and nonsense aren't news.
+        backend = open(true);
+        backend->setLookForNewVersion(false);
+        backend->checkForNewVersion();
+        QTest::qWait(100);
+        QCOMPARE(asked, 1);
+        for (const QByteArray &tag : {QByteArray("v" MODBOX_VERSION), QByteArray("v0.0.9"), QByteArray("v99.0 <b>"), QByteArray("v-99")}) {
+            answer = "{\"tag_name\":\"" + tag + "\"}";
+            const int before = asked;
+            backend = open(true);
+            backend->checkForNewVersion();
+            QTRY_COMPARE(asked, before + 1);
+            QTest::qWait(50);
+            QCOMPARE(backend->newVersion(), QString());
+        }
     }
 
     void cliRunsHeadlessWithJson() {
@@ -4417,7 +4490,7 @@ private slots:
 
         const QString zipPath = dir.filePath("VisualOverhaul.zip");
         QCOMPARE(QProcess::execute("bsdtar", {"-a", "-cf", zipPath, "-C", srcRoot, "."}), 0);
-        QVERIFY(FomodInstaller::archiveHasFomod(zipPath));
+        QVERIFY(FomodInstaller::hasFomod(FomodInstaller::listArchive(zipPath)));
 
         FomodConfig cfg;
         QString err;
@@ -4939,18 +5012,103 @@ private slots:
         QVERIFY(!QFileInfo::exists(game.installPath + "/Data/SKSE Menu.esp"));
     }
 
+    // Found in the real Fallout 4 and New Vegas: a patch above the mod it is for does nothing.
+    void aPatchLoadsAfterTheModItIsFor() {
+        QTemporaryDir dir;
+        GameEntry game;
+        game.id = "steam-377160";
+        game.appId = "377160";
+        game.title = "Fallout 4";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        game.protonPrefix = dir.filePath("pfx");
+        const QString list = game.protonPrefix + "/drive_c/users/steamuser/AppData/Local/Fallout4/Plugins.txt";
+        const QByteArray own = "apatch.esp\r\n*Own.esp\r\n";
+        QVERIFY(write(game.installPath + "/Data/Fallout4.esm", "master"));
+        QVERIFY(write(game.installPath + "/Data/Own.esp", "own"));
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        QVERIFY(write(list, own));
+        const Deployer deployer(dir.filePath("data"));
+        const auto add = [&](const QString &name, const QStringList &masters) {
+            ModEntry hint;
+            hint.id = name.section('.', 0, 0).toLower();
+            return write(dir.filePath("src/" + name + "/" + name), pluginFile(masters)) && deployer.installFromPath(game, "Default", dir.filePath("src/" + name), hint);
+        };
+        QVERIFY(add("APatch.esp", {"fallout4.esm", "own.esp", "BASE.esp"}) && add("Middle.esp", {"Fallout4.esm"}));
+        QVERIFY(add("Base.esp", {"Fallout4.esm", "Mum\u0092s.esp"}) && add(QString::fromUtf8("Mum’s.esp"), {"Fallout4.esm"}));
+        QVERIFY(add("Round.esp", {"Trip.esp"}) && add("Trip.esp", {"Round.esp"}));
+        const DeployResult res = deployer.deployProfile(game, "Default");
+        QVERIFY2(res.ok && res.notice.isEmpty(), qPrintable(res.message + res.notice));
+        QCOMPARE(read(list), QByteArray("*Own.esp\r\n*Mum\x92s.esp\r\n*Base.esp\r\n*APatch.esp\r\n*Middle.esp\r\n*Trip.esp\r\n*Round.esp\r\n"));
+        QVERIFY(deployer.undeploy(game).ok);
+        QCOMPARE(read(list), own);
+    }
+
+    void aModInPartsAsksWhichOnes() {
+        using Files = QStringList;
+        QCOMPARE(modParts({"00 Core/N.esp", "00 Core/meshes/a.nif", "10 Extra/meshes/b.nif", "2 More/Data/x.bsa", "Docs/readme.txt", "fomod/info.xml"}),
+                 (Files{"00 Core", "2 More", "10 Extra"}));
+        QCOMPARE(modParts({"My Mod/Main/textures/a.dds", "My Mod/HD/textures/a.dds", "My Mod/readme.txt"}), (Files{"My Mod/HD", "My Mod/Main"}));
+        QCOMPARE(modParts({"Textures/a.dds", "Optional/textures/a.dds"}), Files());
+        QCOMPARE(modParts({"M.esp", "Optional/P.esp"}), Files());
+        QCOMPARE(modParts({"Data/M.esp", "Other/Data/P.esp"}), Files());
+        QCOMPARE(modParts({"WrapperVersion/d3d11.dll", "InjectorVersion/a.exe"}), Files());
+        QCOMPARE(modParts({"a/b/c/textures/x.dds"}), Files());
+        QCOMPARE(modParts({}), Files());
+
+        QTemporaryDir dir;
+        const QString source = dir.filePath("src"), archive = dir.filePath("Big Mod.zip");
+        for (const QString &file : Files{"00 Core/N.esp", "00 Core/Textures/a.dds", "01 HD/textures/A.dds", "01 HD/mcm/x.json", "02 Patch/Data/P.esp", "Docs/manual.txt"})
+            QVERIFY(write(source + "/" + file, file.toUtf8()));
+        QVERIFY(zip(source, archive));
+
+        // Without a window, the core is what goes in.
+        GameEntry game;
+        game.id = "steam-377160";
+        game.loaderType = "CreationEngine";
+        game.installPath = dir.filePath("game");
+        QVERIFY(write(game.installPath + "/Data/Fallout4.esm", "master"));
+        const Deployer deployer(dir.filePath("data"));
+        ModEntry mod;
+        QString error;
+        QVERIFY2(deployer.installFromPath(game, "Default", archive, ModEntry{}, &mod, &error), qPrintable(error));
+        QCOMPARE(mod.files, (Files{"Data/N.esp", "Data/Textures/a.dds", "Docs/manual.txt"}));
+        QVERIFY(mod.conflicts.isEmpty());
+
+        // In the window, it asks. A later part wins from an earlier one, however it spells the folder.
+        AppWindow app;
+        QVERIFY(app.addGame("Fallout 4", "CreationEngine"));
+        QVERIFY(app.show());
+        QVERIFY(app.backend.installLocalMod(archive));
+        QVERIFY(app.backend.fomodActive());
+        const QVariantMap group = app.backend.fomodState().value("groups").toList().value(0).toMap();
+        Files names;
+        for (const QVariant &option : group.value("plugins").toList())
+            names << option.toMap().value("name").toString() + (option.toMap().value("selected").toBool() ? "*" : "");
+        QCOMPARE(names, (Files{"00 Core*", "01 HD", "02 Patch"}));
+        app.backend.setFomodOption(0, 1, true);
+        app.backend.setFomodOption(0, 2, true);
+        app.backend.confirmFomodInstall();
+        QVERIFY2(!app.backend.statusError(), qPrintable(app.backend.statusMessage()));
+        const ModEntry picked = Deployer(app.dir.filePath("data")).loadState(app.backend.selectedGameId()).findProfile("Default")->mods.value(0);
+        QCOMPARE(picked.files, (Files{"Data/N.esp", "Data/P.esp", "Data/Textures/a.dds", "Data/mcm/x.json", "Docs/manual.txt"}));
+        QCOMPARE(read(picked.stagingPath + "/Textures/a.dds"), QByteArray("01 HD/textures/A.dds"));
+
+        // One part among other things is the mod itself.
+        QVERIFY(write(dir.filePath("one/Fancy Mod 1.2/Q.esp"), "q") && write(dir.filePath("one/How to.pdf"), "pdf"));
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("one"), ModEntry{}, &mod, &error), qPrintable(error));
+        QCOMPARE(mod.files, (Files{"Data/Q.esp", "How to.pdf"}));
+        QVERIFY(QDir().rename(dir.filePath("one"), dir.filePath("Water 2.1")));
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("Water 2.1"), ModEntry{}, &mod, &error));
+        QCOMPARE(mod.name, QString("Water 2.1"));
+
+        // What mods bring for menus and for the settings menu of Fallout 4 goes into Data too.
+        QVERIFY(write(dir.filePath("ui/menus/main.xml"), "x") && write(dir.filePath("ui/MCM/Config/a/config.json"), "{}") && write(dir.filePath("ui/shaders/a.sdp"), "s"));
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("ui"), ModEntry{}, &mod, &error));
+        QCOMPARE(mod.files, (Files{"Data/MCM/Config/a/config.json", "Data/menus/main.xml", "Data/shaders/a.sdp"}));
+    }
+
     void aModThatNeedsAnotherModSaysSo() {
-        const auto field = [](const QByteArray &type, const QByteArray &data) {
-            return type + char(data.size() & 0xff) + char(data.size() >> 8) + data;
-        };
-        const auto plugin = [&](const QStringList &masters, int header = 24) {
-            QByteArray fields = field("HEDR", QByteArray(12, 0));
-            for (const QString &master : masters)
-                fields += field("MAST", master.toLatin1() + '\0') + field("DATA", QByteArray(8, 0));
-            QByteArray size(4, 0);
-            qToLittleEndian<quint32>(fields.size(), size.data());
-            return "TES4" + size + QByteArray(header - 8, 0) + fields;
-        };
         QTemporaryDir dir;
         GameEntry game;
         game.id = "steam-489830";
@@ -4967,20 +5125,20 @@ private slots:
             write(dir.filePath("src/" + name + "/" + name), contents);
             return deployer.installFromPath(game, "Default", dir.filePath("src/" + name), ModEntry{});
         };
-        QVERIFY(add("Patch.esp", plugin({"SKYRIM.esm", "ownmod.esp", "Library.esm"})));
+        QVERIFY(add("Patch.esp", pluginFile({"SKYRIM.esm", "ownmod.esp", "Library.esm"})));
         DeployResult res = deployer.deployProfile(game, "Default");
         QVERIFY(res.ok);
         QVERIFY2(res.notice.contains("Patch.esp needs Library.esm"), qPrintable(res.notice));
         QVERIFY2(!res.notice.contains("needs SKYRIM") && !res.notice.contains("needs ownmod"), qPrintable(res.notice));
-        QVERIFY(add("library.esm", plugin({"Skyrim.esm"})));
+        QVERIFY(add("library.esm", pluginFile({"Skyrim.esm"})));
         res = deployer.deployProfile(game, "Default");
         QVERIFY2(res.notice.isEmpty(), qPrintable(res.notice));
 
         // Oblivion's older layout, and files that lie about their sizes.
         const QString file = dir.filePath("x.esp");
-        QVERIFY(write(file, plugin({"Oblivion.esm"}, 20)));
+        QVERIFY(write(file, pluginFile({"Oblivion.esm"}, 20)));
         QCOMPARE(pluginMasters(file), QStringList{"Oblivion.esm"});
-        const QByteArray good = plugin({"A.esm", "B.esm"});
+        const QByteArray good = pluginFile({"A.esm", "B.esm"});
         for (qsizetype cut = 0; cut < good.size(); ++cut) {
             QVERIFY(write(file, good.left(cut)));
             QVERIFY(pluginMasters(file).size() <= 2);
@@ -4989,7 +5147,7 @@ private slots:
             QVERIFY(write(file, wrong));
             QVERIFY(pluginMasters(file).size() <= 2);
         }
-        QVERIFY(write(file, plugin({}) + "XXXX" + QByteArray("\x04\x00\xff\xff\xff\xff", 6)));
+        QVERIFY(write(file, pluginFile({}) + "XXXX" + QByteArray("\x04\x00\xff\xff\xff\xff", 6)));
         QVERIFY(pluginMasters(file).isEmpty());
     }
 

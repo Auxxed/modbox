@@ -75,6 +75,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString lastBundlePath READ lastBundlePath NOTIFY syncChanged)
 
     Q_PROPERTY(bool autoPatchProton READ autoPatchProton WRITE setAutoPatchProton NOTIFY settingsChanged)
+    Q_PROPERTY(QString newVersion READ newVersion NOTIFY settingsChanged)
+    Q_PROPERTY(bool lookForNewVersion READ lookForNewVersion WRITE setLookForNewVersion NOTIFY settingsChanged)
     Q_PROPERTY(QString nexusApiKey READ nexusApiKey WRITE setNexusApiKey NOTIFY settingsChanged)
     Q_PROPERTY(QString gameFilter READ gameFilter WRITE setGameFilter NOTIFY gamesChanged)
 
@@ -163,6 +165,14 @@ public:
 
     bool autoPatchProton() const { return m_autoPatchProton; }
     void setAutoPatchProton(bool enabled);
+    // The newest Modbox, such as "0.5.0", or "" if this is it
+    QString newVersion() const;
+    bool lookForNewVersion() const { return m_lookForNewVersion; }
+    void setLookForNewVersion(bool enabled);
+    void setReleaseUrl(const QString &url) { m_releaseUrl = url; }
+    // Asks GitHub, at most once a day.
+    void checkForNewVersion();
+    Q_INVOKABLE void openNewVersionPage();
     QString nexusApiKey() const { return m_nexusApiKey; }
     void setNexusApiKey(const QString &key);
     QString gameFilter() const { return m_gameFilter; }
@@ -415,6 +425,10 @@ private:
     NexusLink m_link;         // Waits for the user's yes
     QString m_linkWithoutKey; // Clicked before there was an API key
     QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
+    QString m_releaseUrl = QStringLiteral("https://api.github.com/repos/Auxxed/modbox/releases/latest");
+    bool m_lookForNewVersion = true;
+    QString m_newestVersion;
+    qint64 m_newestVersionChecked = 0; // Seconds since 1970
     // Names of the mods in this pack that are on and say they need this one.
     static QStringList neededBy(const ProfileEntry &pack, const QString &modId);
     // (id, name) of mods in this pack that are off even though this enabled mod says it needs them.

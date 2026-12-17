@@ -87,6 +87,7 @@ struct FomodConfig {
     QList<FomodFileRule> requiredFiles;
     QList<FomodStep> steps;
     QList<FomodConditionalInstall> conditionalInstalls;
+    bool isParts = false; // Made by partsOf
     FomodFileState fileState; // Without one, every file counts as missing
 };
 
@@ -98,8 +99,12 @@ public:
     // Returns the absolute path to ModuleConfig.xml, or "" if not a FOMOD.
     static QString findModuleConfig(const QString &extractDir, QString *rootDirOut = nullptr);
 
-    // Quick archive inspection without full extraction (checks listing for fomod/moduleconfig.xml).
-    static bool archiveHasFomod(const QString &archivePath);
+    // The paths in an archive, without unpacking it. Empty if it can't be read.
+    static QStringList listArchive(const QString &archivePath);
+    static bool hasFomod(const QStringList &files); // fomod/ModuleConfig.xml, at most one folder down
+
+    // Makes the folders of a mod that comes in parts into options. False if it is one whole.
+    static bool partsOf(const QString &folder, FomodConfig *out);
 
     // Parses fomod/ModuleConfig.xml (and optional fomod/info.xml) from extractDir.
     static bool parse(const QString &extractDir, FomodConfig *out, QString *error = nullptr);

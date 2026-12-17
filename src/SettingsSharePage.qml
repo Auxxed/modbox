@@ -438,6 +438,13 @@ Item {
                         checked: backend.autoPatchProton
                         onToggled: backend.autoPatchProton = checked
                     }
+                    CheckBox {
+                        objectName: "newVersionSwitch"
+                        Layout.fillWidth: true
+                        text: qsTr("Tell me when there is a new version of Modbox")
+                        checked: backend.lookForNewVersion
+                        onToggled: backend.lookForNewVersion = checked
+                    }
 
                     Label {
                         Layout.fillWidth: true

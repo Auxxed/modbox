@@ -1,7 +1,11 @@
 #include "pluginfile.h"
 
+#include <QCollator>
 #include <QFile>
+#include <QMap>
+#include <QSet>
 #include <QtEndian>
+#include <algorithm>
 
 QStringList pluginMasters(const QString &path) {
     // The names come early in the first record, which can go on for megabytes after that.
@@ -35,4 +39,63 @@ QStringList pluginMasters(const QString &path) {
     }
     masters.removeAll(QString());
     return masters;
+}
+
+bool isPluginFile(const QString &name) {
+    return name.endsWith(".esp") || name.endsWith(".esm") || name.endsWith(".esl");
+}
+
+bool isDataFile(const QString &name) {
+    return isPluginFile(name) || name.endsWith(".bsa") || name.endsWith(".ba2");
+}
+
+bool isDataFolder(const QString &name) {
+    static const QSet<QString> folders = {
+        "meshes", "textures", "scripts", "interface", "sound", "music", "strings", "seq", "grass", "menus", "shaders", "fonts", "facegen",
+        "trees", "lodsettings", "shadersfx", "materials", "vis", "video", "geometries", "particles", "terrain", "planetdata", "dialogueviews",
+        "skse", "f4se", "nvse", "obse", "fose", "sfse", "mcm", "uio", "config", "aaf",
+        "netscriptframework", "source", "calientetools", "bodyslide", "nemesis_engine",
+        "pandora_behaviour_engine", "distantlod", "edit scripts", "lightplacer", "particlelights", "pbrnifpatcher", "pbrtexturesets",
+    };
+    return folders.contains(name);
+}
+
+QStringList modParts(const QStringList &files) {
+    QString outer; // One folder around all of them
+    for (int depth = 0; depth < 2; ++depth) {
+        QMap<QString, bool> folders; // Whether each looks like a mod
+        for (const QString &file : files) {
+            if (!file.startsWith(outer))
+                continue;
+            const QStringList path = file.mid(outer.size()).split('/', Qt::SkipEmptyParts);
+            const QString first = path.value(0).toLower(), second = path.value(1).toLower();
+            if (path.size() < 2) {
+                if (isDataFile(first))
+                    return {};
+                continue;
+            }
+            if (first == "data" || isDataFolder(first))
+                return {};
+            if (first != "fomod" && first != "__macosx")
+                folders[path[0]] |= path.size() == 2 ? isDataFile(second) : second == "data" || isDataFolder(second);
+        }
+        QStringList parts;
+        for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
+            if (it.value())
+                parts << outer + it.key();
+        }
+        if (parts.size() > 60)
+            return {}; // Nobody packs a mod like that
+        if (!parts.isEmpty()) {
+            QCollator byNumber;
+            byNumber.setNumericMode(true);
+            byNumber.setCaseSensitivity(Qt::CaseInsensitive);
+            std::sort(parts.begin(), parts.end(), byNumber);
+            return parts;
+        }
+        if (folders.size() != 1)
+            return {};
+        outer += folders.firstKey() + "/";
+    }
+    return {};
 }

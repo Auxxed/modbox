@@ -90,6 +90,9 @@ int main(int argc, char *argv[]) {
     if (engine.rootObjects().isEmpty())
         return 1;
 
+    if (!qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT"))
+        backend.checkForNewVersion();
+
     if (!link.isEmpty())
         QTimer::singleShot(150, &backend, [&backend, link] { backend.handleNxmLink(link); });
     QObject::connect(&server, &QLocalServer::newConnection, &backend, [&] {

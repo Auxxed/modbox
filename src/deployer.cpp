@@ -130,25 +130,6 @@ bool splitWindowsPaths(const QString &folder) {
     return true;
 }
 
-// What Skyrim, Fallout, Oblivion and Starfield read from their Data folder. Names in lower case.
-bool isDataFolder(const QString &name) {
-    static const QSet<QString> folders = {
-        "meshes", "textures", "scripts", "interface", "sound", "music", "strings", "seq", "grass",
-        "lodsettings", "shadersfx", "materials", "vis", "video", "skse", "f4se", "nvse", "obse", "fose", "sfse",
-        "netscriptframework", "source", "calientetools", "bodyslide", "nemesis_engine",
-        "pandora_behaviour_engine", "distantlod", "edit scripts", "lightplacer", "particlelights",
-    };
-    return folders.contains(name);
-}
-
-bool isPluginFile(const QString &name) {
-    return name.endsWith(".esp") || name.endsWith(".esm") || name.endsWith(".esl");
-}
-
-bool isDataFile(const QString &name) {
-    return isPluginFile(name) || name.endsWith(".bsa") || name.endsWith(".ba2");
-}
-
 // Many downloads put the mod in one more folder, such as "CoolMod-123-1-0/BepInEx/plugins/Cool.dll".
 // Takes that folder away when what is in it only makes sense one level up.
 void unwrap(const QString &folder, const GameEntry &game) {
@@ -1471,8 +1452,9 @@ bool Deployer::installFromPath(const GameEntry &game,
             return false;
     }
 
-    const QString baseName = metadataHint.name.isEmpty() ? srcInfo.completeBaseName() : metadataHint.name;
-    const QString modId = metadataHint.id.isEmpty() ? sanitizeModId(baseName) : sanitizeModId(metadataHint.id);
+    const QString baseName = metadataHint.name.isEmpty() ? nameFromPath(srcInfo) : metadataHint.name;
+    // Without the number after the last point, so that the next version of a folder replaces this one.
+    const QString modId = sanitizeModId(!metadataHint.id.isEmpty() ? metadataHint.id : metadataHint.name.isEmpty() ? srcInfo.completeBaseName() : baseName);
 
     // Unpack to one side first: a broken download can't damage a copy that works, and other
     // changes to the game don't have to wait for it.
@@ -1506,12 +1488,12 @@ bool Deployer::installFromPath(const GameEntry &game,
     // If the archive or directory is a FOMOD installer (non-interactive path such as CLI or pack import),
     // assemble it with the choices made before, or else the installer's own, so fomod/ and conflicting
     // option folders never land in the game.
-    QString fomodRoot;
     QJsonObject choices;
-    if (!FomodInstaller::findModuleConfig(unpacked, &fomodRoot).isEmpty()) {
-        FomodConfig fomodCfg;
-        if (!FomodInstaller::parse(unpacked, &fomodCfg, error))
-            return false;
+    FomodConfig fomodCfg;
+    const bool hasInstaller = !FomodInstaller::findModuleConfig(unpacked).isEmpty();
+    if (hasInstaller && !FomodInstaller::parse(unpacked, &fomodCfg, error))
+        return false;
+    if (hasInstaller || (game.loaderType == "CreationEngine" && FomodInstaller::partsOf(unpacked, &fomodCfg))) {
         const QString assembled = incoming.filePath("assembled");
         fomodCfg.fileState = fileStates(game, profileName, modId);
         const GameModState state = loadState(game.id);
@@ -1862,8 +1844,11 @@ void Deployer::recomputeConflicts(ProfileEntry *profile) {
         m.conflicts.clear();
         if (!m.enabled || m.id.startsWith(packSettingsPrefix())) // Settings replace a mod's defaults on purpose.
             continue;
+        QSet<QString> own; // It can hold one file twice, as "Textures/a.dds" and "textures/a.dds"
         for (const QString &f : m.files)
-            ownersByPath[f.toLower()].append(m.id);
+            own.insert(f.toLower());
+        for (const QString &f : std::as_const(own))
+            ownersByPath[f].append(m.id);
     }
     for (ModEntry &m : profile->mods) {
         if (!m.enabled)
@@ -2355,9 +2340,33 @@ static QString windows1252(const QString &name) {
     return out;
 }
 
-Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder) {
+// A plugin only works after the ones it is made for, so those move up to just before it.
+static QStringList mastersFirst(const QStringList &files, const QHash<QString, QString> &writtenOf, const QHash<QString, QStringList> &mastersOf) {
+    QHash<QString, QString> fileOf;
+    for (const QString &file : files)
+        fileOf.insert(writtenOf.value(file).toLower(), file);
+    QStringList sorted;
+    QSet<QString> seen; // Also ends a circle, which the game can't load in any order
+    const std::function<void(const QString &)> add = [&](const QString &file) {
+        if (seen.contains(file))
+            return;
+        seen.insert(file);
+        for (const QString &master : mastersOf.value(file)) {
+            if (const QString needed = fileOf.value(master); !needed.isEmpty())
+                add(needed);
+        }
+        sorted << file;
+    };
+    for (const QString &file : files)
+        add(file);
+    return sorted;
+}
+
+Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder, const QMap<QString, QString> &staged) {
     PluginsTxtPlan plan;
-    QStringList esms, esls, esps, esmFiles, espFiles;
+    QStringList esms, esls, esps;
+    QHash<QString, QString> writtenOf;
+    QHash<QString, QStringList> mastersOf;
     for (const QString &file : filesInOrder) { // Plugins live directly in Data/
         const QString name = file.section('/', 1), lower = name.toLower();
         if (!file.startsWith("Data/", Qt::CaseInsensitive) || name.contains('/') || !isPluginFile(lower) || isStockMaster(lower))
@@ -2365,15 +2374,16 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
         const QString written = windows1252(name);
         if (written.isEmpty())
             plan.notice = tr("The game can't load %1, because its name has letters that the game's list of mods can't hold.").arg(name);
-        else
-            (lower.endsWith(".esm") ? esms : lower.endsWith(".esl") ? esls : esps) << written;
-        (lower.endsWith(".esm") ? esmFiles : espFiles) << file;
+        (lower.endsWith(".esm") ? esms : lower.endsWith(".esl") ? esls : esps) << file;
+        writtenOf.insert(file, written);
+        for (const QString &master : staged.contains(file) ? pluginMasters(staged.value(file)) : QStringList())
+            mastersOf[file] << master.toLower();
     }
+    const QStringList files = mastersFirst(esms + esls + esps, writtenOf, mastersOf);
     static const QSet<QString> sortedByDate = {"FalloutNV", "Fallout3", "Oblivion"};
     if (sortedByDate.contains(bethesdaFolder(game, nullptr)))
-        plan.byDate = esmFiles + espFiles;
-    const QStringList modPlugins = esms + esls + esps;
-    if (modPlugins.isEmpty())
+        plan.byDate = files;
+    if (std::all_of(files.cbegin(), files.cend(), [&](const QString &file) { return writtenOf.value(file).isEmpty(); }))
         return plan;
 
     bool usesAsterisk = true;
@@ -2399,7 +2409,12 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
         lineOf.insert(pluginOf(plan.lines[i]), i);
     int last = -1;
     QSet<int> moved;
-    for (const QString &plugin : modPlugins) {
+    for (const QString &file : files) {
+        const QString plugin = writtenOf.value(file);
+        if (plugin.isEmpty())
+            continue;
+        for (const QString &master : mastersOf.value(file))
+            last = std::max(last, lineOf.value(master, -1)); // Perhaps a mod the player added by hand
         const QString wanted = usesAsterisk ? "*" + plugin : plugin;
         const int at = lineOf.value(plugin.toLower(), -1);
         const QString before = at < 0 ? QString() : plan.lines[at].trimmed();
@@ -2418,6 +2433,7 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
             }
             plan.lines << wanted + lineEnd;
             last = plan.lines.size() - 1;
+            lineOf.insert(plugin.toLower(), last);
         }
         plan.entries.append(entry);
         plan.hasChanges = true;
@@ -2700,9 +2716,9 @@ static QString mastersNotice(const GameEntry &game, const QStringList &files, co
     const QDir data(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, "Data"));
     QSet<QString> there;
     for (const QString &name : data.entryList({"*.esm", "*.esp", "*.esl"}, QDir::Files | QDir::System))
-        there.insert(name.toLower());
+        there.insert(windows1252(name).toLower());
     for (const QString &file : files)
-        there.insert(file.section('/', 1).toLower());
+        there.insert(windows1252(file.section('/', 1)).toLower());
     QStringList missing;
     for (const QString &file : files) {
         const QString name = file.section('/', 1);
@@ -2872,7 +2888,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         if (const QString problem = linkBalatroMods(game, plan.keys(), &record, &notices); !problem.isEmpty())
             return finish(false, problem);
     }
-    const PluginsTxtPlan pluginsPlan = game.loaderType == "CreationEngine" ? planCreationEnginePlugins(game, inModOrder) : PluginsTxtPlan{};
+    const PluginsTxtPlan pluginsPlan = game.loaderType == "CreationEngine" ? planCreationEnginePlugins(game, inModOrder, plan) : PluginsTxtPlan{};
     if (!pluginsPlan.error.isEmpty())
         return finish(false, pluginsPlan.error + "\n" + tr("The game was left alone."));
     const LooseFilesPlan loosePlan = game.loaderType == "CreationEngine" ? planLooseFiles(game, inModOrder) : LooseFilesPlan{};

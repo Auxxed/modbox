@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEventLoopLocker>
@@ -22,12 +23,14 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QUuid>
+#include <QVersionNumber>
 #include <algorithm>
 #include <memory>
 #include <utility>
 
 #include "configeditor.h"
 #include "logreader.h"
+#include "pluginfile.h"
 #include "protonbridge.h"
 
 // What people paste and drop: file:// links, ~/ and quotes around a path.
@@ -272,9 +275,13 @@ void Backend::loadSettings() {
     QFile f(m_settingsPath);
     if (!f.open(QIODevice::ReadOnly))
         return;
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner); // Modbox 0.2.0 let everyone read the Nexus key in it
     const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
     m_autoPatchProton = obj.value("autoPatchProton").toBool(true);
     m_nexusApiKey = obj.value("nexusApiKey").toString();
+    m_lookForNewVersion = obj.value("lookForNewVersion").toBool(true);
+    m_newestVersion = obj.value("newestVersion").toString();
+    m_newestVersionChecked = obj.value("newestVersionChecked").toInteger();
 }
 
 void Backend::saveSettings() const {
@@ -286,6 +293,9 @@ void Backend::saveSettings() const {
     const QJsonObject obj = {
         {"autoPatchProton", m_autoPatchProton},
         {"nexusApiKey", m_nexusApiKey},
+        {"lookForNewVersion", m_lookForNewVersion},
+        {"newestVersion", m_newestVersion},
+        {"newestVersionChecked", m_newestVersionChecked},
     };
     // It holds the Nexus key, so nobody else on this computer gets to read it.
     out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
@@ -669,8 +679,11 @@ QString Backend::installedFolder(const QString &gameId, const QString &profile, 
 bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QString &path, const ModEntry &hint, bool remove, QString *error) {
     const GameEntry game = wanted; // wanted may live in the list that is refreshed below
     const QFileInfo fi(path);
-    const bool maybeFomod = (fi.isDir() && !FomodInstaller::findModuleConfig(path).isEmpty())
-                            || (fi.isFile() && FomodInstaller::archiveHasFomod(path));
+    const QStringList inside = fi.isFile() ? FomodInstaller::listArchive(path) : QStringList();
+    FomodConfig parts;
+    const bool inParts = game.loaderType == "CreationEngine"
+                         && (fi.isDir() ? FomodInstaller::partsOf(path, &parts) && !parts.steps.isEmpty() : modParts(inside).size() > 1);
+    const bool maybeFomod = (fi.isDir() ? !FomodInstaller::findModuleConfig(path).isEmpty() : FomodInstaller::hasFomod(inside)) || inParts;
     // An update keeps what was picked before. Adding the mod by hand asks again.
     const GameModState known = m_deployer.loadState(game.id);
     const ProfileEntry *pack = known.findProfile(profile);
@@ -1041,6 +1054,45 @@ void Backend::setAutoPatchProton(bool enabled) {
     m_autoPatchProton = enabled;
     saveSettings();
     emit settingsChanged();
+}
+
+QString Backend::newVersion() const {
+    const bool newer = QVersionNumber::fromString(m_newestVersion) > QVersionNumber::fromString(QStringLiteral(MODBOX_VERSION));
+    return m_lookForNewVersion && newer ? m_newestVersion : QString();
+}
+
+void Backend::setLookForNewVersion(bool enabled) {
+    if (m_lookForNewVersion == enabled)
+        return;
+    m_lookForNewVersion = enabled;
+    saveSettings();
+    emit settingsChanged();
+    checkForNewVersion();
+}
+
+void Backend::checkForNewVersion() {
+    const qint64 now = QDateTime::currentSecsSinceEpoch(), since = now - m_newestVersionChecked;
+    if (!m_lookForNewVersion || (since >= 0 && since < 24 * 60 * 60))
+        return;
+    QNetworkRequest req{QUrl(m_releaseUrl)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, now] {
+        reply->deleteLater();
+        static const QRegularExpression tag(QStringLiteral("^v(\\d{1,4}(?:\\.\\d{1,4}){1,3})$"));
+        const QRegularExpressionMatch m = tag.match(QJsonDocument::fromJson(reply->read(1024 * 1024)).object().value("tag_name").toString());
+        if (reply->error() != QNetworkReply::NoError || !m.hasMatch())
+            return; // Offline, perhaps. It tries again at the next start.
+        m_newestVersion = m.captured(1);
+        m_newestVersionChecked = now;
+        saveSettings();
+        emit settingsChanged();
+    });
+}
+
+void Backend::openNewVersionPage() {
+    QDesktopServices::openUrl(QUrl("https://github.com/Auxxed/modbox/releases/latest"));
 }
 
 void Backend::setNexusApiKey(const QString &typed) {
@@ -3346,7 +3398,8 @@ bool Backend::startFomodWizard(const GameEntry &game,
     }
 
     QString err;
-    if (!FomodInstaller::parse(extractDir, &session->config, &err)) {
+    const bool isParts = FomodInstaller::findModuleConfig(extractDir).isEmpty() && FomodInstaller::partsOf(extractDir, &session->config);
+    if (!isParts && !FomodInstaller::parse(extractDir, &session->config, &err)) {
         setStatus(err, true);
         if (error)
             *error = err;
@@ -3360,8 +3413,8 @@ bool Backend::startFomodWizard(const GameEntry &game,
         return false;
 
     // Start from what was picked for this mod the last time.
-    const QString baseName = hint.name.isEmpty() ? fi.completeBaseName() : hint.name;
-    const QString modId = Deployer::sanitizeModId(hint.id.isEmpty() ? baseName : hint.id);
+    const QString baseName = hint.name.isEmpty() ? Deployer::nameFromPath(fi) : hint.name;
+    const QString modId = Deployer::sanitizeModId(!hint.id.isEmpty() ? hint.id : hint.name.isEmpty() ? fi.completeBaseName() : hint.name);
     session->config.fileState = m_deployer.fileStates(game, profile, modId);
     const QString before = installedFolder(game.id, profile, modId);
     session->selections = FomodInstaller::applySavedChoices(session->config, before.isEmpty() ? QJsonObject() : FomodInstaller::savedChoices(before));
@@ -3437,7 +3490,7 @@ QVariantMap Backend::fomodState() const {
         }
         groupsList.append(QVariantMap{
             {"index", g},
-            {"name", group.name},
+            {"name", cfg.isParts ? tr("This mod comes in parts. Which ones do you want?") : group.name},
             {"type", group.type},
             {"typeHint", groupHint(group.type)},
             {"plugins", pluginsList},
@@ -3447,7 +3500,7 @@ QVariantMap Backend::fomodState() const {
     QString validationError;
     const bool valid = FomodInstaller::isStepValid(step, stepSel, &validationError);
     return QVariantMap{
-        {"moduleName", cfg.moduleName.isEmpty() ? QFileInfo(m_fomod->sourcePath).completeBaseName() : cfg.moduleName},
+        {"moduleName", cfg.moduleName.isEmpty() ? Deployer::nameFromPath(QFileInfo(m_fomod->sourcePath)) : cfg.moduleName},
         {"moduleImage", FomodInstaller::resolveImagePath(cfg, cfg.moduleImage)},
         {"gameTitle", m_fomod->game.title},
         {"stepIndex", cursor},
@@ -3555,9 +3608,9 @@ void Backend::confirmFomodInstall() {
 
     const QFileInfo srcFi(session->sourcePath);
     ModEntry hint = session->hint;
-    const QString fallbackName = srcFi.completeBaseName();
+    const QString fallbackName = Deployer::nameFromPath(srcFi);
     if (hint.id.isEmpty())
-        hint.id = Deployer::sanitizeModId(hint.name.isEmpty() ? fallbackName : hint.name);
+        hint.id = Deployer::sanitizeModId(hint.name.isEmpty() ? srcFi.completeBaseName() : hint.name);
     if (hint.name.isEmpty())
         hint.name = !session->config.moduleName.isEmpty() ? session->config.moduleName : fallbackName;
     if (hint.author.isEmpty() && !session->config.moduleAuthor.isEmpty())
@@ -3610,7 +3663,7 @@ void Backend::cancelFomodInstall() {
     std::unique_ptr<FomodSession> session = std::move(m_fomod);
     const QString name = !session->config.moduleName.isEmpty()
                              ? session->config.moduleName
-                             : QFileInfo(session->sourcePath).completeBaseName();
+                             : Deployer::nameFromPath(QFileInfo(session->sourcePath));
     if (session->removeSource)
         QFile::remove(session->sourcePath);
     emit fomodChanged();

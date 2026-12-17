@@ -970,11 +970,21 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             err << error << "\n";
             return 1;
         }
-        if (json)
+        if (json) {
             printJson(installed.toJson());
-        else
-            out << "Added " << shown(installed.name) << " (" << installed.files.size() << " files) to the pack " << prof
-                << ".\nRun modbox deploy \"" << game.title << "\" to put it into the game.\n";
+            return 0;
+        }
+        out << "Added " << shown(installed.name) << " (" << installed.files.size() << " files) to the pack " << prof << ".\n";
+        QStringList picked;
+        for (const QJsonValue &step : FomodInstaller::savedChoices(installed.stagingPath)) {
+            for (const QJsonValue &group : step.toObject()) {
+                for (const QJsonValue &option : group.toArray())
+                    picked << shown(option.toString());
+            }
+        }
+        if (!picked.isEmpty())
+            out << "It comes with options. These are used: " << picked.join(", ") << ". To pick others, add it in the Modbox window.\n";
+        out << "Run modbox deploy \"" << game.title << "\" to put it into the game.\n";
         return 0;
     }
 

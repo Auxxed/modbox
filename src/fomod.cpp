@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -16,6 +17,7 @@
 #include <algorithm>
 
 #include "deployer.h"
+#include "pluginfile.h"
 
 namespace {
 
@@ -435,34 +437,17 @@ QString FomodInstaller::findModuleConfig(const QString &extractDir, QString *roo
     return {};
 }
 
-bool FomodInstaller::archiveHasFomod(const QString &archivePath) {
+QStringList FomodInstaller::listArchive(const QString &archivePath) {
     const QFileInfo fi(archivePath);
-    if (!fi.isFile())
-        return false;
     const QString lower = fi.fileName().toLower();
-    const bool isArchive = lower.endsWith(".zip") || lower.endsWith(".7z") || lower.endsWith(".rar")
-                           || lower.endsWith(".tar.gz") || lower.endsWith(".tgz")
-                           || lower.endsWith(".tar.xz") || lower.endsWith(".tar.zst") || lower.endsWith(".tar");
-    if (!isArchive)
-        return false;
+    static const QStringList kinds = {".zip", ".7z", ".rar", ".tar.gz", ".tgz", ".tar.xz", ".tar.zst", ".tar"};
+    if (!fi.isFile() || std::none_of(kinds.cbegin(), kinds.cend(), [&](const QString &kind) { return lower.endsWith(kind); }))
+        return {};
 
-    auto listContainsFomod = [](const QByteArray &output) {
-        const QList<QByteArray> lines = output.split('\n');
-        for (QByteArray line : lines) {
-            line = line.trimmed().replace('\\', '/').toLower();
-            if (line.endsWith("fomod/moduleconfig.xml")) {
-                // Only allow at root or one wrapper folder down.
-                const QByteArray prefix = line.left(line.size() - qsizetype(sizeof("fomod/moduleconfig.xml") - 1));
-                if (prefix.isEmpty() || prefix.count('/') <= 1)
-                    return true;
-            }
-        }
-        return false;
-    };
-
-    auto runList = [&](const QString &program, const QStringList &args) -> std::pair<bool, QByteArray> {
+    const auto list = [&](const QString &program, const QStringList &args) {
+        QStringList files;
         if (QStandardPaths::findExecutable(program).isEmpty())
-            return {false, {}};
+            return files;
         QProcess proc;
         proc.setStandardInputFile(QProcess::nullDevice());
         proc.setStandardErrorFile(QProcess::nullDevice());
@@ -470,33 +455,76 @@ bool FomodInstaller::archiveHasFomod(const QString &archivePath) {
         if (!proc.waitForStarted(3000) || !proc.waitForFinished(10000)) {
             proc.kill();
             proc.waitForFinished();
-            return {false, {}};
+            return files;
         }
         if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0)
-            return {false, {}};
-        return {true, proc.readAllStandardOutput()};
-    };
-
-    const bool sevenZipFirst = lower.endsWith(".7z") || lower.endsWith(".rar");
-    auto [ok, out] = sevenZipFirst
-                         ? runList(QStringLiteral("7z"), {"l", "-ba", "-slt", archivePath})
-                         : runList(QStringLiteral("bsdtar"), {"-tf", archivePath});
-    if (!ok) {
-        std::tie(ok, out) = sevenZipFirst
-                                ? runList(QStringLiteral("bsdtar"), {"-tf", archivePath})
-                                : runList(QStringLiteral("unzip"), {"-Z1", archivePath});
-    }
-    if (!ok)
-        return false;
-    // Handle `7z l -ba -slt` ("Path = fomod/ModuleConfig.xml") as well as plain line listings.
-    if (out.contains("Path = ")) {
-        for (const QByteArray &raw : out.split('\n')) {
-            if (raw.startsWith("Path = ") && listContainsFomod(raw.mid(7)))
-                return true;
+            return files;
+        const bool sevenZip = program == "7z"; // It writes "Path = fomod/ModuleConfig.xml" and more about each file
+        for (QString line : QString::fromUtf8(proc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
+            if (!sevenZip || line.startsWith("Path = "))
+                files << normalizeRelPath(line.mid(sevenZip ? 7 : line.startsWith("./") ? 2 : 0));
         }
+        return files;
+    };
+    const QStringList sevenZip{"l", "-ba", "-slt", archivePath}, tar{"-tf", archivePath};
+    const bool sevenZipFirst = lower.endsWith(".7z") || lower.endsWith(".rar");
+    const QStringList files = sevenZipFirst ? list("7z", sevenZip) : list("bsdtar", tar);
+    if (!files.isEmpty())
+        return files;
+    return sevenZipFirst ? list("bsdtar", tar) : list("unzip", {"-Z1", archivePath});
+}
+
+bool FomodInstaller::hasFomod(const QStringList &files) {
+    return std::any_of(files.cbegin(), files.cend(), [](const QString &file) {
+        return file.count('/') <= 2 && ("/" + file).endsWith("/fomod/moduleconfig.xml", Qt::CaseInsensitive);
+    });
+}
+
+bool FomodInstaller::partsOf(const QString &folder, FomodConfig *out) {
+    QStringList files;
+    const QDir root(folder);
+    for (QDirIterator it(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();)
+        files << root.relativeFilePath(it.next());
+    const QStringList parts = modParts(files);
+    if (parts.isEmpty())
         return false;
+    *out = FomodConfig{};
+    out->rootDir = QDir::cleanPath(folder);
+
+    // What is next to the parts stays with the mod, whatever is picked.
+    const QString outer = parts.first().contains('/') ? parts.first().section('/', 0, 0) : QString();
+    for (const QString &level : outer.isEmpty() ? QStringList{""} : QStringList{"", outer + "/"}) {
+        for (const QFileInfo &entry : QDir(folder + "/" + level).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+            const QString path = level + entry.fileName(), name = entry.fileName().toLower();
+            if (path != outer && name != "fomod" && name != "__macosx" && !parts.contains(path))
+                out->requiredFiles.append({path, entry.fileName(), entry.isDir(), 0});
+        }
     }
-    return listContainsFomod(out);
+    if (parts.size() == 1) {
+        out->requiredFiles.append({parts.first(), QString(), true, 1});
+        return true;
+    }
+
+    static const QRegularExpression main(QStringLiteral("^0+\\b|\\b(?:core|main|base|required)\\b"), QRegularExpression::CaseInsensitiveOption);
+    out->isParts = true;
+    FomodGroup group{QStringLiteral("parts"), QStringLiteral("SelectAtLeastOne"), {}}; // Not shown, so it is the same in every language
+    int picked = -1;
+    for (const QString &part : parts) {
+        const QStringList inside = files.filter(QRegularExpression("^" + QRegularExpression::escape(part + "/")));
+        FomodPlugin option;
+        option.name = Deployer::plainText(part.section('/', -1), 100);
+        option.files = {{part, QString(), true, int(group.plugins.size()) + 1}};
+        QStringList shown;
+        for (const QString &file : inside.mid(0, 12))
+            shown << Deployer::plainText(file.mid(part.size() + 1), 100);
+        option.description = shown.join('\n') + (inside.size() > shown.size() ? "\n(+" + QString::number(inside.size() - shown.size()) + ")" : QString());
+        if (picked < 0 && main.match(option.name).hasMatch())
+            picked = group.plugins.size();
+        group.plugins.append(option);
+    }
+    group.plugins[std::max(picked, 0)].type = QStringLiteral("Recommended");
+    out->steps.append({QString(), {}, {group}});
+    return true;
 }
 
 bool FomodInstaller::parse(const QString &extractDir, FomodConfig *out, QString *error) {

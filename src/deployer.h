@@ -114,6 +114,8 @@ public:
     static QString findUnrealPaksDir(const QString &installPath);
     static QString findUnrealWin64Dir(const QString &installPath);
     static QString sanitizeModId(const QString &raw);
+    // What a mod is called when nothing else says so. A folder has no ending to take off: "Water 2.1" stays that.
+    static QString nameFromPath(const QFileInfo &path) { return path.isDir() ? path.fileName() : path.completeBaseName(); }
     // Text from a stranger as one plain line: no markup, control characters or more than maxLength.
     static QString plainText(const QString &text, int maxLength);
     // By its extension. Wide, so ask it only about files a mod brought or a pack lists as settings.
@@ -172,7 +174,7 @@ private:
         QStringList byDate; // Plugins in load order, for the games that sort them by the date of the file
         QString notice, error;
     };
-    static PluginsTxtPlan planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder);
+    static PluginsTxtPlan planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder, const QMap<QString, QString> &staged = {});
     static bool applyCreationEnginePlugins(const PluginsTxtPlan &plan, QString *error);
     static bool revertCreationEnginePlugins(const QJsonObject &record, QString *error);
     static bool revertPluginList(const QString &path, const QJsonObject &record, QString *error);
