@@ -1248,6 +1248,9 @@ QString GameDiscovery::loaderTypeFor(const QString &detected, const QString &slu
         return QStringLiteral("GDWeave");
     if (open && loader == "return-of-modding")
         return QStringLiteral("ReturnOfModding");
+    // Its mods on Thunderstore need UE4SS, before UE4SS is there to be found.
+    if ((open || detected == "UnrealPak") && loader == "shimloader")
+        return QStringLiteral("UE4SS");
     return detected;
 }
 

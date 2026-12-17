@@ -6248,6 +6248,45 @@ private slots:
         QCOMPARE(pages.urls, QStringList{"https://www.nexusmods.com/fallout4/mods/42147?tab=files"});
     }
 
+    void unrealModsLaidOutLikeTheGameKeepTheirPlaces() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("Palworld");
+        QVERIFY(write(game + "/Palworld.exe", "GAME") && write(game + "/Pal/Binaries/Win64/Palworld-Win64-Shipping.exe", "GAME")
+                && write(game + "/Pal/Content/Paks/Pal-Windows.pak", "PAK"));
+        GameEntry g;
+        g.id = "steam-1623730";
+        g.title = "Palworld";
+        g.installPath = game;
+        g.loaderType = "UE4SS";
+        // As BasesPlus comes from Thunderstore: a blueprint mod with a UE4SS script beside it.
+        const QString mod = dir.filePath("BasesPlus");
+        for (const char *f : {"Pal/Binaries/Win64/Mods/BasesPlus/Enabled.txt", "Pal/Binaries/Win64/Mods/BasesPlus/Scripts/main.lua",
+                              "Pal/Content/Paks/LogicMods/BasesPlus.modconfig.json", "Pal/Content/Paks/LogicMods/BasesPlus.pak", "icon.png",
+                              "manifest.json", "README.md"})
+            QVERIFY(write(mod + "/" + f, f));
+        Deployer deployer(dir.filePath("data"));
+        QString err;
+        ModEntry hint;
+        hint.id = "PalModders-BasesPlus";
+        QVERIFY2(deployer.installFromPath(g, "Default", mod, hint, nullptr, &err), qPrintable(err));
+        QVERIFY(deployer.deployProfile(g, "Default").ok);
+        QCOMPARE(read(game + "/Pal/Content/Paks/LogicMods/BasesPlus.pak"), QByteArray("Pal/Content/Paks/LogicMods/BasesPlus.pak"));
+        QVERIFY(QFileInfo(game + "/Pal/Content/Paks/LogicMods/BasesPlus.modconfig.json").isSymLink());
+        QCOMPARE(read(game + "/Pal/Binaries/Win64/ue4ss/Mods/BasesPlus/Scripts/main.lua"), QByteArray("Pal/Binaries/Win64/Mods/BasesPlus/Scripts/main.lua"));
+        QVERIFY(QFileInfo(game + "/Pal/Binaries/Win64/ue4ss/Mods/BasesPlus/Enabled.txt").isSymLink());
+        QVERIFY(!QFileInfo::exists(game + "/Pal/Content/Paks/~mods"));
+        QVERIFY(!QFileInfo::exists(game + "/icon.png"));
+        QVERIFY(deployer.undeploy(g, false).ok);
+        QVERIFY(!QFileInfo::exists(game + "/Pal/Content/Paks/LogicMods/BasesPlus.pak"));
+
+        // With an older UE4SS beside the game's program, its scripts go to Mods there.
+        QVERIFY(write(game + "/Pal/Binaries/Win64/UE4SS.dll", "UE4SS 2"));
+        QVERIFY(deployer.deployProfile(g, "Default").ok);
+        QVERIFY(QFileInfo(game + "/Pal/Binaries/Win64/Mods/BasesPlus/Scripts/main.lua").isSymLink());
+        QVERIFY(deployer.undeploy(g, false).ok);
+        QCOMPARE(read(game + "/Pal/Binaries/Win64/UE4SS.dll"), QByteArray("UE4SS 2"));
+    }
+
     void hadesTwoModsGoWhereReturnOfModdingLooks() {
         QTemporaryDir dir;
         GameEntry game = customGame(dir.filePath("Hades II"), "ReturnOfModding");

@@ -1393,6 +1393,46 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    // A mod laid out like the game itself, such as Pal/Content/Paks/LogicMods/X.pak with
+    // Pal/Binaries/Win64/Mods/X/Scripts/main.lua: every file goes where it says. Its UE4SS part goes
+    // into ue4ss/Mods, where UE4SS 3 and newer look, unless an older UE4SS sits beside the game's program.
+    if (!unrealWin64.isEmpty() && !unrealPaks.isEmpty()) {
+        const QString project = unrealPaks.left(unrealPaks.size() - QStringLiteral("/Content/Paks").size());
+        auto inGame = [&](const QString &f) -> QString {
+            if (f.startsWith(project + "/", Qt::CaseInsensitive))
+                return f.mid(project.size() + 1);
+            if (f.startsWith("Content/Paks/", Qt::CaseInsensitive) || f.startsWith("Binaries/Win64/", Qt::CaseInsensitive))
+                return f;
+            return {};
+        };
+        const bool gameLayout = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) {
+            const QString rel = inGame(f);
+            return rel.startsWith("Content/", Qt::CaseInsensitive) || rel.startsWith("Binaries/", Qt::CaseInsensitive);
+        });
+        if (gameLayout) {
+            const QFileInfo oldUe4ss(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, unrealWin64 + "/UE4SS.dll"));
+            const bool besideProgram = oldUe4ss.isFile() && !oldUe4ss.isSymLink()
+                                       && !QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, unrealWin64 + "/ue4ss")).isDir();
+            bool scripts = false;
+            for (const QString &f : stagedFiles) {
+                const QString rel = inGame(f);
+                if (rel.isEmpty() || isMetadataBoilerplateFile(f))
+                    continue;
+                if (rel.startsWith("Binaries/Win64/Mods/", Qt::CaseInsensitive)) {
+                    scripts = true;
+                    map.insert(f, unrealWin64 + (besideProgram ? "/Mods/" : "/ue4ss/Mods/") + rel.mid(20));
+                } else if (rel.startsWith("Binaries/Win64/", Qt::CaseInsensitive)) {
+                    map.insert(f, unrealWin64 + "/" + rel.mid(15));
+                } else {
+                    map.insert(f, project + "/" + rel);
+                }
+            }
+            if (detectedKindOut)
+                *detectedKindOut = scripts ? QStringLiteral("ue4ss") : QStringLiteral("unreal_pak");
+            return map;
+        }
+    }
+
     // Check for Unreal .pak / .utoc / .ucas files.
     bool hasPak = false;
     bool hasUe4ssLua = false;
