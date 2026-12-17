@@ -2954,6 +2954,38 @@ private slots:
         QCOMPARE(QDir(game).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 2);
     }
 
+    void getModsShowsMoreOnRequest() {
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 1));
+        const auto restoreProxy = qScopeGuard([] { QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy); });
+        QTemporaryDir dir;
+        QJsonArray catalog;
+        for (int i = 0; i < 200; ++i) {
+            catalog.append(QJsonObject{{"name", QString("Mod%1").arg(i)}, {"full_name", QString("Me-Mod%1").arg(i)}, {"owner", "Me"},
+                                       {"versions", QJsonArray{QJsonObject{{"version_number", "1.0.0"}, {"dependencies", QJsonArray{}},
+                                                                           {"download_url", "http://127.0.0.1:1/x"}, {"downloads", 1000 - i}}}}});
+        }
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"), QJsonDocument(catalog).toJson()));
+        QVERIFY(QDir().mkpath(dir.filePath("games/Alpha")));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("games/Alpha"), "BepInEx", "alpha", "", ""));
+        backend.selectGameById("custom-alpha");
+        backend.refreshStore(false);
+        QCOMPARE(backend.storePackages().size(), 80);
+        QCOMPARE(backend.storeMore(), 120);
+        backend.showMoreStore();
+        QCOMPARE(backend.storePackages().size(), 160);
+        QCOMPARE(backend.storePackages().value(100).toMap().value("name").toString(), QString("Mod100"));
+        backend.showMoreStore();
+        QCOMPARE(backend.storePackages().size(), 200);
+        QCOMPARE(backend.storeMore(), 0);
+        // A new search starts at the top again.
+        backend.setStoreQuery("Mod1");
+        QCOMPARE(backend.storePackages().size(), 80);
+        QCOMPARE(backend.storeMore(), 111 - 80);
+    }
+
     void staleCatalogErrorDoesNotWipeSelectedGame() {
         QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 1));
         const auto restoreProxy = qScopeGuard([] { QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy); });

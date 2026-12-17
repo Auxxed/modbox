@@ -55,6 +55,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList loaderLogs READ loaderLogs NOTIFY profileStateChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
+    Q_PROPERTY(int storeMore READ storeMore NOTIFY storeChanged) // Matches not in the list yet
     Q_PROPERTY(QString linkedCommunity READ linkedCommunity NOTIFY linkedCommunityChanged)
     Q_PROPERTY(QString storeSource READ storeSource WRITE setStoreSource NOTIFY storeChanged)
     Q_PROPERTY(QString storeQuery READ storeQuery WRITE setStoreQuery NOTIFY storeChanged)
@@ -137,6 +138,8 @@ public:
     Q_INVOKABLE void copyModList();
 
     QVariantList storePackages() const;
+    int storeMore() const;
+    Q_INVOKABLE void showMoreStore();
     // The Thunderstore community linked to this game by hand, or "" when Modbox matched it.
     QString linkedCommunity() const;
     QString storeSource() const { return m_storeSource; }
@@ -358,6 +361,7 @@ private:
     QString m_storeSource = QStringLiteral("thunderstore");
     QString m_storeQuery;
     QString m_storeSort = QStringLiteral("downloads");
+    int m_storeLimit = 80; // How many of the matches the list shows
     bool m_storeLoading = false;
     bool m_storeUnavailable = false;
     QString m_storeUnavailableReason;

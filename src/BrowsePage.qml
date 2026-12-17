@@ -172,6 +172,19 @@ Item {
                 onFirstChanged: positionViewAtBeginning()
                 model: packages.length
 
+                footer: Item {
+                    width: storeList.width
+                    height: moreButton.visible ? moreButton.implicitHeight + 16 : 0
+                    AccentButton {
+                        id: moreButton
+                        objectName: "showMoreButton"
+                        anchors.centerIn: parent
+                        visible: backend.storeMore > 0
+                        text: qsTr("Show more (%1 left)").arg(backend.storeMore)
+                        onClicked: backend.showMoreStore()
+                    }
+                }
+
                 delegate: ListRow {
                     id: storeRow
                     required property int index

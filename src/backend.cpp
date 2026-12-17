@@ -495,8 +495,9 @@ bool Backend::loaderReady(const GameEntry &game) const {
     const GameEntry *g = &game;
 
     const bool vanilla = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0;
+    // Play with Mods writes Proton's settings again when it puts the mods back after Play Original.
     const bool protonOk = vanilla || !m_protonReport.prefixExists || m_protonReport.effectiveOverrides.isEmpty()
-                          || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired;
+                          || m_protonReport.prefixPatched || m_protonReport.steamLaunchWired || m_autoPatchProton;
     auto hasLoaderInProfile = [&]() {
         return std::any_of(m_currentState.profiles.cbegin(), m_currentState.profiles.cend(), [&](const ProfileEntry &p) {
             return (vanilla || p.name == m_currentState.activeProfile) && profileHasLoader(p, g->loaderType);
@@ -965,7 +966,7 @@ QVariantList Backend::storePackages() const {
 
     const QList<StorePackage> filtered = StoreClient::filterAndSort(m_rawCatalog, m_storeQuery, m_storeSort);
     QVariantList out;
-    const int limit = std::min<int>(filtered.size(), 80);
+    const int limit = std::min<int>(filtered.size(), m_storeLimit);
     for (int i = 0; i < limit; ++i) {
         StorePackage pkg = filtered[i];
         const auto have = installed.constFind(pkg.fullName.toLower());
@@ -975,6 +976,15 @@ QVariantList Backend::storePackages() const {
         out.append(map);
     }
     return out;
+}
+
+int Backend::storeMore() const {
+    return std::max<int>(0, int(StoreClient::filterAndSort(m_rawCatalog, m_storeQuery, m_storeSort).size()) - m_storeLimit);
+}
+
+void Backend::showMoreStore() {
+    m_storeLimit += 80;
+    emit storeChanged();
 }
 
 // Short names to pick from: "BepInEx.cfg", or "SomeMod/settings.ini" inside the config folder.
@@ -1051,6 +1061,7 @@ void Backend::setStoreQuery(const QString &query) {
     if (m_storeQuery == query)
         return;
     m_storeQuery = query;
+    m_storeLimit = 80;
     emit storeChanged();
     if (m_storeSource == "nexus")
         m_nexusSearchTimer.start(); // Nexus searches itself, so wait until the typing stops
@@ -1060,6 +1071,7 @@ void Backend::setStoreSort(const QString &sort) {
     if (m_storeSort == sort)
         return;
     m_storeSort = sort;
+    m_storeLimit = 80;
     emit storeChanged();
     if (m_storeSource == "nexus")
         m_nexusSearchTimer.start();
@@ -1300,6 +1312,7 @@ void Backend::reloadCurrentGameState() {
     if (const QString id = g ? g->id : QString(); id != m_storeGameId) {
         m_storeGameId = id;
         m_storeQuery.clear();
+        m_storeLimit = 80;
         clearStore();
     }
     if (!g) {
