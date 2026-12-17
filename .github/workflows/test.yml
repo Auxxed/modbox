@@ -20,7 +20,7 @@ jobs:
       - name: Install build & Qt 6 test dependencies
         run: >
           pacman -Syu --noconfirm --needed
-          git base-devel cmake
+          git base-devel cmake python
           qt6-base qt6-declarative qt6-wayland qt6-svg
           libarchive sqlite ttf-dejavu
 
@@ -54,7 +54,7 @@ jobs:
           # GitHub's own mirror; the public one can take half an hour.
           sed -i 's|http://[a-z.]*ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|' /etc/apt/sources.list.d/ubuntu.sources
           apt-get update
-          apt-get install -y git build-essential cmake ninja-build fonts-dejavu-core file \
+          apt-get install -y git build-essential cmake ninja-build python3 fonts-dejavu-core file \
             qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-svg-plugins \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-dialogs qml6-module-qtquick-templates qml6-module-qtquick-window \

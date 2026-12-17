@@ -34,6 +34,8 @@ add_dependencies(modbox_tests modbox)
 target_compile_definitions(modbox_tests PRIVATE MODBOX_BINARY="$<TARGET_FILE:modbox>")
 add_test(NAME modbox_tests COMMAND modbox_tests)
 set_tests_properties(modbox_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+# A Lutris slug is pasted into a command that sh -c runs. lutrisLaunchCommand() is the builder.
+add_test(NAME lutris_commands COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/check_lutris_launch.py)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

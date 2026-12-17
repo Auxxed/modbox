@@ -38,6 +38,9 @@ public:
     static QList<GameEntry> scanHeroic(const QString &installedJsonPath);
     static QList<GameEntry> scanEpic(const QString &installationsPath);
     static QList<GameEntry> scanLutris(const QString &dbPath, const QString &home = QDir::homePath());
+    // A shell command that asks Lutris to start this game, or "" when slug (or the Flatpak id)
+    // is not a single token. The command is run with sh -c, so anything else would be more commands.
+    static QString lutrisLaunchCommand(const QString &flatpakId, const QString &slug);
     static QList<GameEntry> loadCustomGames(const QString &customGamesJson);
     static bool saveCustomGames(const QString &customGamesJson, const QList<GameEntry> &games);
 
