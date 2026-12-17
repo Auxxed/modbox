@@ -40,6 +40,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-16">
+      <description>
+        <p>Installs collections from Nexus Mods, with a free account too, and sorts your load order with the rules of LOOT. Adds support for Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077, not yet tried with the real games. Modbox now also comes as one file that runs on Ubuntu, Fedora, SteamOS and other Linux systems.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-16">
       <description>
         <p>For Skyrim, Fallout, Oblivion and Starfield: patches now always load after the mod they are for, mods that come in parts ask which ones you want, and mods for menus and for the settings menu of Fallout 4 end up in the right folder. Modbox also tells you when there is a new version of it.</p>

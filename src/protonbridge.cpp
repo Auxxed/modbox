@@ -31,6 +31,7 @@ const QHash<QString, QString> &knownInjectorDlls() {
         {"d3d9.dll", "d3d9=n,b"},
         {"opengl32.dll", "opengl32=n,b"},
         {"winmm.dll", "winmm=n,b"},
+        {"dwrite.dll", "dwrite=n,b"},
     };
     return map;
 }
@@ -296,13 +297,19 @@ QStringList ProtonBridge::detectDllOverridesFromFiles(const QStringList &relativ
             found.insert(QStringLiteral("winmm=n,b"));
         if (rel.contains("ue4ss", Qt::CaseInsensitive) || base == "ue4ss-settings.ini")
             found.insert(QStringLiteral("dwmapi=n,b"));
+        if (rel.startsWith("red4ext/", Qt::CaseInsensitive) || rel.contains("cyber_engine_tweaks", Qt::CaseInsensitive)) {
+            found.insert(QStringLiteral("winmm=n,b"));
+            found.insert(QStringLiteral("version=n,b"));
+        }
     }
 
     if (found.isEmpty()) {
         if (loaderType == "BepInEx")
             found.insert(QStringLiteral("winhttp=n,b"));
-        else if (loaderType == "MelonLoader")
+        else if (loaderType == "MelonLoader") {
             found.insert(QStringLiteral("version=n,b"));
+            found.insert(QStringLiteral("winhttp=n,b"));
+        }
         else if (loaderType == "GDWeave")
             found.insert(QStringLiteral("winmm=n,b"));
         else if (loaderType == "UE4SS")
@@ -448,7 +455,8 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
         } else if (game.loaderType == "Lovely") {
             hasOnDiskLoader = ownLoader("winmm.dll") || ownLoader("version.dll");
         } else if (game.loaderType == "MelonLoader") {
-            hasOnDiskLoader = ownLoader("version.dll") && QFileInfo(game.installPath + "/MelonLoader").isDir();
+            hasOnDiskLoader = (ownLoader("version.dll") || (ownLoader("winhttp.dll") && !ownLoader("doorstop_config.ini")))
+                              && QFileInfo(game.installPath + "/MelonLoader").isDir();
         } else if (game.loaderType == "GDWeave") {
             hasOnDiskLoader = ownLoader("winmm.dll") && QFileInfo(game.installPath + "/GDWeave").isDir();
         } else if (game.loaderType == "UE4SS") {

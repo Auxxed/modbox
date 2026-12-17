@@ -204,11 +204,11 @@ QString StoreClient::loaderFamily(const QString &fullName) {
 
     const QString name = fullName.mid(fullName.indexOf('-') + 1).toLower();
     // Plugins and helpers carry the loader's name too, so only its own packages count.
-    if (name.startsWith("bepinexpack") || name == "bepinex")
+    if (name.startsWith("bepinexpack") || name == "bepinex" || name == "bepisloader")
         return QStringLiteral("bepinex");
     if (name == "unreal_shimloader" || name == "ue4ss" || name == "re-ue4ss")
         return QStringLiteral("ue4ss");
-    static const QSet<QString> exact = {"lovely", "steamodded", "melonloader", "gdweave", "northstar", "hell2modding"};
+    static const QSet<QString> exact = {"lovely", "steamodded", "melonloader", "gdweave", "northstar", "hell2modding", "smapi"};
     return exact.contains(name) ? name : QString();
 }
 
@@ -221,10 +221,12 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
             return path.endsWith('/') ? file.startsWith(path, Qt::CaseInsensitive) : file.compare(path, Qt::CaseInsensitive) == 0;
         });
     };
-    if (has(QLatin1StringView("version.dll")) && has(QLatin1StringView("MelonLoader/")))
+    if ((has(QLatin1StringView("version.dll")) || has(QLatin1StringView("winhttp.dll"))) && has(QLatin1StringView("MelonLoader/")))
         return QStringLiteral("melonloader");
     if (has(QLatin1StringView("winmm.dll")) && has(QLatin1StringView("GDWeave/")))
         return QStringLiteral("gdweave");
+    if (has(QLatin1StringView("StardewModdingAPI.dll")))
+        return QStringLiteral("smapi");
     if ((has(QLatin1StringView("winhttp.dll")) || has(QLatin1StringView("libdoorstop.so"))) && has(QLatin1StringView("BepInEx/core/")))
         return QStringLiteral("bepinex");
     return {};
@@ -232,7 +234,7 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
 
 bool StoreClient::isSupportedLoader(const QString &family) {
     return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss"
-        || family == "melonloader" || family == "gdweave";
+        || family == "melonloader" || family == "gdweave" || family == "smapi";
 }
 
 QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {
@@ -329,6 +331,18 @@ StorePackage StoreClient::gdWeavePackage() {
     pkg.description = QStringLiteral("Godot mod loader installed by Modbox");
     pkg.latestVersion = QStringLiteral("2.0.14");
     pkg.downloadUrl = QStringLiteral("https://github.com/NotNite/GDWeave/releases/download/v%1/GDWeave.zip").arg(pkg.latestVersion);
+    return pkg;
+}
+
+StorePackage StoreClient::smapiPackage() {
+    StorePackage pkg;
+    pkg.owner = QStringLiteral("Pathoschild");
+    pkg.name = QStringLiteral("SMAPI");
+    pkg.fullName = QStringLiteral("Pathoschild-SMAPI");
+    pkg.source = QStringLiteral("url");
+    pkg.description = QStringLiteral("Stardew Valley mod loader installed by Modbox");
+    pkg.latestVersion = QStringLiteral("4.5.2");
+    pkg.downloadUrl = QStringLiteral("https://github.com/Pathoschild/SMAPI/releases/download/%1/SMAPI-%1-installer.zip").arg(pkg.latestVersion);
     return pkg;
 }
 

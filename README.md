@@ -11,6 +11,8 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 - **Sets up mods in one click.** Modbox works out which mod loader a game needs, downloads it, puts it in the right place and tells Proton to load it. If something is missing, it says what.
 - **Finds your games** in Steam, Heroic, Lutris, Omakade and the Epic Games Launcher for Linux. You can add any other game folder by hand.
 - **Gets mods from Thunderstore and Nexus Mods.** Search either one under **Get Mods**. Mods from Thunderstore come with everything they depend on. With a free Nexus API key, downloads from Nexus land in Modbox too. You can also drop a downloaded `.zip`, `.7z`, `.rar`, `.pak` or `.dll` onto the window.
+- **Installs collections from Nexus Mods** into a pack of their own. With a paid Nexus account the downloads run by themselves. With a free one, Modbox opens each mod's page and you click **Slow Download** there. You can pause and go on another day.
+- **Sorts your load order** with the rules of LOOT for Skyrim, Fallout, Oblivion and Starfield, and by what each mod needs in every other game. It also warns about mods that don't work together.
 - **Keeps mods up to date.** **Check updates** looks for newer versions of your mods, and you update them with a click. For mods from Nexus this needs your free Nexus API key, and it only offers a file that Nexus says replaces yours.
 - **Shows which mods clash.** When two mods change the same file, both say so. Click it to see the files and pick the mod that wins. If a mod needs another one that is turned off, **Turn on** is right next to it.
 - **Asks when a mod comes with options** or in parts, such as picture quality or patches for other mods, and remembers what you picked for the next update.
@@ -28,10 +30,13 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 | Lovely and Steamodded | Balatro | Yes |
 | UE4SS and `.pak` mods | Unreal games such as Palworld | Yes |
 | `.esp`, `.esm` and loose files | Skyrim, Fallout 3, 4 and New Vegas, Oblivion, Starfield | New, see below |
+| SMAPI | Stardew Valley (Linux version) | New, see below |
+| `.pak` mods with a mod list | Baldur's Gate 3 | New, see below |
+| `.archive`, REDmod, Cyber Engine Tweaks | Cyberpunk 2077 | New, see below |
 | GDWeave | Webfishing | New, see below |
-| SMAPI, Mod Engine, Northstar and others | Stardew Valley, Elden Ring, Titanfall 2 | Not yet |
+| Mod Engine, Northstar and others | Elden Ring, Titanfall 2 | Not yet |
 
-**New, see below:** only Fallout 4 and New Vegas were tried with the real games so far, so please [report what happens](https://github.com/Auxxed/modbox/issues). In Skyrim, Fallout and Starfield, mods that need SKSE, F4SE or SFSE also need you to add that program and start the game through it. Webfishing also needs .NET 8 in its Proton folder. [How to do both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing).
+**New, see below:** of these, only Fallout 4 and New Vegas were tried with the real games. For the others, the files were checked but nobody has played with them yet, so please [report what happens](https://github.com/Auxxed/modbox/issues). In Skyrim, Fallout and Starfield, mods that need SKSE, F4SE or SFSE also need you to add that program and start the game through it. Webfishing also needs .NET 8 in its Proton folder. [How to do both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing), and [what to know about the other three](docs/TROUBLESHOOTING.md#stardew-valley-baldurs-gate-3-and-cyberpunk-2077).
 
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 
@@ -39,10 +44,16 @@ Some Unity games that run as a Linux version get the Linux BepInEx. Most other m
 
 ## Install
 
-Download `modbox-mod-manager-….pkg.tar.zst` from the [latest release](https://github.com/Auxxed/modbox/releases/latest) and install it:
+**Omarchy and Arch Linux:** download `modbox-mod-manager-….pkg.tar.zst` from the [latest release](https://github.com/Auxxed/modbox/releases/latest) and install it:
 
 ```bash
 sudo pacman -U ./modbox-mod-manager-*.pkg.tar.zst
+```
+
+**Ubuntu, Fedora, Mint, SteamOS and others:** download `Modbox-….AppImage` from the same page. It is one file that runs by itself on any 64-bit PC with a Linux from 2022 or later. The first start also adds Modbox to your app menu.
+
+```bash
+chmod +x Modbox-*.AppImage && ./Modbox-*.AppImage
 ```
 
 If there is no release yet, or you want the newest changes, build it yourself:

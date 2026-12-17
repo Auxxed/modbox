@@ -93,12 +93,13 @@ ApplicationWindow {
                 win.showOtherGames = true
             Qt.callLater(win.showSelectedGame)
         }
+        function onCollectionOffered(url) { collectionDialog.openWithUrl(url) }
     }
 
     // Single keys are typing in a text field, and rest while a question is open.
     readonly property bool typing: Boolean(activeFocusItem && "cursorPosition" in activeFocusItem)
                                    || addGameDialog.opened || newProfileDialog.opened || installModDialog.opened
-                                   || linkDialog.opened || fomodDialog.opened || modsPage.asking || browsePage.asking || settingsSharePage.asking
+                                   || linkDialog.opened || fomodDialog.opened || collectionDialog.opened || modsPage.asking || browsePage.asking || settingsSharePage.asking
     // Lists use the arrow keys themselves.
     readonly property bool inList: modsPage.keysInList || Boolean(activeFocusItem && "currentIndex" in activeFocusItem)
 
@@ -116,7 +117,7 @@ ApplicationWindow {
     Shortcut { sequence: "/"; enabled: !win.typing; onActivated: gameFilterField.forceActiveFocus() }
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: helpPopup.opened ? helpPopup.close() : helpPopup.open() }
     Shortcut { sequence: "Escape"; enabled: !(addGameDialog.opened || newProfileDialog.opened || installModDialog.opened
-                                              || linkDialog.opened || fomodDialog.opened || modsPage.asking || browsePage.asking || settingsSharePage.asking); onActivated: {
+                                              || linkDialog.opened || fomodDialog.opened || collectionDialog.opened || modsPage.asking || browsePage.asking || settingsSharePage.asking); onActivated: {
         if (helpPopup.opened) helpPopup.close()
         else if (win.typing || win.inList) win.contentItem.forceActiveFocus()
         else backend.clearStatus()
@@ -512,6 +513,7 @@ ApplicationWindow {
                         SettingsSharePage {
                             id: settingsSharePage
                             onOpenNewProfileDialog: newProfileDialog.open()
+                            onOpenCollection: url => collectionDialog.openWithUrl(url)
                         }
                     }
 
@@ -737,7 +739,7 @@ ApplicationWindow {
             Choice {
                 id: addLoaderBox
                 Layout.fillWidth: true
-                model: [qsTr("Find the mod loader for me"), "BepInEx", "MelonLoader", "GDWeave", "CreationEngine", "UnrealPak", "UE4SS", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator"]
+                model: [qsTr("Find the mod loader for me"), "BepInEx", "MelonLoader", "GDWeave", "SMAPI", "CreationEngine", "BG3", "UnrealPak", "UE4SS", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator"]
             }
             Field { id: addSlugField; Layout.fillWidth: true; placeholderText: qsTr("Thunderstore page name (optional)") }
             Field { id: addNexusField; Layout.fillWidth: true; placeholderText: qsTr("Nexus Mods page name (optional)") }
@@ -837,6 +839,13 @@ ApplicationWindow {
     FomodDialog {
         id: fomodDialog
         objectName: "fomodDialog"
+    }
+
+    // Dialog 6: what is in a collection on Nexus Mods
+    CollectionDialog {
+        id: collectionDialog
+        objectName: "collectionDialog"
+        onStarted: win.mode = 0
     }
 
     // Keyboard Shortcuts Overlay (?)

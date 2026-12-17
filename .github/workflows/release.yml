@@ -61,9 +61,12 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  appimage:
+    uses: ./.github/workflows/appimage.yml
+
   draft:
     name: Draft the GitHub release
-    needs: package
+    needs: [package, appimage]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,6 +76,11 @@ jobs:
           name: release
           path: dist
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-appimage
+          path: dist
+
       - name: Check the files and create the draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,8 +88,20 @@ jobs:
         run: |
           cd dist
           sha256sum --check SHA256SUMS
+          appimage="$(ls -- *.AppImage)"
+          sha256sum -- "$appimage" >> SHA256SUMS
           package="$(ls -- *.pkg.tar.zst)"
           {
+            echo "### Any Linux (Ubuntu, Fedora, SteamOS / Steam Deck, Mint, etc.)"
+            echo
+            echo "Download \`$appimage\`, make it executable, and run it:"
+            echo
+            echo '```bash'
+            echo "chmod +x ./$appimage && ./$appimage"
+            echo '```'
+            echo
+            echo "### Arch Linux / Omarchy"
+            echo
             echo "Download \`$package\`, then install it from the folder it is in:"
             echo
             echo '```bash'
@@ -92,4 +112,4 @@ jobs:
           } > ../notes.md
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "Modbox ${TAG#v}" --notes-file ../notes.md --generate-notes \
-            -- *.tar.gz PKGBUILD *.pkg.tar.zst SHA256SUMS
+            -- *.tar.gz PKGBUILD *.pkg.tar.zst *.AppImage SHA256SUMS

@@ -10,6 +10,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -34,7 +35,9 @@ QString inferType(const QString &value, const QString &hintLine) {
         return QStringLiteral("bool");
     }
     bool okDouble = false;
-    value.toDouble(&okDouble);
+    const double parsed = value.toDouble(&okDouble);
+    if (okDouble && !std::isfinite(parsed))
+        return QStringLiteral("string");
     if (okDouble || lowerHint.contains("int32") || lowerHint.contains("single") || lowerHint.contains("double"))
         return QStringLiteral("number");
     return QStringLiteral("string");

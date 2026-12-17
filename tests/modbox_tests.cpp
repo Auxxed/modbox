@@ -1,3 +1,4 @@
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
@@ -32,15 +33,19 @@
 #include <thread>
 #include <unistd.h>
 
+#include "appimage.h"
 #include "backend.h"
+#include "baldursgate.h"
 #include "configeditor.h"
 #include "deployer.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "loadorder.h"
 #include "logreader.h"
 #include "packsync.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
+#include "stardew.h"
 #include "storeclient.h"
 #include "theme.h"
 #include "translator.h"
@@ -488,6 +493,89 @@ QByteArray zipWithName(const QByteArray &name) {
 }
 
 } // namespace
+
+// Catches what would go to the browser.
+class OpenedPages : public QObject {
+    Q_OBJECT
+public:
+    QStringList urls;
+    OpenedPages() { QDesktopServices::setUrlHandler("https", this, "open"); }
+    ~OpenedPages() override { QDesktopServices::unsetUrlHandler("https"); }
+public slots:
+    void open(const QUrl &url) { urls << url.toString(QUrl::FullyEncoded); }
+};
+
+static GameEntry customGame(const QString &folder, const QString &loaderType) {
+    GameEntry game;
+    game.id = QStringLiteral("custom-game");
+    game.title = folder.section('/', -1);
+    game.installPath = folder;
+    game.loaderType = loaderType;
+    QDir().mkpath(folder);
+    return game;
+}
+
+// Every file in there with what is in it, and where a link leads.
+static QMap<QString, QByteArray> folderContents(const QString &folder) {
+    QMap<QString, QByteArray> all;
+    for (QDirIterator it(folder, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
+        const QFileInfo file = it.nextFileInfo();
+        all.insert(QDir(folder).relativeFilePath(file.filePath()), file.isSymLink() ? "-> " + file.symLinkTarget().toUtf8() : file.isFile() ? read(file.filePath()) : "/");
+    }
+    return all;
+}
+
+// A .pak of Baldur's Gate 3 with these files in it.
+static QByteArray bg3Pak(const QList<QPair<QString, QByteArray>> &files) {
+    QByteArray out(40, '\0');
+    QList<QPair<quint64, QByteArray>> placed;
+    for (const auto &f : files) {
+        placed.append({quint64(out.size()), f.second});
+        out.append(f.second);
+    }
+    const quint64 listOffset = quint64(out.size());
+    QByteArray rawList;
+    rawList.reserve(files.size() * 272);
+    for (int i = 0; i < files.size(); ++i) {
+        QByteArray entry(272, '\0');
+        const QByteArray nameUtf8 = files[i].first.toUtf8();
+        memcpy(entry.data(), nameUtf8.constData(), size_t(std::min<qsizetype>(nameUtf8.size(), 255)));
+        const quint64 off = placed[i].first;
+        qToLittleEndian<quint32>(quint32(off & 0xFFFFFFFFu), entry.data() + 256);
+        qToLittleEndian<quint16>(quint16((off >> 32) & 0xFFFFu), entry.data() + 260);
+        entry[262] = 0; // part
+        entry[263] = 0; // uncompressed
+        const quint32 sz = quint32(placed[i].second.size());
+        qToLittleEndian<quint32>(sz, entry.data() + 264);
+        qToLittleEndian<quint32>(sz, entry.data() + 268);
+        rawList.append(entry);
+    }
+    // LZ4 without anything repeated: the length, and then the list as it is.
+    QByteArray packed("\xF0");
+    qsizetype rest = rawList.size() - 15;
+    for (; rest >= 255; rest -= 255)
+        packed.append('\xFF');
+    packed.append(char(rest));
+    rawList.prepend(packed);
+    QByteArray listHdr(8, '\0');
+    qToLittleEndian<quint32>(quint32(files.size()), listHdr.data());
+    qToLittleEndian<quint32>(quint32(rawList.size()), listHdr.data() + 4);
+    out.append(listHdr);
+    out.append(rawList);
+
+    qToLittleEndian<quint32>(0x4B50534Cu, out.data()); // "LSPK"
+    qToLittleEndian<quint32>(18u, out.data() + 4);
+    qToLittleEndian<quint64>(listOffset, out.data() + 8);
+    qToLittleEndian<quint32>(quint32(8 + rawList.size()), out.data() + 16);
+    return out;
+}
+
+static QByteArray bg3Meta(const QString &name, const QString &id, const QString &needs = {}) {
+    return QString("<save><region id=\"Config\"><node id=\"root\"><children><node id=\"Dependencies\"><children>%3</children></node>"
+                   "<node id=\"ModuleInfo\"><attribute id=\"Folder\" value=\"%1\"/><attribute id=\"Name\" value=\"%1 & co\"/>"
+                   "<attribute id=\"UUID\" value=\"%2\"/></node></children></node></region></save>")
+        .arg(name, id, needs.isEmpty() ? QString() : "<node id=\"ModuleShortDesc\"><attribute id=\"UUID\" value=\"" + needs + "\"/></node>").toUtf8();
+}
 
 class ModboxTests : public QObject {
     Q_OBJECT
@@ -3489,20 +3577,45 @@ private slots:
         QCOMPARE(backend.unsupportedCommand(), "flatpak override --user --filesystem=" + dir.filePath("data") + " " + app);
     }
 
+    void gamesWithTheirOwnSupportCanBeSetUp() {
+        QTemporaryDir dir;
+        const QString steam = dir.filePath("steam");
+        struct Game { const char *id, *title, *file, *loader; };
+        const QList<Game> games{{"413150", "Stardew Valley", "StardewValley", "SMAPI"}, {"1086940", "Baldur's Gate 3", "bin/bg3.exe", "BG3"},
+                                {"1091500", "Cyberpunk 2077", "bin/x64/Cyberpunk2077.exe", "REDengine"}, {"489830", "Skyrim Special Edition", "SkyrimSE.exe", "CreationEngine"}};
+        QVERIFY(write(steam + "/steamapps/libraryfolders.vdf", "\"libraryfolders\"\n{\n\"0\"\n{\n\"path\" \"" + steam.toUtf8() + "\"\n}\n}\n"));
+        for (const Game &game : games) {
+            QVERIFY(write(steam + "/steamapps/common/" + game.title + "/" + game.file, "x"));
+            QVERIFY(write(steam + "/steamapps/appmanifest_" + game.id + ".acf", QByteArray("\"AppState\"\n{\n\"appid\" \"") + game.id + "\"\n\"name\" \"" + game.title
+                                                                                + "\"\n\"installdir\" \"" + game.title + "\"\n\"StateFlags\" \"4\"\n}\n"));
+        }
+        DiscoveryPaths paths;
+        paths.steamRoot = steam;
+        Backend backend(paths, dir.filePath("data"), true);
+        QCOMPARE(backend.games().size(), games.size());
+        for (const Game &game : games) {
+            backend.selectGameById(QStringLiteral("steam-") + game.id);
+            QCOMPARE(backend.currentGame().value("title").toString(), QString(game.title));
+            QCOMPARE(backend.currentGame().value("loaderType").toString(), QString(game.loader));
+            QVERIFY2(backend.currentGame().value("modsAvailable").toBool(), game.title);
+            QVERIFY2(backend.unsupportedReason().isEmpty() && backend.setupStep() != "unsupported", game.title);
+        }
+    }
+
     void unsupportedGamesSayWhatTheyNeed() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("Stardew/Stardew Valley.exe"), "x"));
+        QVERIFY(write(dir.filePath("Ring/eldenring.exe"), "x"));
         QVERIFY(write(dir.filePath("mod/thing.dll"), "x"));
         DiscoveryPaths paths;
         paths.customGamesJson = dir.filePath("custom.json");
         Backend backend(paths, dir.filePath("data"), true);
-        QVERIFY(backend.addCustomGame("Stardew Valley", dir.filePath("Stardew"), "", "", "stardewvalley", ""));
+        QVERIFY(backend.addCustomGame("Elden Ring", dir.filePath("Ring"), "", "", "eldenring", ""));
         QCOMPARE(backend.setupStep(), QString("unsupported"));
-        QVERIFY(backend.unsupportedReason().contains("SMAPI"));
+        QVERIFY(backend.unsupportedReason().contains("Mod Engine"));
         backend.runOneClickSetup();
         QVERIFY(backend.statusError() && !backend.busy());
         QVERIFY(backend.installLocalMod(dir.filePath("mod")));
-        QVERIFY2(backend.statusMessage().contains("SMAPI") && !backend.statusMessage().contains("ready"), qPrintable(backend.statusMessage()));
+        QVERIFY2(backend.statusMessage().contains("Mod Engine") && !backend.statusMessage().contains("ready"), qPrintable(backend.statusMessage()));
     }
 
     void handAddedLoadersDecideTheKind() {
@@ -5845,6 +5958,677 @@ private slots:
         QTRY_VERIFY(conflictDialog->property("opened").toBool());
         QVERIFY(QMetaObject::invokeMethod(conflictDialog, "close"));
         QTRY_VERIFY(!conflictDialog->property("opened").toBool());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void galeAndR2ModmanLoaderAndConfigFixesWork() {
+        QTemporaryDir dir;
+
+        // 1) MelonLoader v0.7+ using winhttp.dll proxy is detected everywhere.
+        const QString melonDir = dir.filePath("melon-winhttp");
+        QVERIFY(QDir().mkpath(melonDir + "/MelonLoader"));
+        QVERIFY(write(melonDir + "/winhttp.dll", "PROXY"));
+        QCOMPARE(GameDiscovery::detectLoaderType(melonDir, "Demo"), QString("MelonLoader"));
+        ModEntry melonMod;
+        melonMod.id = "custom-ml";
+        melonMod.files = {"winhttp.dll", "MelonLoader/Dependencies/Bootstrap.dll"};
+        QCOMPARE(StoreClient::loaderFamily(melonMod), QString("melonloader"));
+        GameEntry melonGame;
+        melonGame.id = "custom-ml-game";
+        melonGame.installPath = melonDir;
+        melonGame.loaderType = "MelonLoader";
+        melonGame.isProton = true;
+        const ProtonReport mlRep = ProtonBridge::inspect(melonGame, ProfileEntry{}, dir.filePath("data"));
+        QVERIFY(mlRep.effectiveOverrides.contains("winhttp=n,b"));
+
+        // 2) BepisLoader maps to bepinex family; dwrite.dll maps to dwrite=n,b.
+        QCOMPARE(StoreClient::loaderFamily(QString("Resonite-BepisLoader")), QString("bepinex"));
+        QCOMPARE(ProtonBridge::detectDllOverridesFromFiles({"bin/DWrite.dll"}, "Generic"), QStringList{"dwrite=n,b"});
+
+        // 3) .forceproton forces Proton mode even when an ELF executable sits in the folder.
+        const QString unityDir = dir.filePath("unity-forceproton");
+        QVERIFY(QDir().mkpath(unityDir + "/Game_Data"));
+        QVERIFY(write(unityDir + "/Game.x86_64", QByteArray("\x7f" "ELF\x02\x01\x01\x00", 8)));
+        QVERIFY(GameDiscovery::inspectUnity(unityDir).nativeLinux);
+        QVERIFY(write(unityDir + "/.forceproton", ""));
+        QVERIFY(!GameDiscovery::inspectUnity(unityDir).nativeLinux);
+
+        // 4) Infinite/NaN BepInEx config values stay safe strings instead of breaking numeric inputs.
+        const QString cfgPath = dir.filePath("inf.cfg");
+        QVERIFY(write(cfgPath,
+                      "[General]\n"
+                      "MaxRange = Infinity\n"
+                      "MinRange = -Infinity\n"
+                      "BadVal = NaN\n"
+                      "NormalVal = 3.5\n"));
+        const QList<ConfigField> fields = ConfigEditor::parseConfigFile(cfgPath);
+        QCOMPARE(fields.size(), 4);
+        QCOMPARE(fields[0].valueType, QString("string"));
+        QCOMPARE(fields[1].valueType, QString("string"));
+        QCOMPARE(fields[2].valueType, QString("string"));
+        QCOMPARE(fields[3].valueType, QString("number"));
+    }
+
+    void stardewValleyModsGoWhereSmapiLooks() {
+        QTemporaryDir dir;
+        const GameEntry game = customGame(dir.filePath("Stardew Valley"), "SMAPI");
+        const QString folder = game.installPath;
+        QVERIFY(write(folder + "/Stardew Valley.dll", "GAME"));
+        QVERIFY(write(folder + "/Content/Data/a.xnb", "GAMES OWN"));
+        QCOMPARE(GameDiscovery::detectLoaderType(folder, "Stardew Valley"), QString("SMAPI"));
+        Deployer deployer(dir.filePath("data"));
+
+        // Comments, a comma too many and a byte order mark: SMAPI takes all of it.
+        const QString patcher = dir.filePath("Content Patcher 2.4.0");
+        QVERIFY(write(patcher + "/ContentPatcher/manifest.json",
+                      "\xEF\xBB\xBF{ // a comment\n\"Name\": \"Content Patcher\", /* \"Name\": \"No\", */ \"Author\": \"A // B\",\n"
+                      "\"Version\": \"2.4.0\", \"uniqueId\": \"Pathoschild.ContentPatcher\",\n"
+                      "\"Dependencies\": [{\"UniqueID\": \"Some.Req\"}, {\"UniqueID\": \"Some.Opt\", \"IsRequired\": false},],\n}"));
+        ModEntry mod;
+        QVERIFY(deployer.installFromPath(game, "Default", patcher, {}, &mod));
+        QCOMPARE(mod.name, QString("Content Patcher"));
+        QCOMPARE(mod.author, QString("A // B"));
+        QCOMPARE(mod.version, QString("2.4.0"));
+        QCOMPARE(mod.provides, QStringList{"Pathoschild.ContentPatcher"});
+        QCOMPARE(mod.dependencies, QStringList{"Some.Req"});
+        const QString patcherId = mod.id;
+
+        // Two mods in one download, one of which needs the other, with a note next to them.
+        const QString pair = dir.filePath("Farm");
+        QVERIFY(write(pair + "/Farm/[CP] Farm/manifest.json", "{\"UniqueID\":\"Me.Farm.CP\",\"ContentPackFor\":{\"UniqueID\":\"pathoschild.contentpatcher\"}}"));
+        QVERIFY(write(pair + "/Farm/Farm Code/manifest.json", "{\"UniqueID\":\"Me.Farm\",\"Dependencies\":[{\"UniqueID\":\"Me.Farm.CP\"}]}"));
+        QVERIFY(write(pair + "/Farm/read this.txt", "HI"));
+        QVERIFY(deployer.installFromPath(game, "Default", pair, {}, &mod));
+        QCOMPARE(mod.dependencies, QStringList{"pathoschild.contentpatcher"});
+
+        // Without a folder of its own, and one that replaces the game's files.
+        QVERIFY(write(dir.filePath("Loose/manifest.json"), "{\"UniqueID\":\"Me.Loose\"}"));
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("Loose"), {}));
+        QVERIFY(write(dir.filePath("Old/Content/Data/a.xnb"), "NEW"));
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("Old"), {}));
+
+        // Alternative Textures asks for exactly these names.
+        const QString textures = dir.filePath("Barn");
+        QVERIFY(write(textures + "/[AT] Barn/manifest.json", "{\"UniqueID\":\"Me.Barn\",\"ContentPackFor\":{\"UniqueID\":\"PeacefulEnd.AlternativeTextures\"}}"));
+        QVERIFY(write(textures + "/[AT] Barn/textures/Big Barn/Texture_0.PNG", "PNG"));
+        QVERIFY(write(textures + "/[AT] Barn/textures/Big Barn/Notes.txt", "TXT"));
+        QVERIFY(deployer.installFromPath(game, "Default", textures, {}));
+
+        DeployResult res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QVERIFY2(res.notice.contains("needs SMAPI"), qPrintable(res.notice));
+        for (const char *file : {"ContentPatcher/manifest.json", "[CP] Farm/manifest.json", "Farm Code/manifest.json", "Loose/manifest.json",
+                                 "[AT] Barn/Textures/Big Barn/texture_0.png", "[AT] Barn/Textures/Big Barn/Notes.txt"})
+            QVERIFY2(QFileInfo::exists(folder + "/Mods/" + file), file);
+        QCOMPARE(read(folder + "/Content/Data/a.xnb"), QByteArray("NEW"));
+
+        // Mods that the player put there count too.
+        QVERIFY(write(folder + "/StardewModdingAPI.dll", "SMAPI"));
+        QVERIFY(write(folder + "/Mods/Own/manifest.json", "{\"UniqueID\":\"PeacefulEnd.AlternativeTextures\"}"));
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.notice.contains("Content Patcher needs Some.Req") && !res.notice.contains("Barn"), qPrintable(res.notice));
+
+        QStringList needing;
+        const QList<ModEntry> mods = deployer.loadState(game.id).findProfile("Default")->mods;
+        for (const ModEntry &m : mods) {
+            if (m.needs(*std::find_if(mods.cbegin(), mods.cend(), [&](const ModEntry &other) { return other.id == patcherId; })))
+                needing << m.name;
+        }
+        QCOMPARE(needing, QStringList{"Farm"});
+
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(read(folder + "/Content/Data/a.xnb"), QByteArray("GAMES OWN"));
+        QCOMPARE(QDir(folder + "/Mods").entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"Own"});
+    }
+
+    void smapiGoesInAndOutOfTheGame() {
+        QTemporaryDir dir;
+        const GameEntry game = customGame(dir.filePath("Stardew Valley"), "SMAPI");
+        const QString folder = game.installPath, installer = dir.filePath("installer"), payload = dir.filePath("payload");
+        QVERIFY(write(folder + "/StardewValley", "#!/bin/sh\necho game"));
+        QVERIFY(write(folder + "/Stardew Valley.deps.json", "LIST 1"));
+        for (const char *file : {"StardewModdingAPI", "StardewModdingAPI.dll", "StardewModdingAPI.runtimeconfig.json", "smapi-internal/config.json",
+                                 "Mods/ConsoleCommands/manifest.json"})
+            QVERIFY(write(payload + "/" + file, QByteArray("S1 ") + file));
+        QVERIFY(write(payload + "/unix-launcher.sh", "#!/bin/sh\necho smapi"));
+        const auto pack = [&](const QString &version) {
+            const QString top = installer + "/SMAPI " + version + " installer/internal/linux";
+            QDir(installer).removeRecursively();
+            QFile::remove(dir.filePath("smapi.zip"));
+            return QDir().mkpath(top) && QProcess::execute("bsdtar", {"--format", "zip", "-cf", top + "/install.dat", "-C", payload, "."}) == 0
+                   && QProcess::execute("bsdtar", {"--format", "zip", "-cf", dir.filePath("smapi.zip"), "-C", installer, "."}) == 0;
+        };
+        QVERIFY(pack("4.5.2"));
+        Deployer deployer(dir.filePath("data"));
+        ModEntry mod;
+        QString error;
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("smapi.zip"), {}, &mod, &error), qPrintable(error));
+        QCOMPARE(mod.id, QString("Pathoschild-SMAPI"));
+        QCOMPARE(mod.version, QString("4.5.2"));
+        QCOMPARE(StoreClient::loaderFamily(mod), QString("smapi"));
+
+        const auto before = folderContents(folder);
+        DeployResult res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && res.notice.isEmpty(), qPrintable(res.message + res.notice));
+        // SMAPI finds the game from where its own files really are, so these are no links.
+        for (const char *file : {"StardewModdingAPI", "StardewModdingAPI.dll", "StardewModdingAPI.runtimeconfig.json", "StardewModdingAPI.deps.json"})
+            QVERIFY2(QFileInfo(folder + "/" + file).isFile() && !QFileInfo(folder + "/" + file).isSymLink(), file);
+        QVERIFY(QFileInfo(folder + "/StardewModdingAPI").isExecutable() && QFileInfo(folder + "/StardewValley").isExecutable());
+        QCOMPARE(read(folder + "/StardewModdingAPI.deps.json"), QByteArray("LIST 1"));
+        QVERIFY(read(folder + "/StardewValley").contains("smapi"));
+        QVERIFY(QFileInfo(folder + "/smapi-internal/config.json").isSymLink());
+
+        // Cut short in the middle of a copy.
+        QVERIFY(write(folder + "/StardewModdingAPI.dll.modbox-part", "S1"));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(folderContents(folder), before);
+
+        // The game was updated, and then SMAPI.
+        QVERIFY(write(folder + "/Stardew Valley.deps.json", "LIST 2"));
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        QCOMPARE(read(folder + "/StardewModdingAPI.deps.json"), QByteArray("LIST 2"));
+        QVERIFY(write(payload + "/StardewModdingAPI.dll", "S2") && pack("4.6.0"));
+        // This time from a collection, which knows it by its number on Nexus.
+        QVERIFY(deployer.updateState(game.id, [](GameModState &state) {
+            WantedFile file;
+            file.domain = "stardewvalley";
+            file.modId = "2400";
+            file.fileId = "7";
+            state.findProfile("Default")->wanted.append(file);
+            return true;
+        }));
+        ModEntry asked;
+        asked.id = "nexus-stardewvalley-2400-7";
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("smapi.zip"), asked, &mod));
+        QVERIFY(deployer.loadState(game.id).findProfile("Default")->wanted.isEmpty());
+        QCOMPARE(mod.version, QString("4.6.0"));
+        QCOMPARE(deployer.loadState(game.id).findProfile("Default")->mods.size(), 1);
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        QCOMPARE(read(folder + "/StardewModdingAPI.dll"), QByteArray("S2"));
+
+        // Put in by hand on top of it: that one is the player's.
+        QVERIFY(QFile::remove(folder + "/StardewModdingAPI.dll") && write(folder + "/StardewModdingAPI.dll", "BY HAND"));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(read(folder + "/StardewModdingAPI.dll"), QByteArray("BY HAND"));
+        // The same file as Modbox's, not set aside yet when a deploy was cut short.
+        QVERIFY(write(folder + "/StardewModdingAPI.dll", "S2"));
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        QVERIFY(QFile::remove(folder + "/StardewModdingAPI.dll")
+                && QFile::rename(dir.filePath("data/backups/" + game.id + "/StardewModdingAPI.dll"), folder + "/StardewModdingAPI.dll"));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(read(folder + "/StardewModdingAPI.dll"), QByteArray("S2"));
+
+        // The Windows version needs another SMAPI.
+        QVERIFY(write(folder + "/Stardew Valley.exe", "MZ"));
+        QVERIFY(!deployer.installFromPath(game, "Default", dir.filePath("smapi.zip"), {}, nullptr, &error));
+        QVERIFY2(error.contains("Windows version"), qPrintable(error));
+    }
+
+    void cyberpunkModsFindTheirFolders() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("Cyberpunk 2077"), "REDengine");
+        game.nexusDomain = "cyberpunk2077";
+        game.isProton = true;
+        QVERIFY(QDir().mkpath(game.installPath + "/archive/pc/content") && QDir().mkpath(game.installPath + "/r6/config"));
+        Deployer deployer(dir.filePath("data"));
+        const auto add = [&](const QString &name, const QStringList &files) {
+            for (const QString &file : files) {
+                if (!write(dir.filePath(name + "/" + file), name.toUtf8()))
+                    return QStringList();
+            }
+            ModEntry mod;
+            return deployer.installFromPath(game, "Default", dir.filePath(name), {}, &mod) ? mod.files : QStringList();
+        };
+        using Files = QStringList;
+        QCOMPARE(add("whole", {"archive/pc/patch/a.archive", "r6/scripts/M/i.reds", "red4ext/plugins/P/p.dll", "pictures/p.png", "readme.txt"}),
+                 (Files{"archive/pc/mod/a.archive", "r6/scripts/M/i.reds", "red4ext/plugins/P/p.dll"}));
+        QCOMPARE(add("loose", {"hair.archive", "hair.xl"}), (Files{"archive/pc/mod/hair.archive", "archive/pc/mod/hair.xl"}));
+        QCOMPARE(add("wrapped", {"My Mod/car.archive", "My Mod/car.txt"}), (Files{"archive/pc/mod/car.archive"}));
+        QCOMPARE(add("framework", {"bin/x64/version.dll", "bin/x64/plugins/cyber_engine_tweaks.asi"}),
+                 (Files{"bin/x64/plugins/cyber_engine_tweaks.asi", "bin/x64/version.dll"}));
+        QCOMPARE(add("odd", {"something.bin"}), (Files{"something.bin"})); // Better there than lost without a word
+        // Two colors of one mod: only one may go in.
+        QCOMPARE(modParts({"Red/archive/pc/mod/c.archive", "Blue/archive/pc/mod/c.archive"}, "Cyberpunk"), (Files{"Blue", "Red"}));
+        QCOMPARE(add("colors", {"Red/c.archive", "Blue/c.archive"}), (Files{"archive/pc/mod/c.archive"}));
+
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        const ProtonReport proton = ProtonBridge::inspect(game, *deployer.loadState(game.id).findProfile("Default"), dir.filePath("data"));
+        QVERIFY(proton.effectiveOverrides.contains("winmm=n,b") && proton.effectiveOverrides.contains("version=n,b"));
+    }
+
+    void baldursGate3ListKeepsWhatThePlayerAdded() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("BG3"), "BG3");
+        game.protonPrefix = dir.filePath("pfx");
+        game.isProton = true;
+        const QString larian = game.protonPrefix + "/drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3";
+        const QString list = larian + "/PlayerProfiles/Public/modsettings.lsx";
+        QVERIFY(write(game.installPath + "/bin/bg3.exe", "MZ"));
+        QCOMPARE(GameDiscovery::detectLoaderType(game.installPath, "x"), QString("BG3"));
+        Deployer deployer(dir.filePath("data"));
+        const QString base = "11111111-1111-1111-1111-111111111111", child = "22222222-2222-2222-2222-222222222222",
+                      own = "33333333-3333-3333-3333-333333333333", later = "44444444-4444-4444-4444-444444444444";
+        const auto add = [&](const QString &name, const QByteArray &pak) {
+            return write(dir.filePath(name + "/" + name + ".pak"), pak) && deployer.installFromPath(game, "Default", dir.filePath(name), {});
+        };
+        QVERIFY(add("Child", bg3Pak({{"Mods/Child/meta.lsx", bg3Meta("Child", child, base)}})));
+        QVERIFY(add("Base", bg3Pak({{"Mods/Base/meta.lsx", bg3Meta("Base", base)}})));
+        QVERIFY(add("Textures", bg3Pak({{"Mods/Tex/meta.lsx", bg3Meta("Tex", later)}, {"Public/Shared/a.dds", "DDS"}})) == true);
+        QVERIFY(write(dir.filePath("SE/DWrite.dll"), "SE") && write(dir.filePath("SE/Generated/a.gr2"), "GR2"));
+        QVERIFY(deployer.installFromPath(game, "Default", dir.filePath("SE"), {}));
+
+        // Before the first start there is nowhere to put them.
+        DeployResult res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && res.notice.contains("Start the game once"), qPrintable(res.message + res.notice));
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+
+        // The game has no list yet: Modbox makes one, and takes it away again.
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && res.notice.isEmpty(), qPrintable(res.message + res.notice));
+        bool readable = false;
+        const QString gustav = bg3ListIds(emptyBg3List(), &readable).value(0);
+        QVERIFY(readable);
+        QCOMPARE(bg3ListIds(read(list), &readable).mid(1, 2), (QStringList{base, child})); // What is needed goes first
+        QVERIFY(QFileInfo(larian + "/Mods/Child.pak").isSymLink());
+        QVERIFY(QFileInfo::exists(game.installPath + "/bin/DWrite.dll") && QFileInfo::exists(game.installPath + "/Data/Generated/a.gr2"));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QVERIFY(!QFileInfo::exists(larian) && !QFileInfo::exists(game.installPath + "/Data"));
+
+        // The player's own mods stay in the list and in their order.
+        Bg3Mod mine;
+        mine.id = own;
+        mine.name = mine.folder = "Mine \"&\" <co>";
+        const QByteArray before = addToBg3List(emptyBg3List(), {mine}).replace("\n", "\r\n");
+        QVERIFY(write(list, before) && write(larian + "/Mods/Mine.pak", "MINE") && write(larian + "/Mods/base.pak", "ALSO MINE"));
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(res.ok && res.notice.contains("base.pak"), qPrintable(res.notice)); // There already, so left alone
+        QCOMPARE(bg3ListIds(read(list), &readable).mid(0, 3), (QStringList{gustav, own, child}));
+        QVERIFY(QFile::remove(larian + "/Mods/base.pak"));
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(read(list), before);
+        QCOMPARE(QDir(larian + "/Mods").entryList(QDir::Files | QDir::System), QStringList{"Mine.pak"});
+
+        // Something the player adds while the mods are on survives too.
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        Bg3Mod another;
+        another.id = QStringLiteral("55555555-5555-5555-5555-555555555555");
+        another.name = another.folder = "Another";
+        QVERIFY(write(list, addToBg3List(read(list), {another})));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(bg3ListIds(read(list), &readable), (QStringList{gustav, own, another.id}));
+
+        // A list that makes no sense is the player's to sort out.
+        QVERIFY(write(list, "<save><region"));
+        res = deployer.deployProfile(game, "Default", false);
+        QVERIFY2(!res.ok && res.message.contains("modsettings.lsx"), qPrintable(res.message));
+        QCOMPARE(read(list), QByteArray("<save><region"));
+        QVERIFY(!QFileInfo(larian + "/Mods/Child.pak").isSymLink());
+    }
+
+    void damagedPaksAreLeftAlone() {
+        const QByteArray text = "abcabcabcabcabcabcabcabc and more";
+        QVERIFY(unpackLz4("\x35" "abc" "\x03", 12).isEmpty()); // Ends in the middle
+        QCOMPARE(unpackLz4(QByteArray("\x35" "abc" "\x03\x00", 6), 12), QByteArray("abcabcabcabc"));
+        QCOMPARE(unpackLz4(QByteArray("\xF0\x12", 2) + text, text.size()), text);
+        QVERIFY(unpackLz4(QByteArray("\x35" "abc" "\x09\x00", 6), 12).isEmpty()); // Looks back before the start
+        QVERIFY(unpackLz4(QByteArray("\x35" "abc" "\x03\x00", 6), 11).isEmpty());
+        QVERIFY(unpackLz4(QByteArray(2000, '\xFF'), 1000).isEmpty());
+
+        QTemporaryDir dir;
+        const QByteArray good = bg3Pak({{"Mods/A/meta.lsx", bg3Meta("A", "11111111-1111-1111-1111-111111111111")}});
+        const QString path = dir.filePath("a.pak");
+        QVERIFY(write(path, good));
+        QCOMPARE(readBg3Pak(path).name, QString("A & co"));
+        for (qsizetype size = 0; size < good.size(); size += 7) {
+            QVERIFY(write(path, good.left(size)));
+            readBg3Pak(path); // Only has to come back
+        }
+        for (qsizetype at = 0; at < good.size(); ++at) {
+            QByteArray bad = good;
+            bad[at] = char(0xFF);
+            QVERIFY(write(path, bad));
+            readBg3Pak(path);
+        }
+    }
+
+    void sortingFollowsTheRulesAndKeepsWinners() {
+        QTemporaryDir dir;
+        const QByteArray text =
+            "common:\n"
+            "  - &shared\n"
+            "    name: 'Shared.esp'\n"
+            "  - &old\n"
+            "    name: 'Old.esp'\n"
+            "    condition: 'version(\"Old.esp\", \"2\", <)'\n"
+            "groups:\n"
+            "  - name: &early Fixes\n"
+            "  - name: default\n"
+            "    after: [ *early ]\n"
+            "  - name: &late 'Player''s Start' # a comment\n"
+            "    after:\n"
+            "      - default\n"
+            "plugins:\n"
+            "  - name: 'Fix.esp'\n"
+            "    group: *early\n"
+            "  - name: '(\n"
+            "      {0}Alt|\n"
+            "      {0}Other)?Start\\.esp'\n"
+            "    group: *late\n"
+            "  - name: 'WeatherPatch.esp'\n"
+            "    after:\n"
+            "      - 'WeatherBase.esp'\n"
+            "  - name: 'Clash.esp'\n"
+            "    inc:\n"
+            "      - *shared\n"
+            "      - *old\n"
+            "      - name: 'Fix.esp'\n"
+            "        condition: 'version(\"Fix.esp\", \"2\", <)'\n"
+            "    tag: [ Delev ]\n";
+        const LootMasterlist rules = LoadOrder::parseLootMasterlist(text);
+        QVERIFY(rules.valid);
+        QVERIFY(rules.groupRank.value("fixes") < rules.groupRank.value("default") && rules.groupRank.value("default") < rules.groupRank.value("player's start"));
+        for (const char *name : {"start.esp", "altstart.esp", "otherstart.esp"})
+            QCOMPARE(rules.ruleFor(name).group, QString("player's start"));
+        QCOMPARE(rules.ruleFor("restart.esp").group, QString());
+        QCOMPARE(rules.ruleFor("clash.esp").incompatible, QStringList{"shared.esp"});
+        QVERIFY(!LoadOrder::parseLootMasterlist("<html>Too many requests</html>").valid);
+
+        GameEntry game = customGame(dir.filePath("Skyrim Special Edition"), "CreationEngine");
+        game.nexusDomain = "skyrimspecialedition";
+        game.protonPrefix = dir.filePath("pfx");
+        QVERIFY(write(game.installPath + "/Data/Skyrim.esm", pluginFile({})));
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        Deployer deployer(dir.filePath("data"));
+        const auto add = [&](const QString &id, const QStringList &masters = {}, const QString &picture = {}) {
+            ModEntry hint;
+            hint.id = hint.name = id;
+            return write(dir.filePath(id + "/" + id + ".esp"), pluginFile(masters)) && (picture.isEmpty() || write(dir.filePath(id + "/textures/" + picture), id.toUtf8()))
+                   && deployer.installFromPath(game, "Default", dir.filePath(id), hint);
+        };
+        const auto sorted = [&] { return LoadOrder::sortProfileMods(game, *deployer.loadState(game.id).findProfile("Default"), rules); };
+        QVERIFY(add("Start") && add("WeatherPatch") && add("WeatherBase") && add("Fix") && add("Needy", {"Skyrim.esm", "Last.esp"}) && add("Last"));
+        QCOMPARE(sorted().orderedModIds, (QStringList{"Fix", "WeatherBase", "WeatherPatch", "Last", "Needy", "Start"}));
+        QVERIFY(sorted().warnings.isEmpty());
+        QVERIFY(add("Clash") && add("Shared"));
+        QCOMPARE(sorted().warnings.size(), 1);
+
+        // The player wants Fix's picture over Start's, so Fix stays below it in spite of the rules...
+        QVERIFY(add("Start", {}, "sky.dds") && add("Fix", {}, "sky.dds"));
+        QStringList order = sorted().orderedModIds;
+        QVERIFY2(order.indexOf("Fix") > order.indexOf("Start"), qPrintable(order.join(' ')));
+        QVERIFY(deployer.reorderProfileMods(game.id, "Default", order));
+        QCOMPARE(sorted().movedCount, 0); // Sorting again changes nothing
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        QCOMPARE(read(game.installPath + "/Data/textures/sky.dds"), QByteArray("Fix"));
+        // ...unless the game can't load it there.
+        QVERIFY(add("Start", {"Fix.esp"}, "sky.dds"));
+        order = sorted().orderedModIds;
+        QVERIFY2(order.indexOf("Fix") < order.indexOf("Start"), qPrintable(order.join(' ')));
+
+        // Two that need each other can't both come first, but nothing gets lost.
+        QVERIFY(add("Fix", {"Start.esp"}));
+        order = sorted().orderedModIds;
+        order.removeDuplicates();
+        QCOMPARE(order.size(), 8);
+    }
+
+    void smallPluginsStayWhereTheyAre() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("Skyrim Special Edition"), "CreationEngine");
+        game.nexusDomain = "skyrimspecialedition";
+        game.protonPrefix = dir.filePath("pfx");
+        QVERIFY(write(game.installPath + "/Data/Skyrim.esm", pluginFile({})));
+        QVERIFY(write(game.protonPrefix + "/user.reg", "WINE REGISTRY Version 2\n"));
+        Deployer deployer(dir.filePath("data"));
+        const auto add = [&](const QString &name, char flags, char moreFlags) {
+            QByteArray plugin = pluginFile({"Skyrim.esm"});
+            plugin[8] = flags;
+            plugin[9] = moreFlags;
+            return write(dir.filePath(name + "/" + name), plugin) && deployer.installFromPath(game, "Default", dir.filePath(name), {});
+        };
+        // The flag for small plugins (0x200) doesn't make one load earlier, but the one for masters does.
+        QVERIFY(add("Big.esp", 0, 0) && add("Small.esp", 0, 2) && add("Master.esp", 1, 0) && add("Light.esl", 0, 0));
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        const QString folder = game.protonPrefix + "/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition";
+        QCOMPARE(QString(read(folder + "/Plugins.txt")).remove('\r').split('\n').filter("*"), (QStringList{"*Master.esp", "*Light.esl", "*Big.esp", "*Small.esp"}));
+    }
+
+    void sortingSaysWhenThereAreNoRules() {
+        AppWindow app;
+        QVERIFY(app.addGame("Skyrim Special Edition", "CreationEngine"));
+        app.backend.selectGameById("custom-skyrim-special-edition");
+        app.backend.updateGameSettings("", "skyrimspecialedition", "CreationEngine", "");
+        for (const char *name : {"B.esp", "A.esp"})
+            QVERIFY(write(app.dir.filePath(QString(name) + "/" + name), pluginFile(name[0] == 'B' ? QStringList{"A.esp"} : QStringList()))
+                    && app.backend.installLocalMod(app.dir.filePath(name)));
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QByteArray answer = "<html>Sign in to this Wi-Fi</html>";
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\nConnection: close\r\n\r\n" + answer);
+                socket->disconnectFromHost();
+            });
+        });
+        app.backend.setLootBaseUrl("http://127.0.0.1:" + QString::number(server.serverPort()));
+        app.backend.sortLoadOrder();
+        QTRY_VERIFY2(app.backend.statusMessage().contains("couldn't be downloaded"), qPrintable(app.backend.statusMessage()));
+        QCOMPARE(app.backend.mods().first().toMap().value("name").toString(), QString("A.esp"));
+        // That answer wasn't kept, so the next try asks again.
+        answer = "plugins:\n  - name: 'A.esp'\n    after: [ 'C.esp' ]\n";
+        app.backend.sortLoadOrder();
+        QTRY_COMPARE(app.backend.statusMessage(), QString("Load order is already sorted."));
+        server.close();
+        app.backend.sortLoadOrder(); // From now on there are rules from before
+        QTRY_COMPARE(app.backend.statusMessage(), QString("Load order is already sorted."));
+    }
+
+    void appImagesPutThemselvesInTheMenu() {
+        QTemporaryDir dir;
+        const QString inside = dir.filePath("mount"), share = dir.filePath("share"), entry = share + "/applications/modbox.desktop";
+        const QStringList names{"APPIMAGE", "APPDIR", "XDG_DATA_HOME", "PATH"};
+        QHash<QString, QByteArray> before;
+        for (const QString &name : names)
+            before.insert(name, qgetenv(name.toLatin1()));
+        const auto back = qScopeGuard([&] {
+            for (const QString &name : names)
+                before[name].isEmpty() ? qunsetenv(name.toLatin1()) : qputenv(name.toLatin1(), before[name]);
+        });
+        const QString source = QFileInfo(QString(__FILE__)).dir().filePath("../share/");
+        const QString file = dir.filePath("My $Apps/Modbox 100%.AppImage");
+        QVERIFY(write(inside + "/usr/bin/modbox", "x") && write(file, "x"));
+        QVERIFY(QFile::setPermissions(inside + "/usr/bin/modbox", QFile::ReadOwner | QFile::ExeOwner));
+        for (const char *name : {"modbox.desktop", "zz-modbox-nxm.desktop"})
+            QVERIFY(write(inside + "/usr/share/applications/" + name, read(source + name)));
+        QVERIFY(write(inside + "/usr/share/icons/hicolor/scalable/apps/modbox.svg", "<svg/>"));
+        qputenv("XDG_DATA_HOME", share.toUtf8());
+        qputenv("PATH", (inside + "/usr/bin").toUtf8());
+
+        registerAppImage(); // Not an AppImage
+        QVERIFY(!QFileInfo::exists(share));
+        qputenv("APPIMAGE", file.toUtf8());
+        qputenv("APPDIR", inside.toUtf8());
+        registerAppImage();
+        QVERIFY2(read(entry).contains("\nExec=\"" + dir.path().toUtf8() + "/My \\\\$Apps/Modbox 100%%.AppImage\" %u\n"), read(entry));
+        QVERIFY(read(share + "/applications/zz-modbox-nxm.desktop").contains("100%%.AppImage"));
+        QCOMPARE(read(share + "/icons/hicolor/scalable/apps/modbox.svg"), QByteArray("<svg/>"));
+
+        // The file was moved. What somebody wrote themselves stays.
+        QVERIFY(QFile::rename(file, dir.filePath("m.AppImage")));
+        QVERIFY(write(share + "/applications/zz-modbox-nxm.desktop", "[Desktop Entry]\nMine\n"));
+        qputenv("APPIMAGE", dir.filePath("m.AppImage").toUtf8());
+        registerAppImage();
+        QVERIFY(read(entry).contains("/m.AppImage\" %u"));
+        QCOMPARE(read(share + "/applications/zz-modbox-nxm.desktop"), QByteArray("[Desktop Entry]\nMine\n"));
+    }
+
+    void collectionLinksAreRead() {
+        const auto parts = [](const QString &text, const QString &domain = {}) {
+            const NexusCollectionRef ref = NexusCollection::parseUrl(text, domain);
+            return ref.valid ? ref.domain + " " + ref.slug + " " + QString::number(ref.revision) : QString();
+        };
+        QCOMPARE(parts("https://next.nexusmods.com/skyrimspecialedition/collections/ab12cd"), QString("skyrimspecialedition ab12cd 0"));
+        QCOMPARE(parts("https://www.nexusmods.com/games/fallout4/collections/xy99zz/revisions/7"), QString("fallout4 xy99zz 7"));
+        QCOMPARE(parts("nxm://stardewvalley/collections/tckf0m/revisions/12"), QString("stardewvalley tckf0m 12"));
+        QCOMPARE(parts("ab12cd", "fallout4"), QString("fallout4 ab12cd 0"));
+        for (const char *bad : {"https://evil.example.com/skyrim/collections/ab12cd", "nxm://skyrim/mods/1/files/2", "ab12cd", "https://www.nexusmods.com/skyrim/mods/5",
+                                "https://www.nexusmods.com/a%22b/collections/ab12cd", "file:///nexusmods.com/x/collections/ab12cd"})
+            QVERIFY2(parts(bad).isEmpty(), bad);
+    }
+
+    void collectionsComeInOneByOne() {
+        AppWindow app;
+        QVERIFY(app.addGame("ColGame", "BepInEx"));
+        const QString folder = app.dir.filePath("ColGame");
+        app.backend.selectGameById("custom-colgame");
+        app.backend.updateGameSettings("", "skyrimspecialedition", "BepInEx", "");
+        QVERIFY(app.show());
+        QHash<QByteArray, QByteArray> files;
+        for (const char *name : {"Alpha", "Beta", "Extra"}) {
+            QVERIFY(write(app.dir.filePath(QString(name) + "/plugins/" + name + ".dll"), name));
+            QCOMPARE(QProcess::execute("bsdtar", {"-a", "-cf", app.dir.filePath(QString(name) + ".zip"), "-C", app.dir.filePath(name), "."}), 0);
+            files.insert(name, read(app.dir.filePath(QString(name) + ".zip")));
+        }
+        const QByteArray info =
+            "{\"data\":{\"collection\":{\"name\":\"Essentials & More\",\"latestPublishedRevision\":{\"totalSize\":\"2048000\",\"externalResources\":["
+            "{\"name\":\"Own settings\",\"resourceType\":\"bundle\",\"resourceUrl\":null,\"optional\":false},"
+            "{\"name\":\"Elsewhere\",\"resourceType\":\"browse\",\"resourceUrl\":\"https://example.com/mod\",\"optional\":false},"
+            "{\"name\":\"Odd\",\"resourceType\":\"browse\",\"resourceUrl\":\"file:///etc/passwd\",\"optional\":false}],\"modFiles\":["
+            "{\"optional\":false,\"fileId\":1001,\"file\":{\"name\":\"Main File\",\"version\":\"1.0\",\"mod\":{\"modId\":10,\"name\":\"Alpha\",\"author\":\"A\",\"game\":{\"domainName\":\"skyrimspecialedition\"}}}},"
+            "{\"optional\":false,\"fileId\":1002,\"file\":{\"name\":\"Beta\",\"version\":\"1.2\",\"mod\":{\"modId\":20,\"name\":\"Beta\",\"author\":\"B\"}}},"
+            "{\"optional\":false,\"fileId\":1004,\"file\":{\"name\":\"Broken\",\"version\":\"1\",\"mod\":{\"modId\":40,\"name\":\"Broken\",\"author\":\"B\"}}},"
+            "{\"optional\":true,\"fileId\":1003,\"file\":{\"name\":\"Extra\",\"version\":\"2.0\",\"mod\":{\"modId\":30,\"name\":\"Extra\",\"author\":\"C\"}}}]}}}}";
+        bool isPaid = false;
+        QStringList asked;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        const QByteArray url = "http://127.0.0.1:" + QByteArray::number(server.serverPort());
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                const QByteArray path = socket->readAll().split(' ').value(1);
+                asked << path;
+                QByteArray status = "200 OK", body;
+                const QHash<QByteArray, QByteArray> mods{{"10/files/1001", "Alpha"}, {"20/files/1002", "Beta"}, {"30/files/1003", "Extra"}};
+                const QByteArray file = mods.value(path.mid(path.indexOf("/mods/") + 6).split('?').first().replace("/download_link.json", ""));
+                if (path.startsWith("/v2/graphql"))
+                    body = info;
+                else if (path.startsWith("/dl/"))
+                    body = files.value(path.mid(4).chopped(4));
+                else if (path.contains("/files/1004/"))
+                    status = "404 Not Found";
+                else if (path.contains("download_link.json") && !isPaid && !path.contains("key=k"))
+                    status = "403 Forbidden";
+                else if (path.contains("download_link.json"))
+                    body = "[{\"URI\":\"" + url + "/dl/" + file + ".zip\"}]";
+                socket->write("HTTP/1.1 " + status + "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        app.backend.setNexusUrl(url);
+        OpenedPages pages;
+
+        // Its button on Nexus opens the window, and looking needs no account.
+        QObject *dialog = app.dialog("collectionDialog");
+        app.backend.handleNxmLink("nxm://skyrimspecialedition/collections/ab12cd/revisions/0");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(app.backend.nexusCollection().value("valid").toBool());
+        const QVariantMap shown = app.backend.nexusCollection();
+        QCOMPARE(shown.value("name").toString(), QString("Essentials & More"));
+        QCOMPARE(shown.value("requiredCount").toInt(), 4);
+        QCOMPARE(shown.value("optionalCount").toInt(), 1);
+        QCOMPARE(shown.value("notIncluded").toStringList(), (QStringList{"Own settings", "Odd"}));
+        QCOMPARE(shown.value("files").toList().first().toMap().value("name").toString(), QString("Alpha (Main File)"));
+        app.backend.installNexusCollection();
+        QVERIFY(app.backend.statusMessage().contains("Nexus Mods key"));
+        QCOMPARE(app.backend.activeProfile(), QString("Default"));
+
+        // A free account: every file takes a click on its page.
+        app.backend.setNexusApiKey("test-key");
+        app.backend.installNexusCollection();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QCOMPARE(app.backend.activeProfile(), QString("Essentials & More"));
+        QTRY_COMPARE(pages.urls.size(), 1);
+        QVERIFY2(pages.urls.first().contains("/mods/10?tab=files&file_id=1001&nmm=1"), qPrintable(pages.urls.first()));
+        QVERIFY(app.backend.collection().value("running").toBool() && !app.backend.busy());
+        QQuickItem *card = app.find("collectionCard");
+        QVERIFY(card && card->isVisible());
+        app.backend.handleNxmLink("nxm://skyrimspecialedition/mods/10/files/1001?key=k&expires=9");
+        QVERIFY(app.backend.pendingLink().isEmpty()); // It is on the list, so there is nothing to ask
+        QTRY_COMPARE(pages.urls.size(), 2);           // And on to the next one
+        QCOMPARE(app.backend.collection().value("left").toInt(), 3);
+        QCOMPARE(app.backend.mods().size(), 1);
+        QVERIFY(!QFileInfo::exists(folder + "/BepInEx/plugins/Alpha.dll")); // Goes in with the rest
+
+        // Something else from Nexus still asks.
+        app.backend.handleNxmLink("nxm://skyrimspecialedition/mods/30/files/1003?key=k&expires=9");
+        QTRY_VERIFY(!app.backend.pendingLink().isEmpty());
+        app.backend.dismissLink();
+
+        // Pausing puts what came so far into the game. The list is still there after a restart.
+        app.backend.pauseCollection();
+        QCOMPARE(read(folder + "/BepInEx/plugins/Alpha.dll"), QByteArray("Alpha"));
+        QVERIFY(!app.backend.collection().value("running").toBool());
+        {
+            const Deployer deployer(app.dir.filePath("data"));
+            const ProfileEntry pack = *deployer.loadState("custom-colgame").findProfile("Essentials & More");
+            QCOMPARE(pack.wanted.size(), 3);
+            QCOMPARE(pack.wanted.first().key(), QString("nexus-skyrimspecialedition-20-1002"));
+        }
+
+        // A paid one gets them without a click, up to a file that Nexus no longer has.
+        isPaid = true;
+        app.backend.continueCollection();
+        QTRY_VERIFY(!app.backend.collection().value("running").toBool());
+        QVERIFY2(app.backend.statusMessage().contains("Broken"), qPrintable(app.backend.statusMessage()));
+        QCOMPARE(read(folder + "/BepInEx/plugins/Beta.dll"), QByteArray("Beta"));
+        QCOMPARE(app.backend.collection().value("next").toString(), QString("Broken"));
+        QCOMPARE(pages.urls.size(), 2);
+        app.backend.skipCollectionFile();
+        QCOMPARE(app.backend.collection().value("next").toString(), QString("Elsewhere"));
+        QVERIFY(app.backend.collection().value("elsewhere").toBool());
+        app.backend.continueCollection();
+        QCOMPARE(pages.urls.last(), QString("https://example.com/mod"));
+        QVERIFY(app.backend.collection().isEmpty() && !card->isVisible() && !app.backend.busy());
+
+        // Again with the optional one. Another pack of that name gets a number.
+        app.backend.fetchNexusCollection("ab12cd");
+        QTRY_VERIFY(app.backend.nexusCollection().value("valid").toBool());
+        app.backend.installNexusCollection(true);
+        QCOMPARE(app.backend.activeProfile(), QString("Essentials & More (2)"));
+        QTRY_VERIFY(!app.backend.collection().value("running").toBool());
+        app.backend.skipCollectionFile();
+        app.backend.continueCollection();
+        QTRY_VERIFY(!app.backend.collection().value("running").toBool());
+        QCOMPARE(app.backend.mods().size(), 3);
+        QVERIFY2(app.backend.statusMessage().contains("isn't on Nexus Mods"), qPrintable(app.backend.statusMessage()));
+        QCOMPARE(pages.urls.size(), 3); // That page only opens after a click
+        app.backend.forgetCollection();
+        QVERIFY(app.backend.collection().isEmpty());
+
+        // Two pages open at once: the second link waits for the first.
+        isPaid = false;
+        app.backend.fetchNexusCollection("ab12cd");
+        QTRY_VERIFY(app.backend.nexusCollection().value("valid").toBool());
+        app.backend.installNexusCollection();
+        QTRY_COMPARE(pages.urls.size(), 4);
+        app.backend.handleNxmLink("nxm://skyrimspecialedition/mods/10/files/1001?key=k&expires=9");
+        QVERIFY(app.backend.busy());
+        app.backend.handleNxmLink("nxm://skyrimspecialedition/mods/20/files/1002?key=k&expires=9");
+        QTRY_COMPARE(app.backend.mods().size(), 2);
+        QTRY_VERIFY(!app.backend.collection().value("running").toBool());
+        QCOMPARE(pages.urls.size(), 4);
+
+        // For another game.
+        app.backend.updateGameSettings("", "fallout4", "BepInEx", "");
+        app.backend.fetchNexusCollection("https://www.nexusmods.com/skyrimspecialedition/collections/ab12cd");
+        QTRY_VERIFY(app.backend.nexusCollection().value("valid").toBool());
+        QVERIFY(app.backend.nexusCollection().contains("wrongGame"));
+        app.backend.installNexusCollection();
+        QCOMPARE(app.backend.activeProfile(), QString("Essentials & More (3)"));
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 };

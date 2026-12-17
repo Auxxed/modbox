@@ -1,0 +1,85 @@
+#!/bin/bash
+set -euo pipefail
+
+# Builds an AppImage into <folder>: one file with Modbox, Qt, bsdtar and bsdcat in it, for any x86-64 Linux that
+# is as new as the one it is built on. Needs Qt 6 in PATH and bsdtar.
+#   packaging/build-appimage <folder>
+root="$(cd "$(dirname "$0")/.." && pwd)"
+(( $# == 1 )) || { echo "Usage: packaging/build-appimage <folder>" >&2; exit 2; }
+mkdir -p "$1"
+out="$(cd "$1" && pwd)"
+
+version="$("$root/packaging/check-version")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+export APPIMAGE_EXTRACT_AND_RUN=1 # The tools are AppImages too, and GitHub's runners can't mount those
+
+# LEGACY: link libGL, as Qt itself does. The other choice is libOpenGL, which few systems have.
+cmake -S "$root" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+  -DOpenGL_GL_PREFERENCE=LEGACY
+cmake --build "$work/build" -j"$(nproc)"
+ctest --test-dir "$work/build" --output-on-failure
+
+appdir="$work/AppDir"
+DESTDIR="$appdir" cmake --install "$work/build"
+cp -L "$(command -v bsdtar)" "$(command -v bsdcat)" "$appdir/usr/bin/"
+
+# Modbox finds its own libraries and Qt's parts next to itself. No variables for those here: Steam, the
+# games and the browser start from Modbox and would get them too. Those two are last, so the system's goes first.
+cat > "$work/AppRun" <<'EOF'
+#!/bin/sh
+here="$(dirname "$(readlink -f "$0")")"
+PATH="$PATH:$here/usr/bin" exec "$here/usr/bin/modbox" "$@"
+EOF
+chmod 0755 "$work/AppRun"
+
+fetch() { # <file> <sha256> <url>
+  curl -fsSL --retry 3 -o "$work/$1" "$3"
+  echo "$2  $work/$1" | sha256sum --check --quiet
+  chmod +x "$work/$1"
+}
+github=https://github.com
+fetch linuxdeploy-x86_64.AppImage c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d \
+  "$github/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage"
+fetch linuxdeploy-plugin-qt-x86_64.AppImage 15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724 \
+  "$github/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage"
+fetch runtime 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d \
+  "$github/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+
+file="$out/Modbox-$version-x86_64.AppImage"
+export ARCH=x86_64
+export QML_SOURCES_PATHS="$root/src"
+export EXTRA_QT_PLUGINS="svg;iconengines;tls"
+export EXTRA_PLATFORM_PLUGINS="libqwayland-generic.so;libqwayland-egl.so;libqoffscreen.so"
+export EXTRA_QT_MODULES="waylandcompositor"
+export LDAI_OUTPUT="$file"
+export LDAI_RUNTIME_FILE="$work/runtime"
+"$work/linuxdeploy-x86_64.AppImage" --appdir "$appdir" \
+  --executable "$appdir/usr/bin/bsdtar" \
+  --executable "$appdir/usr/bin/bsdcat" \
+  --desktop-file "$appdir/usr/share/applications/modbox.desktop" \
+  --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/modbox.svg" \
+  --custom-apprun "$work/AppRun" \
+  --plugin qt --output appimage
+
+# What isn't in there has to come from the system, and these are what every desktop has.
+expected="ld-linux-x86-64.so.2 libc.so.6 libdl.so.2 libm.so.6 libpthread.so.0 libresolv.so.2 librt.so.1 libgcc_s.so.1
+libstdc++.so.6 libz.so.1 libcom_err.so.2 libgpg-error.so.0 libEGL.so.1 libGL.so.1 libfontconfig.so.1 libfreetype.so.6
+libwayland-client.so.0 libX11.so.6 libX11-xcb.so.1 libxcb.so.1"
+inside="$(find "$appdir/usr" -name '*.so*' -printf '%f\n')"
+missing="$(find "$appdir/usr" -type f \( -name '*.so*' -o -perm /111 \) -exec objdump -p {} + 2>/dev/null \
+  | awk '$1 == "NEEDED" { print $2 }' | sort -u | grep -vxFf <(tr ' ' '\n' <<< "$expected"; echo "$inside") || true)"
+[[ -z "$missing" ]] || { echo "Not in the AppImage, and not on every system:" $missing >&2; exit 1; }
+
+# Start it with none of the Qt from here around.
+check() { env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH PATH=/usr/bin:/bin HOME="$work/home" "$@"; }
+mkdir "$work/home"
+[[ "$(check "$file" --version)" == *"$version"* ]]
+check "$file" list --json > /dev/null
+# The window has to come up, not only the commands.
+shown="$(QT_QPA_PLATFORM=offscreen check timeout 10 "$file" 2>&1 || true)"
+if grep -qiE 'module .* is not installed|cannot load|could not (find|load)|no such file|failed to' <<< "$shown"; then
+  echo "$shown" >&2
+  exit 1
+fi
+echo "Built $file"

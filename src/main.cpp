@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "appimage.h"
 #include "backend.h"
 #include "cli.h"
 #include "theme.h"
@@ -70,6 +71,8 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (!qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT"))
+        registerAppImage();
     QQuickStyle::setStyle("Material");
 
     Translator translator;

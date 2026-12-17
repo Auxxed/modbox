@@ -29,9 +29,11 @@
 #include <utility>
 
 #include "configeditor.h"
+#include "loadorder.h"
 #include "logreader.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
+#include "stardew.h"
 
 // What people paste and drop: file:// links, ~/ and quotes around a path.
 static QString localPath(const QString &typed) {
@@ -202,8 +204,11 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             hint.id = ctx.value("modId").toString();
             hint.name = ctx.value("name").toString();
             hint.version = ctx.value("version").toString();
-            addMod(*g, ctx.value("profile").toString(), withArchiveSuffix(destPath), hint, true);
+            const QString profile = ctx.value("profile").toString();
+            const bool ok = addMod(*g, profile, withArchiveSuffix(destPath), hint, true);
             setBusy(false);
+            if (m_collecting.runs(ctx.value("gameId").toString(), profile) && !m_fomod)
+                ok ? nextFromCollection() : stopCollecting(m_statusMessage, true);
         } else if (kind == "bundle_pull") {
             setBusy(false);
             importPackFile(ctx.value("gameId").toString(), destPath, ctx.value("profile").toString());
@@ -227,6 +232,8 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
             setStatus(text, true);
         if (ctx.value("kind").toString() == "store_pkg" && !ctx.value("isSetup").toBool())
             m_failedDownloads << ctx.value("name").toString();
+        if (ctx.value("kind").toString() == "url_mod" && m_collecting.runs(ctx.value("gameId").toString(), ctx.value("profile").toString()))
+            stopCollecting(text, true);
         if (ctx.value("kind").toString() == "store_pkg")
             processDownloadQueue();
         else
@@ -511,7 +518,9 @@ bool Backend::loaderReady(const GameEntry &game) const {
         const bool installed = hasLoaderInProfile()
                                || (g->loaderType == "BepInEx" && QFileInfo(g->installPath + "/winhttp.dll").isFile()
                                    && QDir(g->installPath + "/BepInEx/core").exists())
-                               || (g->loaderType == "MelonLoader" && QFileInfo(g->installPath + "/version.dll").isFile()
+                               || (g->loaderType == "MelonLoader"
+                                   && (QFileInfo(g->installPath + "/version.dll").isFile()
+                                       || (QFileInfo(g->installPath + "/winhttp.dll").isFile() && !QFileInfo(g->installPath + "/doorstop_config.ini").isFile()))
                                    && QDir(g->installPath + "/MelonLoader").exists())
                                || (g->loaderType == "GDWeave" && QFileInfo(g->installPath + "/winmm.dll").isFile()
                                    && QDir(g->installPath + "/GDWeave/core").exists());
@@ -526,6 +535,9 @@ bool Backend::loaderReady(const GameEntry &game) const {
                             && QFileInfo(g->installPath + "/" + win64 + "/ue4ss/UE4SS.dll").isFile();
         return (hasLoaderInProfile() || onDisk) && protonOk;
     }
+
+    if (g->loaderType == "SMAPI")
+        return hasLoaderInProfile() || hasSmapi(g->installPath);
 
     // If a loader (like UE4SS on an UnrealPak game) is installed, Proton still must be wired.
     if (hasLoaderInProfile() && !protonOk)
@@ -544,12 +556,18 @@ bool Backend::loaderReady(const GameEntry &game) const {
     if (g->loaderType == "CreationEngine") {
         return QDir(g->installPath + "/" + Deployer::resolveCaseInsensitivePath(g->installPath, "Data")).exists();
     }
+    if (g->loaderType == "BG3") {
+        return QDir(g->installPath).exists();
+    }
     return false;
 }
 
 bool Backend::needsProton(const GameEntry &game) {
     if (game.loaderType == "Recomp" || game.loaderType == "SwitchMod" || game.loaderType == "Emulator"
         || GameDiscovery::inspectUnity(game.installPath).nativeLinux)
+        return false;
+    if (game.loaderType == "SMAPI" && !QFileInfo::exists(game.installPath + "/.forceproton")
+        && (QFileInfo(game.installPath + "/StardewValley").isFile() || QFileInfo(game.installPath + "/StardewModdingAPI").isFile()))
         return false;
     return game.isProton || !game.protonPrefix.isEmpty() || game.executable.endsWith(".exe", Qt::CaseInsensitive)
            || !QDir(game.installPath).entryList({"*.exe"}, QDir::Files).isEmpty();
@@ -681,8 +699,8 @@ bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QStr
     const QFileInfo fi(path);
     const QStringList inside = fi.isFile() ? FomodInstaller::listArchive(path) : QStringList();
     FomodConfig parts;
-    const bool inParts = game.loaderType == "CreationEngine"
-                         && (fi.isDir() ? FomodInstaller::partsOf(path, &parts) && !parts.steps.isEmpty() : modParts(inside).size() > 1);
+    const QString kind = Deployer::partsKind(game);
+    const bool inParts = fi.isDir() ? FomodInstaller::partsOf(path, kind, &parts) && !parts.steps.isEmpty() : modParts(inside, kind).size() > 1;
     const bool maybeFomod = (fi.isDir() ? !FomodInstaller::findModuleConfig(path).isEmpty() : FomodInstaller::hasFomod(inside)) || inParts;
     // An update keeps what was picked before. Adding the mod by hand asks again.
     const GameModState known = m_deployer.loadState(game.id);
@@ -712,7 +730,7 @@ bool Backend::addMod(const GameEntry &wanted, const QString &profile, const QStr
     if (remove)
         QFile::remove(path);
     // Play Original may have been pressed while this was downloading; the mod then waits in its pack.
-    if (ok && inUse(game.id, profile)) {
+    if (ok && inUse(game.id, profile) && !m_collecting.runs(game.id, profile)) { // A whole collection goes into the game at once
         const GameEntry now = gameById(game.id) ? *gameById(game.id) : game;
         const DeployResult res = deploy(now, profile, m_autoPatchProton);
         ok = res.ok;
@@ -748,6 +766,10 @@ QString Backend::modSetupSummary() const {
         return tr("Adds GDWeave, which loads this game's mods, and sets up Proton for it. GDWeave is no longer updated, and it may need more setup by hand.");
     if (g->loaderType == "CreationEngine")
         return tr("Puts each mod in the right folder and turns it on in the game's own list of mods.");
+    if (g->loaderType == "SMAPI")
+        return tr("Installs SMAPI, the program that loads Stardew Valley's mods.");
+    if (g->loaderType == "BG3")
+        return tr("Places Baldur's Gate 3 .pak mods and updates the game's own mod list automatically.");
     if (g->loaderType == "UnrealPak" || g->loaderType == "UE4SS")
         return tr("Creates the folder Unreal loads .pak mods from, so downloaded mods work when you drop them here.");
     if (g->loaderType == "REDengine")
@@ -776,6 +798,9 @@ QVariantList Backend::mods() const {
         if (k == "melonloader") return QStringLiteral("MelonLoader");
         if (k == "gdweave") return QStringLiteral("GDWeave");
         if (k == "creation_engine") return QStringLiteral("Creation Engine");
+        if (k == "smapi") return QStringLiteral("SMAPI");
+        if (k == "bg3") return QStringLiteral("Baldur's Gate 3");
+        if (k == "cyberpunk") return QStringLiteral("Cyberpunk 2077");
         if (k == "ue4ss") return QStringLiteral("UE4SS");
         if (k == "asi_dll") return QStringLiteral("DLL / ASI");
         if (k == "recomp") return QStringLiteral("Recomp");
@@ -815,12 +840,9 @@ QVariantList Backend::mods() const {
 
 QStringList Backend::neededBy(const ProfileEntry &pack, const QString &modId) {
     QStringList names;
+    const auto target = std::find_if(pack.mods.cbegin(), pack.mods.cend(), [&](const ModEntry &m) { return m.id.compare(modId, Qt::CaseInsensitive) == 0; });
     for (const ModEntry &m : pack.mods) {
-        // Dependencies read "Owner-Name-1.2.3".
-        const bool needs = std::any_of(m.dependencies.cbegin(), m.dependencies.cend(), [&](const QString &dep) {
-            return dep.compare(modId, Qt::CaseInsensitive) == 0 || dep.section('-', 0, -2).compare(modId, Qt::CaseInsensitive) == 0;
-        });
-        if (m.enabled && m.id != modId && needs)
+        if (m.enabled && m.id != modId && target != pack.mods.cend() && m.needs(*target))
             names << m.name;
     }
     return names;
@@ -834,10 +856,7 @@ QList<QPair<QString, QString>> Backend::disabledDependencies(const ProfileEntry 
     for (const ModEntry &other : pack.mods) {
         if (other.enabled || other.id == mod.id || seen.contains(other.id.toLower()))
             continue;
-        const bool needed = std::any_of(mod.dependencies.cbegin(), mod.dependencies.cend(), [&](const QString &dep) {
-            return dep.compare(other.id, Qt::CaseInsensitive) == 0 || dep.section('-', 0, -2).compare(other.id, Qt::CaseInsensitive) == 0;
-        });
-        if (needed) {
+        if (mod.needs(other)) {
             seen.insert(other.id.toLower());
             out.append({other.id, other.name});
         }
@@ -1588,6 +1607,66 @@ void Backend::moveMod(const QString &modId, int delta) {
         setStatus(res.message, !res.ok);
 }
 
+void Backend::sortLoadOrder() {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !p || p->isVanilla || p->mods.size() < 2)
+        return;
+    const GameEntry game = *g;
+    const QString profileName = p->name;
+    const QString repo = LoadOrder::lootRepoFor(game);
+    if (repo.isEmpty() || LoadOrder::hasFreshRules(m_deployer.dataRoot(), repo)) {
+        finishSortLoadOrder(game, profileName, {});
+        return;
+    }
+    setBusy(true);
+    setStatus(tr("Downloading sorting rules for %1...").arg(game.title));
+    QNetworkRequest req(QUrl(LoadOrder::lootMasterlistUrl(repo, m_lootBaseUrl)));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setTransferTimeout(15000);
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, game, profileName, locker] {
+        reply->deleteLater();
+        setBusy(false);
+        finishSortLoadOrder(game, profileName, reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray());
+    });
+}
+
+void Backend::finishSortLoadOrder(const GameEntry &game, const QString &profileName, const QByteArray &answer) {
+    const GameModState st = m_deployer.loadState(game.id);
+    const ProfileEntry *p = st.findProfile(profileName);
+    if (!p || p->isVanilla)
+        return;
+    LootMasterlist rules;
+    const QString repo = LoadOrder::lootRepoFor(game);
+    const bool hasRules = repo.isEmpty() || LoadOrder::takeRules(m_deployer.dataRoot(), repo, answer, &rules);
+    const SortResult sorted = LoadOrder::sortProfileMods(game, *p, rules);
+    if (sorted.movedCount > 0) {
+        QString err;
+        if (!m_deployer.reorderProfileMods(game.id, profileName, sorted.orderedModIds, &err)) {
+            setStatus(err, true);
+            return;
+        }
+        const DeployResult res = deploy(game, profileName, m_autoPatchProton);
+        reloadCurrentGameState();
+        if (!res.ok) {
+            setStatus(res.message, true);
+            return;
+        }
+    } else {
+        reloadCurrentGameState();
+    }
+    const QString done = sorted.movedCount == 0 ? tr("Load order is already sorted.")
+                                                : tr("Sorted load order (%1 mods moved).").arg(sorted.movedCount);
+    if (!sorted.warnings.isEmpty())
+        setStatus(done + " " + sorted.warnings.mid(0, 3).join(' '), true);
+    else if (!hasRules)
+        setStatus(done + " " + tr("The rules for %1 couldn't be downloaded, so this only looked at what each mod needs. Try again later.").arg(game.title), true);
+    else
+        setStatus(done);
+}
+
 void Backend::removeMod(const QString &modId) {
     const GameEntry *g = selectedGame();
     if (!g)
@@ -1839,6 +1918,23 @@ void Backend::handleNxmLink(const QString &nxmUrl) {
     if (u.scheme().compare("nxm", Qt::CaseInsensitive) != 0)
         return;
 
+    if (const NexusCollectionRef collection = NexusCollection::parseUrl(u.toString()); collection.valid) {
+        const GameEntry *game = selectedGame();
+        for (int i = 0; (!game || game->nexusDomain != collection.domain) && i < m_allGames.size(); ++i) {
+            if (m_allGames[i].nexusDomain == collection.domain)
+                game = &m_allGames[i];
+        }
+        if (!game || game->nexusDomain != collection.domain) {
+            setStatus(tr("This mod is for %1, which isn't in your game list. Add the game first.").arg(collection.domain), true);
+            return;
+        }
+        if (const QString id = game->id; id != selectedGameId()) {
+            setGameFilter({});
+            selectGameById(id);
+        }
+        emit collectionOffered(u.toString());
+        return;
+    }
     static const QRegularExpression pathRe(QStringLiteral("^/mods/(\\d+)/files/(\\d+)"));
     const QRegularExpressionMatch m = pathRe.match(u.path());
     if (!m.hasMatch()) {
@@ -1873,6 +1969,24 @@ void Backend::handleNxmLink(const QString &nxmUrl) {
         m_linkWithoutKey = nxmUrl;
         setStatus(tr("Paste your Nexus API key in Share & Settings and click Save. Modbox then continues with this mod."), true);
         return;
+    }
+
+    // The collection that is coming in right now has this file on its list, so the player said yes already.
+    if (m_collecting.gameId == link.gameId) {
+        const GameModState state = m_deployer.loadState(link.gameId);
+        const ProfileEntry *pack = state.findProfile(m_collecting.profile);
+        for (const WantedFile &file : pack ? pack->wanted : QList<WantedFile>()) {
+            if (file.domain == link.domain && file.modId == link.modId && file.fileId == link.fileId) {
+                if (m_busy) {
+                    m_collecting.keys.insert(file.key(), link.query);
+                    return;
+                }
+                link.url = "https://www.nexusmods.com/" + link.domain + "/mods/" + link.modId;
+                link.modName = file.name;
+                downloadNexusFile(link, m_collecting.profile, file.key(), file.version);
+                return;
+            }
+        }
     }
 
     // Any web page can open such a link, so ask before anything is installed.
@@ -2106,6 +2220,238 @@ void Backend::openModWebPage(const QString &url) {
     QDesktopServices::openUrl(u);
 }
 
+void Backend::clearNexusCollection() {
+    if (m_nexusCollectionReply)
+        m_nexusCollectionReply->abort();
+    m_nexusCollectionLoading = false;
+    m_nexusCollectionError.clear();
+    m_nexusCollection = {};
+    emit nexusCollectionChanged();
+}
+
+void Backend::fetchNexusCollection(const QString &urlOrSlug) {
+    const GameEntry *g = selectedGame();
+    const NexusCollectionRef ref = NexusCollection::parseUrl(urlOrSlug, g ? g->nexusDomain : QString());
+    if (m_nexusCollectionReply)
+        m_nexusCollectionReply->abort();
+    m_nexusCollection = {};
+    if (!ref.valid) {
+        m_nexusCollectionLoading = false;
+        m_nexusCollectionError = tr("That doesn't look like a Nexus Mods collection link.");
+        emit nexusCollectionChanged();
+        return;
+    }
+    m_nexusCollectionLoading = true;
+    m_nexusCollectionError.clear();
+    emit nexusCollectionChanged();
+
+    QNetworkRequest req(QUrl(m_nexusUrl + "/v2/graphql"));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+    req.setTransferTimeout(20000);
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = m_nam.post(req, NexusCollection::question(ref));
+    m_nexusCollectionReply = reply;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, ref, locker] {
+        reply->deleteLater();
+        if (reply != m_nexusCollectionReply || reply->error() == QNetworkReply::OperationCanceledError)
+            return;
+        m_nexusCollectionLoading = false;
+        const QByteArray body = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError) {
+            m_nexusCollectionError = tr("Can't reach Nexus Mods right now. Try again in a moment.");
+            emit nexusCollectionChanged();
+            return;
+        }
+        const NexusCollectionInfo parsed = NexusCollection::readAnswer(body, ref);
+        if (!parsed.valid) {
+            m_nexusCollectionError = tr("Couldn't find that collection on Nexus Mods.");
+            emit nexusCollectionChanged();
+            return;
+        }
+        m_nexusCollection = parsed;
+        emit nexusCollectionChanged();
+    });
+}
+
+QVariantMap Backend::nexusCollection() const {
+    QVariantMap map = m_nexusCollection.toVariantMap();
+    if (const GameEntry *g = selectedGame(); g && m_nexusCollection.valid && g->nexusDomain.compare(m_nexusCollection.domain, Qt::CaseInsensitive) != 0)
+        map.insert("wrongGame", tr("This collection is for %1, not %2.").arg(m_nexusCollection.domain, g->title));
+    return map;
+}
+
+void Backend::installNexusCollection(bool includeOptional) {
+    const GameEntry *g = selectedGame();
+    if (!g || !m_nexusCollection.valid || nexusCollection().contains("wrongGame") || refusedForAntiCheat(*g))
+        return;
+    if (m_nexusApiKey.trimmed().isEmpty()) {
+        setStatus(tr("Add your free Nexus Mods key in Share & Settings to install a Nexus Mods collection."), true);
+        return;
+    }
+    QList<WantedFile> wanted;
+    for (const NexusCollectionInfo::File &file : std::as_const(m_nexusCollection.files)) {
+        if (!file.optional || includeOptional)
+            wanted << file;
+    }
+    if (wanted.isEmpty()) {
+        setStatus(tr("This collection has no mods to install."), true);
+        return;
+    }
+
+    const QString gameId = g->id, collection = m_nexusCollection.name, base = collection.left(34).trimmed();
+    QString name = base, err;
+    for (int n = 2; n < 100 && !Deployer::isFreeName(m_currentState, name); ++n)
+        name = base + QStringLiteral(" (%1)").arg(n);
+    const auto fill = [&](GameModState &state) {
+        ProfileEntry *pack = state.findProfile(name);
+        if (!pack)
+            return false;
+        pack->collection = collection;
+        pack->collectionSize = int(wanted.size());
+        pack->wanted = wanted;
+        return true;
+    };
+    if (!m_deployer.createProfile(gameId, name, QString(), &err) || !m_deployer.updateState(gameId, fill, &err)
+        || !m_deployer.setActiveProfile(gameId, name, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    reloadCurrentGameState();
+    continueCollection();
+}
+
+QVariantMap Backend::collection() const {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !pack || pack->wanted.isEmpty())
+        return {};
+    return {{"name", pack->collection}, {"size", pack->collectionSize}, {"left", int(pack->wanted.size())}, {"next", pack->wanted.first().name},
+            {"elsewhere", !pack->wanted.first().url.isEmpty()}, {"running", m_collecting.runs(g->id, pack->name)}};
+}
+
+void Backend::continueCollection() {
+    const GameEntry *g = selectedGame();
+    if (!g || m_busy || collection().isEmpty() || refusedForAntiCheat(*g))
+        return;
+    if (m_nexusApiKey.trimmed().isEmpty()) {
+        setStatus(tr("Add your free Nexus Mods key in Share & Settings to install a Nexus Mods collection."), true);
+        return;
+    }
+    m_collecting = {g->id, m_currentState.activeProfile};
+    emit profileStateChanged();
+    nextFromCollection(true);
+}
+
+void Backend::nextFromCollection(bool asked) {
+    const GameEntry *g = gameById(m_collecting.gameId);
+    const GameModState state = m_deployer.loadState(m_collecting.gameId);
+    const ProfileEntry *pack = state.findProfile(m_collecting.profile);
+    if (!g || !pack) {
+        stopCollecting(g ? QString() : tr("That game is no longer in the list."), true);
+        return;
+    }
+    if (pack->wanted.isEmpty()) {
+        stopCollecting(tr("All of %1 is in the pack %2. Click Play with Mods to start.").arg(pack->collection, pack->name), false);
+        return;
+    }
+    const auto clicked = std::find_if(pack->wanted.cbegin(), pack->wanted.cend(), [&](const WantedFile &w) { return m_collecting.keys.contains(w.key()); });
+    const WantedFile file = clicked != pack->wanted.cend() ? *clicked : pack->wanted.first();
+    if (file.url.isEmpty()) {
+        const NexusLink link{"https://www.nexusmods.com/" + file.domain + "/mods/" + file.modId, file.domain, file.modId, file.fileId,
+                             m_collecting.keys.take(file.key()), g->id, file.name};
+        downloadNexusFile(link, pack->name, file.key(), file.version);
+        return;
+    }
+    if (!asked) { // Nobody expects a page of another site to open by itself
+        stopCollecting(tr("What is left isn't on Nexus Mods. Click Continue to open the page of %1.").arg(file.name), false);
+        return;
+    }
+    m_deployer.updateState(g->id, [&](GameModState &now) {
+        ProfileEntry *p = now.findProfile(m_collecting.profile);
+        return p && p->wanted.removeIf([&](const WantedFile &w) { return w.url == file.url; }) > 0;
+    });
+    QDesktopServices::openUrl(QUrl(file.url));
+    stopCollecting(tr("Download %1 from the page that just opened and drop the file here.").arg(file.name), false);
+}
+
+// Also puts what came so far into the game.
+void Backend::stopCollecting(const QString &message, bool isError) {
+    const auto was = std::exchange(m_collecting, {});
+    setBusy(false);
+    const GameEntry *found = gameById(was.gameId);
+    if (found && inUse(was.gameId, was.profile)) {
+        const GameEntry game = *found;
+        const GameModState state = m_deployer.loadState(game.id);
+        if (const ProfileEntry *pack = state.findProfile(was.profile); pack && !pack->mods.isEmpty()) {
+            if (const DeployResult res = deploy(game, was.profile, m_autoPatchProton); !res.ok) {
+                reloadCurrentGameState();
+                setStatus(res.message, true);
+                return;
+            }
+        }
+    }
+    reloadCurrentGameState();
+    if (!message.isEmpty())
+        setStatus(message, isError);
+}
+
+void Backend::pauseCollection() {
+    if (m_collecting.gameId.isEmpty())
+        return;
+    const QString message = tr("Paused. Continue whenever you like.");
+    if (!m_busy) {
+        stopCollecting(message, false);
+        return;
+    }
+    m_collecting = {}; // The download that is running still gets added
+    emit profileStateChanged();
+    setStatus(message);
+}
+
+void Backend::skipCollectionFile() {
+    const GameEntry *g = selectedGame();
+    if (!g || collection().isEmpty() || (m_busy && m_collecting.runs(g->id, m_currentState.activeProfile)))
+        return;
+    QString err;
+    if (!m_deployer.updateState(g->id, [&](GameModState &state) {
+            ProfileEntry *pack = state.findProfile(m_currentState.activeProfile);
+            if (!pack || pack->wanted.isEmpty())
+                return false;
+            pack->wanted.removeFirst();
+            --pack->collectionSize;
+            return true;
+        }, &err)) {
+        setStatus(err, true);
+        return;
+    }
+    const bool running = m_collecting.runs(g->id, m_currentState.activeProfile);
+    reloadCurrentGameState();
+    if (running)
+        nextFromCollection();
+}
+
+void Backend::forgetCollection() {
+    const GameEntry *g = selectedGame();
+    if (!g || collection().isEmpty())
+        return;
+    QString err;
+    if (!m_deployer.updateState(g->id, [&](GameModState &state) {
+            if (ProfileEntry *pack = state.findProfile(m_currentState.activeProfile))
+                pack->wanted.clear();
+            return true;
+        }, &err))
+        setStatus(err, true);
+    if (m_collecting.runs(g->id, m_currentState.activeProfile))
+        stopCollecting({}, false);
+    else
+        reloadCurrentGameState();
+}
+
+static QUrl nexusFilePage(const QString &domain, const QString &modId, const QString &fileId) {
+    return QUrl("https://www.nexusmods.com/" + domain + "/mods/" + modId + "?tab=files" + (fileId.isEmpty() ? QString() : "&file_id=" + fileId + "&nmm=1"));
+}
+
 // Asks which files the mod has first: for the newest one when none was chosen, and to see whether it
 // takes the place of a file that is in the pack already.
 void Backend::downloadFromNexus(NexusLink link, const QString &profile) {
@@ -2113,11 +2459,8 @@ void Backend::downloadFromNexus(NexusLink link, const QString &profile) {
     setStatus(tr("Downloading %1...").arg(link.modName));
     auto locker = std::make_shared<QEventLoopLocker>();
     const QString base = "/v1/games/" + link.domain + "/mods/" + link.modId + "/files";
-    const auto pageFor = [](const NexusLink &l) {
-        return QUrl("https://www.nexusmods.com/" + l.domain + "/mods/" + l.modId + "?tab=files" + (l.fileId.isEmpty() ? QString() : "&file_id=" + l.fileId + "&nmm=1"));
-    };
     QNetworkReply *list = askNexus(base + ".json");
-    connect(list, &QNetworkReply::finished, this, [this, list, link, profile, base, pageFor, locker]() mutable {
+    connect(list, &QNetworkReply::finished, this, [this, list, link, profile, base, locker]() mutable {
         list->deleteLater();
         const QJsonObject answer = QJsonDocument::fromJson(list->readAll()).object();
         const QJsonArray files = answer.value("files").toArray();
@@ -2160,7 +2503,7 @@ void Backend::downloadFromNexus(NexusLink link, const QString &profile) {
             }
             if (link.fileId.isEmpty()) {
                 setBusy(false);
-                QDesktopServices::openUrl(pageFor(link));
+                QDesktopServices::openUrl(nexusFilePage(link.domain, link.modId, link.fileId));
                 setStatus(tr("Choose a file of %1 in your browser, with Mod Manager Download.").arg(link.modName));
                 return;
             }
@@ -2183,35 +2526,57 @@ void Backend::downloadFromNexus(NexusLink link, const QString &profile) {
         }
         QString id = prefix + link.fileId;
         const GameModState state = m_deployer.loadState(link.gameId);
-        if (const ProfileEntry *pack = state.findProfile(profile)) {
+        const ProfileEntry *pack = state.findProfile(profile);
+        const bool isWanted = pack && std::any_of(pack->wanted.cbegin(), pack->wanted.cend(), [&](const WantedFile &file) { return file.key() == id; });
+        if (pack && !isWanted) {
             for (const ModEntry &m : pack->mods) {
                 if (m.id.startsWith(prefix) && earlier.contains(m.id.mid(prefix.size())))
                     id = m.id;
             }
         }
 
-        QNetworkReply *reply = askNexus(base + "/" + link.fileId + "/download_link.json", link.query);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, link, profile, id, version, pageFor, locker] {
-            reply->deleteLater();
-            const QUrl url(QJsonDocument::fromJson(reply->readAll()).array().first().toObject().value("URI").toString());
-            if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 403 && link.query.isEmpty()) {
-                setBusy(false); // Only paying members download without the page
-                QDesktopServices::openUrl(pageFor(link));
-                setStatus(tr("Click Slow Download on the page that just opened, and %1 comes back to Modbox.").arg(link.modName));
-                return;
-            }
-            if (reply->error() != QNetworkReply::NoError || url.isEmpty()) {
-                setBusy(false);
-                setStatus(tr("Nexus didn't give Modbox the download of %1. Click the button on its Nexus page again. (%2)")
-                              .arg(link.modName, reply->error() == QNetworkReply::NoError ? tr("empty answer") : reply->errorString()), true);
-                return;
-            }
-            const QString suffix = QFileInfo(url.path()).suffix().toLower();
-            const QString dest = m_deployer.dataRoot() + "/downloads/" + id + (suffix.isEmpty() ? QString() : "." + Deployer::sanitizeModId(suffix));
-            m_store.downloadToFile(url.toString(QUrl::FullyEncoded), dest,
-                                   {{"kind", "url_mod"}, {"url", "https://www.nexusmods.com/" + link.domain + "/mods/" + link.modId}, {"source", "nexus"},
-                                    {"modId", id}, {"name", link.modName}, {"version", version}, {"gameId", link.gameId}, {"profile", profile}});
-        });
+        downloadNexusFile(link, profile, id, version);
+    });
+}
+
+void Backend::downloadNexusFile(const NexusLink &link, const QString &profile, const QString &id, const QString &version) {
+    setBusy(true);
+    setStatus(tr("Downloading %1...").arg(link.modName));
+    auto locker = std::make_shared<QEventLoopLocker>();
+    QNetworkReply *reply = askNexus("/v1/games/" + link.domain + "/mods/" + link.modId + "/files/" + link.fileId + "/download_link.json", link.query);
+    const bool collecting = m_collecting.runs(link.gameId, profile);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, link, profile, id, version, collecting, locker] {
+        reply->deleteLater();
+        if (collecting && !m_collecting.runs(link.gameId, profile)) { // Paused meanwhile
+            m_collecting = {link.gameId, profile};
+            stopCollecting({}, false);
+            return;
+        }
+        const QUrl url(QJsonDocument::fromJson(reply->readAll()).array().first().toObject().value("URI").toString());
+        const int answer = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (answer == 403 && link.query.isEmpty()) {
+            setBusy(false); // Only paying members download without the page
+            QDesktopServices::openUrl(nexusFilePage(link.domain, link.modId, link.fileId));
+            setStatus(tr("Click Slow Download on the page that just opened, and %1 comes back to Modbox.").arg(link.modName));
+            return;
+        }
+        if (reply->error() != QNetworkReply::NoError || url.isEmpty()) {
+            setBusy(false);
+            const QString problem = answer == 429
+                ? tr("Nexus Mods only allows so many downloads a day. Try again in an hour.")
+                : tr("Nexus didn't give Modbox the download of %1. Click the button on its Nexus page again. (%2)")
+                      .arg(link.modName, reply->error() == QNetworkReply::NoError ? tr("empty answer") : reply->errorString());
+            if (collecting)
+                stopCollecting(problem, true);
+            else
+                setStatus(problem, true);
+            return;
+        }
+        const QString suffix = QFileInfo(url.path()).suffix().toLower();
+        const QString dest = m_deployer.dataRoot() + "/downloads/" + id + (suffix.isEmpty() ? QString() : "." + Deployer::sanitizeModId(suffix));
+        m_store.downloadToFile(url.toString(QUrl::FullyEncoded), dest,
+                               {{"kind", "url_mod"}, {"url", "https://www.nexusmods.com/" + link.domain + "/mods/" + link.modId}, {"source", "nexus"},
+                                {"modId", id}, {"name", link.modName}, {"version", version}, {"gameId", link.gameId}, {"profile", profile}});
     });
 }
 
@@ -2317,7 +2682,13 @@ void Backend::installSetupPackages(QList<StorePackage> packages) {
     g = gameById(m_setup.gameId);
     const UnityBuild unity = GameDiscovery::inspectUnity(g->installPath);
     const bool melon = g->loaderType == "MelonLoader";
-    if (packages.isEmpty() && g->loaderType == "GDWeave") {
+    if (g->loaderType == "SMAPI") {
+        if (!isLinuxStardew(g->installPath)) {
+            failSetup(tr("This is the Windows version of %1. Switch it to the Linux version: in Steam, open the game's Properties and turn off the compatibility tool.").arg(g->title));
+            return;
+        }
+        packages = {StoreClient::smapiPackage()};
+    } else if (packages.isEmpty() && g->loaderType == "GDWeave") {
         packages = {StoreClient::gdWeavePackage()};
     } else if (packages.isEmpty() && (melon || g->loaderType == "BepInEx")) {
         packages = {melon ? StoreClient::melonLoaderFor(unity) : StoreClient::bepInExFor(unity)};
@@ -2408,7 +2779,7 @@ void Backend::finishSetup() {
                      "while %2 prepares the game.").arg(game.title, loaders));
     else if (!loaders.isEmpty())
         setStatus(tr("%1 is set up with %2. Add mods, then click Play with Mods.").arg(game.title, loaders));
-    else if (unreal || game.loaderType == "REDengine" || game.loaderType == "Recomp")
+    else if (unreal || game.loaderType == "REDengine" || game.loaderType == "Recomp" || game.loaderType == "BG3")
         setStatus(tr("%1 is ready for mods! Drop any downloaded mod file onto Modbox.").arg(game.title));
     else
         setStatus(tr("%1 has no mod loader to install. Drop a mod onto Modbox and it goes into the game folder.").arg(game.title));
@@ -3398,7 +3769,7 @@ bool Backend::startFomodWizard(const GameEntry &game,
     }
 
     QString err;
-    const bool isParts = FomodInstaller::findModuleConfig(extractDir).isEmpty() && FomodInstaller::partsOf(extractDir, &session->config);
+    const bool isParts = FomodInstaller::findModuleConfig(extractDir).isEmpty() && FomodInstaller::partsOf(extractDir, Deployer::partsKind(game), &session->config);
     if (!isParts && !FomodInstaller::parse(extractDir, &session->config, &err)) {
         setStatus(err, true);
         if (error)
@@ -3639,7 +4010,7 @@ void Backend::confirmFomodInstall() {
     if (session->removeSource)
         QFile::remove(session->sourcePath);
 
-    if (ok && inUse(game.id, profile)) {
+    if (ok && inUse(game.id, profile) && !m_collecting.runs(game.id, profile)) { // A whole collection goes into the game at once
         const GameEntry now = gameById(game.id) ? *gameById(game.id) : game;
         const DeployResult res = deploy(now, profile, m_autoPatchProton);
         ok = res.ok;
@@ -3655,6 +4026,8 @@ void Backend::confirmFomodInstall() {
         setStatus(isUpdate ? tr("Updated %1 to version %2.").arg(installed.name, installed.version) : addedMessage(game, profile, installed.name));
     else
         setStatus(err, true);
+    if (m_collecting.runs(game.id, profile))
+        ok ? nextFromCollection() : stopCollecting(err, true);
 }
 
 void Backend::cancelFomodInstall() {
@@ -3668,4 +4041,6 @@ void Backend::cancelFomodInstall() {
         QFile::remove(session->sourcePath);
     emit fomodChanged();
     setStatus(tr("Cancelled adding %1.").arg(name));
+    if (m_collecting.runs(session->game.id, session->profile))
+        stopCollecting(m_statusMessage, false);
 }

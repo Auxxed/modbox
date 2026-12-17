@@ -29,11 +29,14 @@
 #include <memory>
 #include <sys/stat.h>
 
+#include "baldursgate.h"
 #include "filelock.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "loadorder.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
+#include "stardew.h"
 
 namespace {
 
@@ -41,6 +44,7 @@ namespace {
 constexpr quint64 kUnpackAllowance = 64 * 1024 * 1024; // An archive may unpack to this much...
 constexpr qint64 kMaxRatio = 50;                      // ...plus 50 times its own size
 constexpr quint64 kMaxEntries = 200000;
+const QString kUnfinished = QStringLiteral(".modbox-part"); // After the name of a file that is being written
 constexpr qint64 kKeepFree = 1024LL * 1024 * 1024;
 constexpr int kUnpackTimeoutMs = 30 * 60 * 1000;
 
@@ -130,6 +134,21 @@ bool splitWindowsPaths(const QString &folder) {
     return true;
 }
 
+bool isCyberpunk(const GameEntry &game) {
+    return game.nexusDomain == "cyberpunk2077" || game.appId == "1091500" || QFileInfo::exists(game.installPath + "/bin/x64/Cyberpunk2077.exe");
+}
+
+// Where Cyberpunk 2077 reads this file from, or "" if it doesn't.
+QString cyberpunkPlace(const QString &file) {
+    static const QSet<QString> read = {"archive", "bin", "engine", "mods", "r6", "red4ext", "tools"};
+    const QString lower = file.toLower();
+    if (lower.startsWith("archive/pc/patch/")) // Where mods went before the game had a folder for them
+        return "archive/pc/mod/" + file.section('/', 3);
+    if (file.contains('/') && read.contains(lower.section('/', 0, 0)))
+        return file;
+    return lower.endsWith(".archive") || lower.endsWith(".xl") ? "archive/pc/mod/" + file.section('/', -1) : QString();
+}
+
 // Many downloads put the mod in one more folder, such as "CoolMod-123-1-0/BepInEx/plugins/Cool.dll".
 // Takes that folder away when what is in it only makes sense one level up.
 void unwrap(const QString &folder, const GameEntry &game) {
@@ -151,13 +170,20 @@ void unwrap(const QString &folder, const GameEntry &game) {
     const QString lower = wrapper.toLower();
     // The Witcher 3 tells mods by modName and dlcName folders, and a game's own folder says where to go.
     const bool isNamedMod = game.loaderType == "REDengine" && (lower.startsWith("mod") || lower.startsWith("dlc"));
+    const bool isStardew = game.loaderType == "SMAPI", isBg3 = game.loaderType == "BG3";
+    static const QSet<QString> inBg3 = {"data", "generated", "public", "localization", "video", "nativemods"};
     if (wrapper.isEmpty() || known.contains(lower) || lower.startsWith("bepinexpack") || isNamedMod
-        || (isBethesda && isDataFolder(lower))
+        || (isBethesda && isDataFolder(lower)) || (isBg3 && inBg3.contains(lower))
         || (!game.installPath.isEmpty()
             && QFileInfo(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, wrapper)).isDir()))
         return;
     const QDir inner(outer.filePath(wrapper));
     const QFileInfoList inside = inner.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+    const bool isStardewMod = isStardew && std::any_of(inside.cbegin(), inside.cend(), [](const QFileInfo &entry) {
+        return entry.fileName().compare("manifest.json", Qt::CaseInsensitive) == 0;
+    });
+    if (isStardewMod) // Each mod of Stardew Valley is a folder
+        return;
     const bool isUnreal = game.loaderType == "UE4SS" || game.loaderType == "UnrealPak";
     const bool isRoot = std::any_of(inside.cbegin(), inside.cend(), [&](const QFileInfo &entry) {
         static const QSet<QString> folders = {"bepinex", "plugins", "patchers", "config", "r6", "red4ext", "archive", "bin", "mods", "ue4ss", "mod", "pak",
@@ -165,7 +191,8 @@ void unwrap(const QString &folder, const GameEntry &game) {
         static const QSet<QString> files = {"winhttp.dll", "version.dll", "dwmapi.dll", "winmm.dll", "doorstop_config.ini", "run_bepinex.sh"};
         const QString name = entry.fileName().toLower();
         if (entry.isDir())
-            return folders.contains(name) || (isUnreal && name == "scripts") || (isBethesda && (name == "data" || isDataFolder(name)));
+            return folders.contains(name) || (isUnreal && name == "scripts") || (isBethesda && (name == "data" || isDataFolder(name)))
+                   || (isBg3 && inBg3.contains(name)) || (isStardew && QFileInfo(entry.filePath() + "/manifest.json").isFile());
         return files.contains(name) || name.endsWith(".pak") || name.endsWith(".asi") || (isBethesda && isDataFile(name));
     });
     if (!isRoot)
@@ -202,7 +229,7 @@ bool moveFile(const QString &from, const QString &to) {
     if (errno != EXDEV)
         return false;
     // The game is on another drive than Modbox's data: copy next to the destination first.
-    const QString part = to + ".modbox-part";
+    const QString part = to + kUnfinished;
     QFile::remove(part);
     const QFileInfo info(from);
     std::error_code failed;
@@ -222,6 +249,16 @@ bool moveFile(const QString &from, const QString &to) {
     }
     flushToDisk(QFileInfo(to).absolutePath());
     return QFile::remove(from);
+}
+
+// For the few files that can't be a link. The same here: it is all there, or not at all.
+bool copyFile(const QString &from, const QString &to) {
+    const QString part = to + kUnfinished;
+    QFile::remove(part);
+    if (QFile::copy(from, part) && flushToDisk(part) && std::rename(QFile::encodeName(part).constData(), QFile::encodeName(to).constData()) == 0)
+        return true;
+    QFile::remove(part);
+    return false;
 }
 
 QString antiCheatRefusal(const GameEntry &game) {
@@ -1191,6 +1228,12 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    if (game.loaderType == "SMAPI") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("smapi");
+        return placeStardewFiles(stagedFiles, smapiModsIn(stagingDir), modId);
+    }
+
     // Bethesda Creation Engine (Skyrim SE, Fallout 4, New Vegas, Oblivion, Starfield):
     // route loose Data assets & plugins (.esp/.esm/.esl/.bsa/.ba2) into Data/, while script extenders stay at root.
     if (game.loaderType == "CreationEngine") {
@@ -1382,6 +1425,44 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    // What isn't a .pak replaces the game's files. The .pak files go to a folder outside the game, see planBg3().
+    if (game.loaderType == "BG3") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("bg3");
+        static const QSet<QString> inData = {"generated", "public", "mods", "localization", "video"};
+        for (const QString &f : stagedFiles) {
+            const QString lower = f.toLower(), top = lower.section('/', 0, 0);
+            if (lower.endsWith(".pak"))
+                continue;
+            if (!f.contains('/')) {
+                // The Script Extender and the Native Mod Loader come without their folder.
+                if (lower.endsWith(".dll") || lower.startsWith("scriptextender"))
+                    map.insert(f, "bin/" + f);
+            } else if (top == "bin" || top == "data") {
+                map.insert(f, f);
+            } else if (top == "nativemods") {
+                map.insert(f, "bin/" + f);
+            } else if (inData.contains(top)) {
+                map.insert(f, "Data/" + f);
+            }
+        }
+        return map;
+    }
+
+    if (game.loaderType == "REDengine" && isCyberpunk(game)) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("cyberpunk");
+        const bool knowsItsPlace = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) { return !cyberpunkPlace(f).isEmpty(); });
+        for (const QString &f : stagedFiles) {
+            const QString place = cyberpunkPlace(f);
+            if (!place.isEmpty())
+                map.insert(f, place);
+            else if (!knowsItsPlace && !isMetadataBoilerplateFile(f)) // With it, the rest is pictures and instructions
+                map.insert(f, f);
+        }
+        return map;
+    }
+
     // Witcher 3 downloads are bare modName/ and dlcName/ folders that belong in mods/ and dlc/.
     if (game.loaderType == "REDengine" && QDir(game.installPath + "/content").exists()) {
         if (detectedKindOut)
@@ -1421,6 +1502,12 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     return map;
 }
 
+QString Deployer::partsKind(const GameEntry &game) {
+    if (game.loaderType == "CreationEngine" || game.loaderType == "BG3")
+        return game.loaderType;
+    return game.loaderType == "REDengine" && isCyberpunk(game) ? QStringLiteral("Cyberpunk") : QString();
+}
+
 bool Deployer::installFromPath(const GameEntry &game,
                                const QString &profileName,
                                const QString &localPath,
@@ -1454,7 +1541,7 @@ bool Deployer::installFromPath(const GameEntry &game,
 
     const QString baseName = metadataHint.name.isEmpty() ? nameFromPath(srcInfo) : metadataHint.name;
     // Without the number after the last point, so that the next version of a folder replaces this one.
-    const QString modId = sanitizeModId(!metadataHint.id.isEmpty() ? metadataHint.id : metadataHint.name.isEmpty() ? srcInfo.completeBaseName() : baseName);
+    QString modId = sanitizeModId(!metadataHint.id.isEmpty() ? metadataHint.id : metadataHint.name.isEmpty() ? srcInfo.completeBaseName() : baseName);
 
     // Unpack to one side first: a broken download can't damage a copy that works, and other
     // changes to the game don't have to wait for it.
@@ -1469,6 +1556,7 @@ bool Deployer::installFromPath(const GameEntry &game,
         return fail(tr("Couldn't save the mod's files in %1.").arg(m_dataRoot + "/staging"));
 
     QString hash;
+    ModEntry mod = metadataHint;
     if (srcInfo.isDir()) {
         if (!copyDirRecursive(localPath, unpacked, error))
             return false;
@@ -1477,8 +1565,24 @@ bool Deployer::installFromPath(const GameEntry &game,
         hash = sha256File(localPath);
         if (!extractArchive(localPath, unpacked, error))
             return false;
-        if (const QString problem = notAMod(unpacked); !problem.isEmpty())
+        const QString smapi = game.loaderType == "SMAPI" ? smapiPayload(unpacked) : QString();
+        if (!smapi.isEmpty() && !isLinuxStardew(game.installPath))
+            return fail(tr("This is the Windows version of %1. Switch it to the Linux version: in Steam, open the game's Properties and turn off the compatibility tool.").arg(game.title));
+        if (!smapi.isEmpty()) {
+            // SMAPI's installer. What it would put in the game goes into the pack instead, so it can be taken out again.
+            const QString payload = incoming.filePath("smapi");
+            if (!QFile::rename(smapi, smapi + ".zip") || !QDir().mkpath(payload) || !extractArchive(smapi + ".zip", payload, error))
+                return false;
+            const auto version = QRegularExpression("\\d+(?:\\.\\d+)+").match(QFileInfo(smapi).path().section('/', -3, -3));
+            if (!prepareSmapi(payload) || !QDir(unpacked).removeRecursively() || !QDir().rename(payload, unpacked))
+                return fail(tr("This version of SMAPI is packed in a way that Modbox doesn't know."));
+            modId = QStringLiteral("Pathoschild-SMAPI"); // The next version takes its place
+            mod.name = QStringLiteral("SMAPI");
+            mod.author = QStringLiteral("Pathoschild");
+            mod.version = version.hasMatch() ? version.captured(0) : metadataHint.version;
+        } else if (const QString problem = notAMod(unpacked); !problem.isEmpty()) {
             return fail(problem);
+        }
         unwrap(unpacked, game);
     } else {
         hash = sha256File(localPath);
@@ -1493,7 +1597,7 @@ bool Deployer::installFromPath(const GameEntry &game,
     const bool hasInstaller = !FomodInstaller::findModuleConfig(unpacked).isEmpty();
     if (hasInstaller && !FomodInstaller::parse(unpacked, &fomodCfg, error))
         return false;
-    if (hasInstaller || (game.loaderType == "CreationEngine" && FomodInstaller::partsOf(unpacked, &fomodCfg))) {
+    if (hasInstaller || FomodInstaller::partsOf(unpacked, partsKind(game), &fomodCfg)) {
         const QString assembled = incoming.filePath("assembled");
         fomodCfg.fileState = fileStates(game, profileName, modId);
         const GameModState state = loadState(game.id);
@@ -1518,7 +1622,6 @@ bool Deployer::installFromPath(const GameEntry &game,
         QFile::setPermissions(script, QFile::permissions(script) | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
 
     // Parse Thunderstore manifest.json inside the archive if present.
-    ModEntry mod = metadataHint;
     mod.id = modId;
     if (mod.name.isEmpty())
         mod.name = baseName;
@@ -1542,6 +1645,29 @@ bool Deployer::installFromPath(const GameEntry &game,
             mod.dependencies = strings(mObj.value("dependencies")).mid(0, 500);
     }
     tsManifest.close();
+
+    if (game.loaderType == "SMAPI") {
+        const QList<SmapiMod> inside = smapiModsIn(unpacked);
+        if (inside.size() == 1) {
+            const SmapiMod &only = inside.first();
+            if (mod.name == baseName && !only.name.isEmpty())
+                mod.name = only.name;
+            if (mod.version == "1.0.0" && !only.version.isEmpty())
+                mod.version = only.version;
+            mod.author = mod.author.isEmpty() ? only.author : mod.author;
+            mod.description = mod.description.isEmpty() ? only.description : mod.description;
+        }
+        mod.provides.clear();
+        mod.dependencies.clear();
+        for (const SmapiMod &one : inside)
+            mod.provides << plainText(one.id, 200);
+        for (const SmapiMod &one : inside) {
+            for (const QString &id : one.needs) {
+                if (!mod.provides.contains(id, Qt::CaseInsensitive) && !mod.dependencies.contains(id, Qt::CaseInsensitive))
+                    mod.dependencies << id;
+            }
+        }
+    }
 
     // All of this is shown on screen, and whoever made the archive wrote it.
     mod.name = plainText(mod.name, 100);
@@ -1594,12 +1720,20 @@ bool Deployer::installFromPath(const GameEntry &game,
 
     QString detectedKind;
     mod.files = computeFileMapping(game, mod.id, mod.stagingPath, &detectedKind).values();
+    if (game.loaderType == "BG3") {
+        // These don't go into the game's folder, but two mods with the same one still clash.
+        for (QDirIterator it(mod.stagingPath, {"*.pak"}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            mod.files << "Mods/" + it.nextFileInfo().fileName();
+    }
     mod.files.sort();
     mod.installKind = detectedKind;
     if (existing != profile->mods.end())
         *existing = mod;
     else
         profile->mods.append(mod);
+
+    // SMAPI gets its own id, so this goes by the one it was asked for with.
+    profile->wanted.removeIf([&](const WantedFile &file) { return file.key() == mod.id || file.key() == metadataHint.id; });
 
     recomputeConflicts(profile);
     if (!saveState(state, error)) {
@@ -1778,6 +1912,26 @@ bool Deployer::setModAfter(const QString &gameId, const QString &profileName, co
                 p->mods[i].priority = (i + 1) * 10;
             recomputeConflicts(p);
         }
+        return true;
+    }, error);
+}
+
+bool Deployer::reorderProfileMods(const QString &gameId, const QString &profileName, const QStringList &orderedModIds, QString *error) const {
+    return updateState(gameId, [&](GameModState &state) {
+        ProfileEntry *p = profileToChange(state, profileName, error);
+        if (!p)
+            return false;
+        QHash<QString, int> rank;
+        for (int i = 0; i < orderedModIds.size(); ++i)
+            rank.insert(orderedModIds[i], i);
+        std::stable_sort(p->mods.begin(), p->mods.end(), [&](const ModEntry &a, const ModEntry &b) {
+            const int ra = rank.value(a.id, orderedModIds.size());
+            const int rb = rank.value(b.id, orderedModIds.size());
+            return ra != rb ? ra < rb : a.priority < b.priority;
+        });
+        for (int i = 0; i < p->mods.size(); ++i)
+            p->mods[i].priority = (i + 1) * 10;
+        recomputeConflicts(p);
         return true;
     }, error);
 }
@@ -2041,8 +2195,8 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
     for (const QString &path : strings(record.value("staging")))
         *staged << fromStored(game.id, path);
 
-    // Links outside the game folder, which only Balatro has. Early versions made one and didn't
-    // write it down.
+    // Links outside the game folder, which Balatro and Baldur's Gate 3 have. Early versions made one for
+    // Balatro and didn't write it down.
     QJsonArray outside = record.value("outside").toArray();
     if (!record.isEmpty() && !record.contains("outside") && game.loaderType == "Lovely" && !game.protonPrefix.isEmpty())
         outside.append(QJsonObject{{"path", balatroMods(game)}, {"target", folder + "/Mods"}});
@@ -2053,13 +2207,10 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
             && !QFile::remove(path))
             failed << path;
     }
-    for (const QString &path : strings(record.value("outsideFolders")))
-        QDir().rmdir(path);
-
     // Put the originals back later; first remove the links Modbox made. Anything else found there
     // now was put there by the game, Steam or the user.
     const QString stagingPrefix = QDir::cleanPath(stagingRoot(game.id)) + "/";
-    const QJsonObject settings = record.value("settings").toObject();
+    const QJsonObject settings = record.value("settings").toObject(), copies = record.value("copies").toObject();
     // A file that was the game's own to begin with may not have been set aside yet, or be back already.
     const QStringList hadOriginal = strings(record.value("backups"));
     const QSet<QString> gamesOwn(hadOriginal.begin(), hadOriginal.end());
@@ -2074,6 +2225,14 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
             const QString stagedFile = fromStored(game.id, settings.value(rel).toString());
             if (QFileInfo(stagedFile).dir().exists() && moveFile(fullPath, stagedFile) && !record.contains("folders"))
                 removeEmptyParents(fullPath, folder);
+            continue;
+        }
+        if (copies.contains(rel)) {
+            QFile::remove(fullPath + kUnfinished);
+            // It is the game's own file while that isn't set aside, and someone else's if it is a different one.
+            const bool isOurs = !gamesOwn.contains(rel) || QFileInfo::exists(backups.filePath(rel));
+            if (fi.isFile() && isOurs && sameContents(fullPath, fromStored(game.id, copies.value(rel).toString())) && !QFile::remove(fullPath))
+                failed << rel;
             continue;
         }
         if (!fi.isSymLink())
@@ -2098,6 +2257,10 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
     }
     if (const QJsonObject loose = record.value("looseFiles").toObject(); !revertLooseFiles(loose, nullptr))
         failed << QFileInfo(loose.value("path").toString()).fileName();
+    if (const QJsonObject list = record.value("bg3List").toObject(); !revertBg3List(list))
+        failed << QFileInfo(list.value("path").toString()).fileName();
+    for (const QString &path : strings(record.value("outsideFolders")))
+        QDir().rmdir(path);
 
     // Put the originals back. The backup folder itself says which, so even a deploy that died
     // before finishing its record gets undone.
@@ -2116,7 +2279,7 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
         const QString place = folder + "/" + rel;
         const QFileInfo now(place);
         bool ok;
-        if (rel.endsWith(".modbox-part") || (!now.isSymLink() && !QFileInfo(original).isSymLink() && sameContents(original, place))) {
+        if (rel.endsWith(kUnfinished) || (!now.isSymLink() && !QFileInfo(original).isSymLink() && sameContents(original, place))) {
             ok = QFile::remove(original);
         } else if ((now.exists() || now.isSymLink()) && !isOurLink(now)) {
             // Steam or the game wrote a newer file since. It stays, but only the user can say
@@ -2295,6 +2458,158 @@ QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAste
                                                                + (usesAsterisk ? "/Plugins.txt" : "/plugins.txt"));
 }
 
+// A plugin or mod only works after the ones it is made for, so those move up to just before it.
+static QStringList mastersFirst(const QStringList &files, const QHash<QString, QString> &writtenOf, const QHash<QString, QStringList> &mastersOf) {
+    QHash<QString, QString> fileOf;
+    for (const QString &file : files)
+        fileOf.insert(writtenOf.value(file).toLower(), file);
+    QStringList sorted;
+    QSet<QString> seen; // Also ends a circle, which the game can't load in any order
+    const std::function<void(const QString &)> add = [&](const QString &file) {
+        if (seen.contains(file))
+            return;
+        seen.insert(file);
+        for (const QString &master : mastersOf.value(file)) {
+            if (const QString needed = fileOf.value(master); !needed.isEmpty())
+                add(needed);
+        }
+        sorted << file;
+    };
+    for (const QString &file : files)
+        add(file);
+    return sorted;
+}
+
+// Where Baldur's Gate 3 keeps mods and its list of them. It also has a version for Linux, made for the Steam Deck.
+static QString bg3Folder(const GameEntry &game) {
+    const QString name = QStringLiteral("Larian Studios/Baldur's Gate 3");
+    const QDir bin(game.installPath + "/bin");
+    if (bin.exists("bg3") && !bin.exists("bg3.exe") && !bin.exists("bg3_dx11.exe"))
+        return QDir::homePath() + "/.local/share/" + name;
+    if (game.protonPrefix.isEmpty() || !QFileInfo::exists(game.protonPrefix + "/user.reg"))
+        return {};
+    return game.protonPrefix + "/" + Deployer::resolveCaseInsensitivePath(game.protonPrefix, "drive_c/users/steamuser/AppData/Local/" + name);
+}
+
+static bool writeWhole(const QString &path, const QByteArray &text) {
+    QSaveFile out(path);
+    out.setDirectWriteFallback(false);
+    return out.open(QIODevice::WriteOnly) && out.write(text) == text.size() && out.commit();
+}
+
+static QByteArray readWhole(const QString &path) {
+    QFile in(path);
+    return in.open(QIODevice::ReadOnly) ? in.readAll() : QByteArray();
+}
+
+Deployer::Bg3Plan Deployer::planBg3(const GameEntry &game, const QList<ModEntry> &mods, QJsonObject *record, QStringList *notices) const {
+    Bg3Plan plan;
+    QMap<QString, QString> paks; // Name in lower case -> file. The lower one in the pack wins, as everywhere.
+    QStringList order;
+    for (const ModEntry &mod : mods) {
+        QStringList files;
+        for (QDirIterator it(mod.stagingPath, {"*.pak"}, QDir::Files, QDirIterator::Subdirectories); it.hasNext();)
+            files << it.next();
+        files.sort();
+        for (const QString &file : std::as_const(files)) {
+            const QString name = QFileInfo(file).fileName().toLower();
+            order.removeAll(name);
+            order << name;
+            paks.insert(name, file);
+        }
+    }
+    if (order.isEmpty())
+        return plan;
+    const QString folder = bg3Folder(game);
+    if (folder.isEmpty()) {
+        *notices << tr("The mods aren't turned on in %1 yet. Start the game once, quit it, then click Play with Mods.").arg(game.title);
+        return plan;
+    }
+
+    QHash<QString, QString> there;
+    for (const QFileInfo &file : QDir(folder + "/Mods").entryInfoList(QDir::Files | QDir::System | QDir::Hidden)) {
+        if (!isOurLink(file))
+            there.insert(file.fileName().toLower(), file.fileName());
+    }
+    QJsonArray links, folders;
+    for (const QString &inside : {QStringLiteral("/PlayerProfiles/Public"), QStringLiteral("/Mods")}) { // The ones inside first
+        for (QString missing = folder + inside; !QFileInfo::exists(missing) && missing.size() > game.protonPrefix.size(); missing = QFileInfo(missing).path()) {
+            if (missing.startsWith(folder + "/") || inside == "/Mods")
+                folders.append(missing);
+        }
+    }
+    QHash<QString, Bg3Mod> byId;
+    QStringList ids, skipped;
+    for (const QString &name : std::as_const(order)) {
+        if (there.contains(name)) {
+            skipped << there.value(name);
+            continue;
+        }
+        const QString file = paks.value(name);
+        links.append(QJsonObject{{"path", folder + "/Mods/" + QFileInfo(file).fileName()}, {"target", file}});
+        if (const Bg3Mod mod = readBg3Pak(file); !mod.id.isEmpty()) {
+            ids.removeAll(mod.id);
+            ids << mod.id;
+            byId.insert(mod.id, mod);
+        }
+    }
+    record->insert("outside", links);
+    record->insert("outsideFolders", folders);
+    if (!skipped.isEmpty())
+        *notices << tr("These are in Baldur's Gate 3 already, so Modbox left them alone: %1").arg(skipped.join(", "));
+    if (ids.isEmpty())
+        return plan;
+
+    plan.listPath = folder + "/PlayerProfiles/Public/modsettings.lsx";
+    const bool isNew = !QFileInfo::exists(plan.listPath);
+    const QByteArray before = isNew ? emptyBg3List() : readWhole(plan.listPath);
+    bool readable = false;
+    const QStringList listed = bg3ListIds(before, &readable);
+    if (!readable) {
+        plan.error = tr("Modbox can't read the game's list of mods: %1").arg(plan.listPath);
+        return plan;
+    }
+    QHash<QString, QString> self;
+    QHash<QString, QStringList> needs;
+    QStringList missing;
+    for (const QString &id : std::as_const(ids)) {
+        self.insert(id, id);
+        const Bg3Mod &mod = byId[id];
+        for (auto it = mod.needs.cbegin(); it != mod.needs.cend(); ++it) {
+            needs[id] << it.key();
+            if (!byId.contains(it.key()) && !listed.contains(it.key()))
+                missing << tr("%1 needs %2").arg(plainText(mod.name, 80), plainText(it.value().isEmpty() ? it.key() : it.value(), 80));
+        }
+    }
+    QList<Bg3Mod> added;
+    QJsonArray addedIds;
+    for (const QString &id : mastersFirst(ids, self, needs)) {
+        if (listed.contains(id))
+            continue; // Added in the game itself
+        added << byId.value(id);
+        addedIds.append(id);
+    }
+    if (!missing.isEmpty())
+        *notices << tr("Something that a mod needs isn't there: %1. Add what is missing, or turn the mod off.")
+                        .arg(missing.mid(0, 3).join(", ") + (missing.size() > 3 ? " (+" + QString::number(missing.size() - 3) + ")" : QString()));
+    if (added.isEmpty())
+        return plan;
+    plan.list = addToBg3List(before, added);
+    record->insert("bg3List", QJsonObject{{"path", plan.listPath}, {"ids", addedIds}, {"created", isNew}});
+    return plan;
+}
+
+// Takes only Modbox's own entries out. The game and the player may have changed the rest since.
+bool Deployer::revertBg3List(const QJsonObject &record) {
+    const QString path = record.value("path").toString();
+    if (path.isEmpty() || !QFileInfo::exists(path))
+        return true;
+    const QByteArray now = readWhole(path), without = removeFromBg3List(now, strings(record.value("ids")));
+    if (record.value("created").toBool() && without == emptyBg3List())
+        return QFile::remove(path);
+    return without == now || writeWhole(path, without);
+}
+
 // The list of plugins is Windows-1252 text. Read as Latin-1, every byte and line end in it stays as it is.
 static bool readPluginList(const QString &path, QStringList *lines, QString *error) {
     QFile in(path);
@@ -2340,28 +2655,6 @@ static QString windows1252(const QString &name) {
     return out;
 }
 
-// A plugin only works after the ones it is made for, so those move up to just before it.
-static QStringList mastersFirst(const QStringList &files, const QHash<QString, QString> &writtenOf, const QHash<QString, QStringList> &mastersOf) {
-    QHash<QString, QString> fileOf;
-    for (const QString &file : files)
-        fileOf.insert(writtenOf.value(file).toLower(), file);
-    QStringList sorted;
-    QSet<QString> seen; // Also ends a circle, which the game can't load in any order
-    const std::function<void(const QString &)> add = [&](const QString &file) {
-        if (seen.contains(file))
-            return;
-        seen.insert(file);
-        for (const QString &master : mastersOf.value(file)) {
-            if (const QString needed = fileOf.value(master); !needed.isEmpty())
-                add(needed);
-        }
-        sorted << file;
-    };
-    for (const QString &file : files)
-        add(file);
-    return sorted;
-}
-
 Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &game, const QStringList &filesInOrder, const QMap<QString, QString> &staged) {
     PluginsTxtPlan plan;
     QStringList esms, esls, esps;
@@ -2374,9 +2667,10 @@ Deployer::PluginsTxtPlan Deployer::planCreationEnginePlugins(const GameEntry &ga
         const QString written = windows1252(name);
         if (written.isEmpty())
             plan.notice = tr("The game can't load %1, because its name has letters that the game's list of mods can't hold.").arg(name);
-        (lower.endsWith(".esm") ? esms : lower.endsWith(".esl") ? esls : esps) << file;
+        const PluginHeaderInfo hdr = readPluginHeader(staged.value(file));
+        (hdr.isMaster && !lower.endsWith(".esl") ? esms : lower.endsWith(".esl") ? esls : esps) << file;
         writtenOf.insert(file, written);
-        for (const QString &master : staged.contains(file) ? pluginMasters(staged.value(file)) : QStringList())
+        for (const QString &master : hdr.masters)
             mastersOf[file] << master.toLower();
     }
     const QStringList files = mastersFirst(esms + esls + esps, writtenOf, mastersOf);
@@ -2744,6 +3038,34 @@ static QString gdWeaveNotice(const GameEntry &game, const QStringList &files) {
     return Deployer::tr("GDWeave also needs .NET 8 from Microsoft inside the game's Proton folder. The app Protontricks can add it.");
 }
 
+// SMAPI leaves out a mod that misses another one, and says so only in its own window.
+static QString smapiNotice(const GameEntry &game, const QList<ModEntry> &mods, const QStringList &files) {
+    if (game.loaderType != "SMAPI")
+        return {};
+    if (!isSmapi(files) && !hasSmapi(game.installPath))
+        return Deployer::tr("%1 needs SMAPI to load mods. Click 1-Click Mod Setup to add it.").arg(game.title);
+    QSet<QString> there;
+    for (const ModEntry &mod : mods) {
+        for (const QString &id : mod.provides)
+            there.insert(id.toLower());
+    }
+    if (QFileInfo(game.installPath + "/Mods").isDir()) {
+        for (const SmapiMod &mod : smapiModsIn(game.installPath + "/Mods"))
+            there.insert(mod.id.toLower());
+    }
+    QStringList missing;
+    for (const ModEntry &mod : mods) {
+        for (const QString &id : mod.dependencies) {
+            if (!there.contains(id.toLower()))
+                missing << Deployer::tr("%1 needs %2").arg(mod.name, id);
+        }
+    }
+    if (missing.isEmpty())
+        return {};
+    return Deployer::tr("Something that a mod needs isn't there: %1. Add what is missing, or turn the mod off.")
+        .arg(missing.mid(0, 3).join(", ") + (missing.size() > 3 ? " (+" + QString::number(missing.size() - 3) + ")" : QString()));
+}
+
 DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profileName, bool autoPatchProton) const {
     DeployResult res;
     if (!QDir(game.installPath).exists()) {
@@ -2824,6 +3146,8 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         if (!QDir(mod.stagingPath).exists())
             return finish(false, tr("The files of %1 are missing. Add the mod again, or turn it off.").arg(mod.name));
         stagingArr.append(toStored(mod.stagingPath));
+        if (game.loaderType == "SMAPI" && !followGame(game.installPath, mod.stagingPath))
+            return finish(false, tr("Couldn't copy %1.").arg("Stardew Valley.deps.json"));
         QString detectedKind;
         const QHash<QString, QString> mapping = computeFileMapping(game, mod.id, mod.stagingPath, &detectedKind);
         QStringList stagedFiles = mapping.keys();
@@ -2844,7 +3168,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
 
     QSet<QString> backupSet, newFolders, checkedFolders;
     QJsonArray deployedArr, backupArr, foldersArr;
-    QJsonObject settings;
+    QJsonObject settings, copies;
     for (auto planned = plan.cbegin(); planned != plan.cend(); ++planned) {
         deployedArr.append(planned.key());
         const QString inFolder = planned.key().section('/', 0, -2);
@@ -2861,7 +3185,9 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
             backupSet.insert(planned.key());
             backupArr.append(planned.key());
         }
-        if (isSettingsFile(planned.key()))
+        if (game.loaderType == "SMAPI" && mustBeCopied(planned.key()))
+            copies.insert(planned.key(), toStored(planned.value()));
+        else if (isSettingsFile(planned.key()))
             settings.insert(planned.key(), toStored(planned.value()));
         for (QString folder = inFolder; !folder.isEmpty(); folder = folder.section('/', 0, -2)) {
             if (newFolders.contains(folder) || QFileInfo::exists(game.installPath + "/" + folder))
@@ -2882,6 +3208,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         {"folders", foldersArr},
         {"staging", stagingArr},
         {"settings", settings},
+        {"copies", copies},
         {"outside", QJsonArray()},
     };
     if (game.loaderType == "Lovely" && !game.protonPrefix.isEmpty()) {
@@ -2898,12 +3225,16 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         record.insert("looseFiles", loosePlan.record);
     if (loosePlan.notice != pluginsPlan.notice)
         notices << loosePlan.notice;
-    notices << pluginsPlan.notice << mastersNotice(game, inModOrder, plan) << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys());
+    notices << pluginsPlan.notice << mastersNotice(game, inModOrder, plan) << extenderNotice(game, plan.keys()) << gdWeaveNotice(game, plan.keys()) << smapiNotice(game, enabledMods, plan.keys());
     if (pluginsPlan.hasChanges) {
         record.insert("pluginsTxtPath", pluginsPlan.path);
         record.insert("pluginsTxtCreated", pluginsPlan.created);
         record.insert("pluginsTxtEntries", pluginsPlan.entries);
     }
+
+    const Bg3Plan bg3Plan = game.loaderType == "BG3" ? planBg3(game, enabledMods, &record, &notices) : Bg3Plan{};
+    if (!bg3Plan.error.isEmpty())
+        return finish(false, bg3Plan.error + "\n" + tr("The game was left alone."));
 
     // The record goes first. If anything below is cut short, undeploy() knows what to take back.
     QString recordError;
@@ -2923,7 +3254,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         } else if (QFileInfo(targetAbs).isSymLink()) {
             QFile::remove(targetAbs);
         }
-        if (!QFile::link(planned.value(), targetAbs))
+        if (!(copies.contains(planned.key()) ? copyFile(planned.value(), targetAbs) : QFile::link(planned.value(), targetAbs)))
             failure = tr("Couldn't put %1 in the game. Check that you can write in the game's folder.").arg(planned.key());
     }
     for (const QJsonValue &v : record.value("outside").toArray()) {
@@ -2936,6 +3267,11 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         const QString path = loosePlan.record.value("path").toString();
         QDir().mkpath(QFileInfo(path).absolutePath());
         writePluginList(path, loosePlan.lines, &failure);
+    }
+    if (failure.isEmpty() && !bg3Plan.list.isEmpty()) {
+        QDir().mkpath(QFileInfo(bg3Plan.listPath).absolutePath());
+        if (!writeWhole(bg3Plan.listPath, bg3Plan.list))
+            failure = tr("Couldn't update %1: %2").arg(QFileInfo(bg3Plan.listPath).fileName(), tr("Check that you can write there."));
     }
     if (failure.isEmpty())
         datePlugins(game, pluginsPlan, plan);
@@ -2957,6 +3293,6 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     saveState(state, &saveError);
     notices << protonError << saveError;
 
-    res.filesDeployed = plan.size();
+    res.filesDeployed = plan.size() + record.value("outside").toArray().size();
     return finish(true, enabledMods.isEmpty() ? tr("No mods are turned on, so the game is as it was.") : tr("Mods are in the game."));
 }

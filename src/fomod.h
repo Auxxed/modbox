@@ -104,7 +104,7 @@ public:
     static bool hasFomod(const QStringList &files); // fomod/ModuleConfig.xml, at most one folder down
 
     // Makes the folders of a mod that comes in parts into options. False if it is one whole.
-    static bool partsOf(const QString &folder, FomodConfig *out);
+    static bool partsOf(const QString &folder, const QString &kind, FomodConfig *out);
 
     // Parses fomod/ModuleConfig.xml (and optional fomod/info.xml) from extractDir.
     static bool parse(const QString &extractDir, FomodConfig *out, QString *error = nullptr);

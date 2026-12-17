@@ -74,6 +74,9 @@ public:
     // Whether a new or renamed pack can have this name.
     static bool isFreeName(const GameModState &state, const QString &name, QString *error = nullptr);
 
+    // Which rules tell the parts of a mod in this game apart, for modParts(). Empty if there are none.
+    static QString partsKind(const GameEntry &game);
+
     // Mod installation from local archive, single file (.pak/.dll/.asi), or directory. Installing
     // over an older copy keeps the settings the user changed.
     bool installFromPath(const GameEntry &game,
@@ -87,6 +90,7 @@ public:
     bool setModEnabled(const QString &gameId, const QString &profileName, const QString &modId, bool enabled, QString *error = nullptr) const;
     bool moveModPriority(const QString &gameId, const QString &profileName, const QString &modId, int delta, QString *error = nullptr) const;
     bool setModAfter(const QString &gameId, const QString &profileName, const QString &modId, const QString &afterModId, QString *error = nullptr) const;
+    bool reorderProfileMods(const QString &gameId, const QString &profileName, const QStringList &orderedModIds, QString *error = nullptr) const;
     bool removeMod(const QString &gameId, const QString &profileName, const QString &modId, QString *error = nullptr) const;
 
     static void recomputeConflicts(ProfileEntry *profile);
@@ -165,6 +169,14 @@ private:
     QString linkBalatroMods(const GameEntry &game, const QStringList &files, QJsonObject *record, QStringList *notices) const;
 
     static QString creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut = nullptr);
+    // Puts the .pak files of these mods where Baldur's Gate 3 looks for them and plans its list of mods.
+    struct Bg3Plan {
+        QString listPath;
+        QByteArray list; // Empty if it stays as it is
+        QString error;
+    };
+    Bg3Plan planBg3(const GameEntry &game, const QList<ModEntry> &mods, QJsonObject *record, QStringList *notices) const;
+    static bool revertBg3List(const QJsonObject &record);
     struct PluginsTxtPlan {
         QString path;
         bool created = false;

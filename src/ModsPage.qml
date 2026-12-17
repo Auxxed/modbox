@@ -83,6 +83,8 @@ Item {
             visible: wanted && !(page.unsupported && backend.mods.length === 0) // Then the empty list says it
         }
 
+        CollectionCard { Layout.fillWidth: true }
+
         // Mods are paused
         Rectangle {
             Layout.fillWidth: true
@@ -164,6 +166,13 @@ Item {
                     text: qsTr("Update all (%1)").arg(backend.outdatedModCount)
                     highlighted: true
                     onClicked: backend.updateAllMods()
+                }
+                AccentButton {
+                    objectName: "sortOrderButton"
+                    visible: page.sortable && backend.mods.length > 1
+                    enabled: !backend.busy
+                    text: qsTr("Sort order")
+                    onClicked: backend.sortLoadOrder()
                 }
                 AccentButton {
                     text: qsTr("Add mod file")

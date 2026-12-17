@@ -109,14 +109,16 @@ struct ModEntry {
     QString stagingPath;     // Absolute path to staged files
     QString sha256;          // Archive/content hash for reproducible bundles
     QStringList dependencies;
+    QStringList provides;    // Other names that mods can need it by, such as the ids of SMAPI
     QStringList files;       // Relative deployed target paths
     QStringList conflicts;   // Target paths colliding with other enabled mods
     bool enabled = true;
     int priority = 0;        // Higher priority wins conflicts
 
     QJsonObject toJson() const {
-        QJsonArray deps, fls, conf;
+        QJsonArray deps, prov, fls, conf;
         for (const QString &d : dependencies) deps.append(d);
+        for (const QString &p : provides) prov.append(p);
         for (const QString &f : files) fls.append(f);
         for (const QString &c : conflicts) conf.append(c);
         return {
@@ -131,6 +133,7 @@ struct ModEntry {
             {"stagingPath", stagingPath},
             {"sha256", sha256},
             {"dependencies", deps},
+            {"provides", prov},
             {"files", fls},
             {"conflicts", conf},
             {"enabled", enabled},
@@ -139,6 +142,16 @@ struct ModEntry {
     }
 
     QVariantMap toVariantMap() const { return toJson().toVariantMap(); }
+
+    bool needs(const ModEntry &other) const {
+        for (const QString &dep : dependencies) {
+            // Thunderstore's read "Owner-Name-1.2.3".
+            if (dep.compare(other.id, Qt::CaseInsensitive) == 0 || dep.section('-', 0, -2).compare(other.id, Qt::CaseInsensitive) == 0
+                || other.provides.contains(dep, Qt::CaseInsensitive))
+                return other.id != id;
+        }
+        return false;
+    }
 
     static ModEntry fromJson(const QJsonObject &obj) {
         ModEntry m;
@@ -153,6 +166,7 @@ struct ModEntry {
         m.stagingPath = obj.value("stagingPath").toString();
         m.sha256 = obj.value("sha256").toString();
         for (const QJsonValue &v : obj.value("dependencies").toArray()) m.dependencies << v.toString();
+        for (const QJsonValue &v : obj.value("provides").toArray()) m.provides << v.toString();
         for (const QJsonValue &v : obj.value("files").toArray()) m.files << v.toString();
         for (const QJsonValue &v : obj.value("conflicts").toArray()) m.conflicts << v.toString();
         m.enabled = obj.value("enabled").toBool(true);
@@ -161,22 +175,45 @@ struct ModEntry {
     }
 };
 
+// A file of a Nexus collection that still has to come.
+struct WantedFile {
+    QString domain, modId, fileId; // On Nexus Mods
+    QString name, version;
+    QString url; // Where to get it, if that is somewhere else
+
+    QString key() const { return "nexus-" + domain + "-" + modId + "-" + fileId; } // The id of the mod, once it is here
+    QJsonObject toJson() const {
+        return {{"domain", domain}, {"modId", modId}, {"fileId", fileId}, {"name", name}, {"version", version}, {"url", url}};
+    }
+    static WantedFile fromJson(const QJsonObject &o) {
+        return {o.value("domain").toString(), o.value("modId").toString(), o.value("fileId").toString(),
+                o.value("name").toString(), o.value("version").toString(), o.value("url").toString()};
+    }
+};
+
 struct ProfileEntry {
     QString name;            // "Vanilla", "Default", "Co-op Pack", etc.
     bool isVanilla = false;
     QStringList dllOverrides; // Extra manual overrides, e.g. "winhttp=n,b"
     QList<ModEntry> mods;
+    QString collection;       // The Nexus collection this pack is made from, until all of it is here
+    int collectionSize = 0;
+    QList<WantedFile> wanted; // What is left of it
 
     QJsonObject toJson() const {
-        QJsonArray arr, ovs;
+        QJsonArray arr, ovs, left;
         for (const ModEntry &m : mods) arr.append(m.toJson());
         for (const QString &o : dllOverrides) ovs.append(o);
-        return {
+        QJsonObject obj{
             {"name", name},
             {"isVanilla", isVanilla},
             {"dllOverrides", ovs},
             {"mods", arr},
         };
+        for (const WantedFile &w : wanted) left.append(w.toJson());
+        if (!left.isEmpty())
+            obj.insert("collection", QJsonObject{{"name", collection}, {"size", collectionSize}, {"wanted", left}});
+        return obj;
     }
 
     static ProfileEntry fromJson(const QJsonObject &obj) {
@@ -185,6 +222,10 @@ struct ProfileEntry {
         p.isVanilla = obj.value("isVanilla").toBool(false);
         for (const QJsonValue &v : obj.value("dllOverrides").toArray()) p.dllOverrides << v.toString();
         for (const QJsonValue &v : obj.value("mods").toArray()) p.mods.append(ModEntry::fromJson(v.toObject()));
+        const QJsonObject from = obj.value("collection").toObject();
+        p.collection = from.value("name").toString();
+        p.collectionSize = from.value("size").toInt();
+        for (const QJsonValue &v : from.value("wanted").toArray()) p.wanted.append(WantedFile::fromJson(v.toObject()));
         return p;
     }
 };

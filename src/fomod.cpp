@@ -480,12 +480,12 @@ bool FomodInstaller::hasFomod(const QStringList &files) {
     });
 }
 
-bool FomodInstaller::partsOf(const QString &folder, FomodConfig *out) {
+bool FomodInstaller::partsOf(const QString &folder, const QString &kind, FomodConfig *out) {
     QStringList files;
     const QDir root(folder);
     for (QDirIterator it(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();)
         files << root.relativeFilePath(it.next());
-    const QStringList parts = modParts(files);
+    const QStringList parts = modParts(files, kind);
     if (parts.isEmpty())
         return false;
     *out = FomodConfig{};

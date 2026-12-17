@@ -64,8 +64,8 @@ const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
         {"22330", {"", "oblivion", "CreationEngine", false, false}},
         {"1716740", {"", "starfield", "CreationEngine", false, false}},
         {"3146520", {"webfishing", "webfishing", "GDWeave", false, false}},
-        {"1086940", {"", "baldursgate3", "Generic", false, false}},
-        {"413150", {"", "stardewvalley", "Generic", false, false}},
+        {"1086940", {"", "baldursgate3", "BG3", false, false}},
+        {"413150", {"", "stardewvalley", "SMAPI", false, false}},
         {"1245620", {"", "eldenring", "ASI/DLL", false, false}},
         {"1942280", {"brotato", "brotato", "Generic", true, false}},
         {"1092790", {"inscryption", "inscryption", "BepInEx", false, false}},
@@ -101,6 +101,8 @@ const QHash<QString, KnownGameInfo> &knownByNormalizedTitle() {
         {"oblivion", {"", "oblivion", "CreationEngine", false, false}},
         {"starfield", {"", "starfield", "CreationEngine", false, false}},
         {"webfishing", {"webfishing", "webfishing", "GDWeave", false, false}},
+        {"stardewvalley", {"", "stardewvalley", "SMAPI", false, false}},
+        {"baldursgate3", {"", "baldursgate3", "BG3", false, false}},
         {"control", {"", "control", "ASI/DLL", false, false}},
         {"controlresonant", {"", "controlresonant", "ASI/DLL", false, false}},
         {"mortalshell2", {"", "mortalshell2", "UnrealPak", false, false}},
@@ -537,11 +539,20 @@ QString GameDiscovery::detectLoaderType(const QString &installPath, const QStrin
         return QStringLiteral("Generic");
 
     const QStringList topEntries = dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
-    // Both files: MelonLoader/ alone is what it leaves behind once it is removed.
-    if (topEntries.contains("MelonLoader", Qt::CaseInsensitive) && topEntries.contains("version.dll", Qt::CaseInsensitive))
+    // Both: MelonLoader/ alone is what it leaves behind once it is removed. Its newer versions also load
+    // through winhttp.dll, which BepInEx uses as well.
+    if (topEntries.contains("MelonLoader", Qt::CaseInsensitive)
+        && (topEntries.contains("version.dll", Qt::CaseInsensitive)
+            || (topEntries.contains("winhttp.dll", Qt::CaseInsensitive) && !topEntries.contains("doorstop_config.ini", Qt::CaseInsensitive))))
         return QStringLiteral("MelonLoader");
     if (topEntries.contains("GDWeave", Qt::CaseInsensitive) && topEntries.contains("winmm.dll", Qt::CaseInsensitive))
         return QStringLiteral("GDWeave");
+    if (topEntries.contains("StardewModdingAPI.dll", Qt::CaseInsensitive)
+        || topEntries.contains("Stardew Valley.dll", Qt::CaseInsensitive)
+        || (topEntries.contains("StardewValley", Qt::CaseInsensitive) && dir.exists("Content")))
+        return QStringLiteral("SMAPI");
+    if (dir.exists("Data/Gustav.pak") || dir.exists("bin/bg3") || dir.exists("bin/bg3.exe") || dir.exists("bin/bg3_dx11.exe"))
+        return QStringLiteral("BG3");
     // Bethesda Creation Engine titles ship master .esm files inside Data/.
     if (dir.exists("Data") && !QDir(dir.filePath("Data")).entryList({"*.esm"}, QDir::Files).isEmpty())
         return QStringLiteral("CreationEngine");
@@ -640,8 +651,8 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
             build.isUnity = true;
             build.executable = name;
             const QByteArray head = exe.read(4096);
-            if (head.startsWith("\x7f" "ELF")) {
-                // Native Linux builds can still be named .exe, so trust the header.
+            if (head.startsWith("\x7f" "ELF") && !root.exists(".forceproton")) {
+                // Native Linux builds can still be named .exe, so trust the header unless .forceproton forces Proton.
                 build.nativeLinux = true;
                 build.is32Bit = head.size() > 4 && head[4] == 1;
             } else if (head.startsWith("MZ") && head.size() >= 64) {
@@ -668,7 +679,7 @@ static QString missingLoaderFor(const QString &communityLoader, const QString &n
     if (!communityLoader.isEmpty())
         return {};
     static const QHash<QString, QString> byNexus = {
-        {"stardewvalley", "SMAPI"}, {"eldenring", "Mod Engine"}, {"slaythespire", "ModTheSpire"}, {"baldursgate3", "BG3 Mod Manager"},
+        {"eldenring", "Mod Engine"}, {"slaythespire", "ModTheSpire"},
     };
     return byNexus.value(nexusDomain);
 }
@@ -920,7 +931,7 @@ QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
             game.appId = appId;
             game.installPath = fullInstallPath;
             game.protonPrefix = findProtonPrefix(libraries, appId);
-            game.isProton = !game.protonPrefix.isEmpty();
+            game.isProton = !game.protonPrefix.isEmpty() || QFileInfo::exists(fullInstallPath + "/.forceproton");
             game.flatpak = flatpakOf(steamRoot);
             game.coverPath = findSteamCoverImage(steamRoot, appId, false);
             game.heroCoverPath = findSteamCoverImage(steamRoot, appId, true);

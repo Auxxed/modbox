@@ -1,0 +1,47 @@
+name: AppImage
+
+# Builds and starts the AppImage on every push, so a release can't be the first time it is tried.
+on:
+  workflow_call:
+  pull_request:
+  push:
+    branches: [main, master, 'v*']
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: One file for any Linux
+    runs-on: ubuntu-22.04 # The oldest one, because the file runs on nothing older than this
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install what the build needs
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          build-essential cmake libarchive-tools file
+          libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libfontconfig1-dev
+          libdbus-1-dev libsqlite3-dev fonts-dejavu-core desktop-file-utils
+          libwayland-cursor0 libwayland-egl1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.3'
+
+      - name: Build the AppImage and start it
+        env:
+          LANG: C.UTF-8
+        run: |
+          # Parts of Qt for databases that Modbox doesn't use, and that need libraries nobody has here.
+          rm -f "$(qmake -query QT_INSTALL_PLUGINS)"/sqldrivers/libqsql{mimer,mysql,odbc,psql}.so \
+                "$(qmake -query QT_INSTALL_LIBS)"/cmake/Qt6Sql/Qt6Q{Mimer,MYSQL,ODBC,PSQL}*
+          packaging/build-appimage dist
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error

@@ -88,6 +88,26 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         }
     }
 
+    // SMAPI (Stardew Valley) logs live in ~/.config/StardewValley/ErrorLogs/ (native Linux) or AppData/Roaming (Proton).
+    if (game.loaderType == "SMAPI") {
+        const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
+        addIfSafe(QStringLiteral("SMAPI"), QDir::homePath() + "/.config/StardewValley/ErrorLogs/SMAPI-latest.txt", homeCanon);
+        addInPrefix(QStringLiteral("SMAPI"), QStringLiteral("drive_c/users/steamuser/AppData/Roaming/StardewValley/ErrorLogs/SMAPI-latest.txt"));
+    }
+
+    // Cyberpunk 2077 (RED4ext & Cyber Engine Tweaks) logs.
+    if (game.loaderType == "REDengine") {
+        addInGame(QStringLiteral("RED4ext"), QStringLiteral("red4ext/logs/red4ext.log"));
+        addInGame(QStringLiteral("Cyber Engine Tweaks"), QStringLiteral("bin/x64/plugins/cyber_engine_tweaks/cyber_engine_tweaks.log"));
+    }
+
+    // Baldur's Gate 3 Script Extender logs.
+    if (game.loaderType == "BG3") {
+        addInGame(QStringLiteral("BG3 Script Extender"), QStringLiteral("bin/ScriptExtender.log"));
+        addInPrefix(QStringLiteral("BG3 Script Extender"),
+                    QStringLiteral("drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/ScriptExtender/ScriptExtender.log"));
+    }
+
     // Script extender logs in Proton's My Games folder.
     if (!game.protonPrefix.isEmpty()) {
         addInPrefix(QStringLiteral("SKSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Skyrim Special Edition/SKSE/skse64.log"));

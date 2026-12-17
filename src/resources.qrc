@@ -10,6 +10,8 @@
     <file>BadgePill.qml</file>
     <file>ButtonRow.qml</file>
     <file>Choice.qml</file>
+    <file>CollectionCard.qml</file>
+    <file>CollectionDialog.qml</file>
     <file>ConflictDialog.qml</file>
     <file>Field.qml</file>
     <file>FilePicker.qml</file>

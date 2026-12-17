@@ -15,6 +15,7 @@
 #include "fomod.h"
 #include "gamediscovery.h"
 #include "models.h"
+#include "nexuscollection.h"
 #include "packsync.h"
 #include "storeclient.h"
 
@@ -62,6 +63,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool nexusFilesLoading READ nexusFilesLoading NOTIFY nexusFilesChanged)
     Q_PROPERTY(QVariantList nexusModFiles READ nexusModFiles NOTIFY nexusFilesChanged)
     Q_PROPERTY(QString nexusFilesError READ nexusFilesError NOTIFY nexusFilesChanged)
+    Q_PROPERTY(QVariantMap nexusCollection READ nexusCollection NOTIFY nexusCollectionChanged)
+    Q_PROPERTY(bool nexusCollectionLoading READ nexusCollectionLoading NOTIFY nexusCollectionChanged)
+    // The active pack's collection while files of it are missing: name, size, left, next, elsewhere, running.
+    Q_PROPERTY(QVariantMap collection READ collection NOTIFY profileStateChanged)
+    Q_PROPERTY(QString nexusCollectionError READ nexusCollectionError NOTIFY nexusCollectionChanged)
 
     Q_PROPERTY(QStringList configFiles READ configFiles NOTIFY configChanged)
     Q_PROPERTY(QStringList configFileLabels READ configFileLabels NOTIFY configChanged)
@@ -143,6 +149,9 @@ public:
     bool nexusFilesLoading() const { return m_nexusFilesLoading; }
     QVariantList nexusModFiles() const { return m_nexusModFiles; }
     QString nexusFilesError() const { return m_nexusFilesError; }
+    QVariantMap nexusCollection() const;
+    bool nexusCollectionLoading() const { return m_nexusCollectionLoading; }
+    QString nexusCollectionError() const { return m_nexusCollectionError; }
 
     QStringList configFiles() const;
     QStringList configFileLabels() const;
@@ -162,6 +171,7 @@ public:
         m_nexusUrl = url;
         m_store.setNexusUrl(url);
     }
+    void setLootBaseUrl(const QString &url) { m_lootBaseUrl = url; }
 
     bool autoPatchProton() const { return m_autoPatchProton; }
     void setAutoPatchProton(bool enabled);
@@ -219,6 +229,7 @@ public:
     Q_INVOKABLE void toggleMod(const QString &modId);
     Q_INVOKABLE void enableMods(const QStringList &modIds);
     Q_INVOKABLE void moveMod(const QString &modId, int delta);
+    Q_INVOKABLE void sortLoadOrder();
     Q_INVOKABLE void removeMod(const QString &modId);
     Q_INVOKABLE QVariantMap inspectModConflicts(const QString &modId) const;
     Q_INVOKABLE bool resolveConflictWinner(const QString &winnerModId, const QString &loserModId);
@@ -240,6 +251,14 @@ public:
     Q_INVOKABLE void fetchNexusModFiles(const QString &packageUrl);
     Q_INVOKABLE void clearNexusModFiles();
     Q_INVOKABLE void installNexusModFile(const QString &packageUrl, const QString &modName, const QString &fileId, const QString &fileName = {});
+    Q_INVOKABLE void fetchNexusCollection(const QString &urlOrSlug);
+    Q_INVOKABLE void clearNexusCollection();
+    Q_INVOKABLE void installNexusCollection(bool includeOptional = false);
+    QVariantMap collection() const;
+    Q_INVOKABLE void continueCollection();
+    Q_INVOKABLE void pauseCollection();
+    Q_INVOKABLE void skipCollectionFile();
+    Q_INVOKABLE void forgetCollection(); // Leaves what is here and what isn't as it is
     Q_INVOKABLE void openModWebPage(const QString &url);
     Q_INVOKABLE void checkModUpdates();
     Q_INVOKABLE void updateMod(const QString &modId);
@@ -282,6 +301,8 @@ signals:
     void storeChanged();
     void nexusFilesChanged();
     void nexusFileChoiceNeeded(const QVariantMap &mod);
+    void nexusCollectionChanged();
+    void collectionOffered(const QString &url);
     void linkedCommunityChanged();
     void configChanged();
     void syncChanged();
@@ -339,6 +360,8 @@ private:
     QString m_lastExportCode;
     QString m_lastBundlePath;
     QString m_thunderstoreUrl = PackSync::defaultThunderstoreUrl();
+    QString m_lootBaseUrl;
+    void finishSortLoadOrder(const GameEntry &game, const QString &profileName, const QByteArray &masterlistYaml);
 
     bool m_autoPatchProton = true;
     QString m_nexusApiKey;
@@ -440,6 +463,18 @@ private:
     bool m_nexusFilesLoading = false;
     QVariantList m_nexusModFiles;
     QString m_nexusFilesError;
+    QPointer<QNetworkReply> m_nexusCollectionReply;
+    bool m_nexusCollectionLoading = false;
+    QString m_nexusCollectionError;
+    NexusCollectionInfo m_nexusCollection;
+    struct { // Empty while no collection is coming in
+        QString gameId, profile;
+        bool runs(const QString &game, const QString &pack) const { return !pack.isEmpty() && game == gameId && pack == profile; }
+        QHash<QString, QString> keys; // From links that came while another file was on its way, by file
+    } m_collecting;
+    void nextFromCollection(bool asked = false);
+    void stopCollecting(const QString &message, bool isError);
+    void downloadNexusFile(const NexusLink &link, const QString &profile, const QString &id, const QString &version);
     QFileSystemWatcher m_stateWatcher;
 
     // Puts packages into the download queue, except those that are only needed and already there.

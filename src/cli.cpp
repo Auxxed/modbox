@@ -4,6 +4,8 @@
 
 #include <QDir>
 #include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -15,6 +17,7 @@
 #include <QTimer>
 
 #include "deployer.h"
+#include "loadorder.h"
 #include "logreader.h"
 #include "packsync.h"
 #include "pluginfile.h"
@@ -60,6 +63,7 @@ void printHelp() {
         << "  modbox profiles <game> [--json]                     List profiles for a game\n"
         << "  modbox mods <game> [--profile <name>] [--json]      List mods in load order\n"
         << "  modbox conflicts <game> [--profile <name>] [--json] Inspect overlapping mod files\n"
+        << "  modbox sort <game> [--deploy] [--auto-proton] [--json] Automatically sort mod load order\n"
         << "  modbox toggle <game> <mod> [--on|--off] [--profile <name>] [--deploy] [--auto-proton] [--json]\n"
         << "  modbox remove <game> <mod> [--profile <name>] [--deploy] [--auto-proton] [--json]\n"
         << "  modbox log <game> [--lines <n>] [--json]            Show recent mod loader log lines\n"
@@ -302,7 +306,7 @@ bool Cli::handles(const QStringList &arguments) {
     if (cmd == "open")
         return false;
     static const QSet<QString> commands = {
-        "list", "status", "profiles", "mods", "conflicts", "toggle", "remove", "log", "doctor",
+        "list", "status", "profiles", "mods", "conflicts", "sort", "toggle", "remove", "log", "doctor",
         "switch", "deploy", "undeploy", "proton", "install", "add-game", "snapshot", "launch",
         "--help", "-h", "help", "--version", "-v",
     };
@@ -555,6 +559,82 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         return 0;
     }
 
+    if (cmd == "sort") {
+        if (!rejectUnknownOptions(arguments, {"--deploy", "--auto-proton", "--json"}, {"--data-dir"}, err))
+            return 1;
+        if (pos.size() < 2) {
+            err << "Usage: modbox sort <game> [--deploy] [--auto-proton] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        const GameModState st = deployer.loadState(game.id);
+        const ProfileEntry *prof = st.findProfile(st.activeProfile);
+        if (!prof || prof->isVanilla) {
+            err << "Cannot sort the Vanilla profile.\n";
+            return 1;
+        }
+        LootMasterlist rules;
+        if (const QString repo = LoadOrder::lootRepoFor(game); !repo.isEmpty()) {
+            QByteArray answer;
+            if (!LoadOrder::hasFreshRules(deployer.dataRoot(), repo)) {
+                QNetworkAccessManager network;
+                QNetworkRequest request(QUrl(LoadOrder::lootMasterlistUrl(repo, qEnvironmentVariable("MODBOX_LOOT_URL"))));
+                request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Modbox/%1").arg(MODBOX_VERSION));
+                request.setTransferTimeout(15000);
+                const std::unique_ptr<QNetworkReply> reply(network.get(request));
+                QEventLoop loop;
+                QObject::connect(reply.get(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
+                loop.exec();
+                if (reply->error() == QNetworkReply::NoError)
+                    answer = reply->readAll();
+            }
+            if (!LoadOrder::takeRules(deployer.dataRoot(), repo, answer, &rules))
+                err << "Couldn't download the sorting rules, so this only looks at what each mod needs.\n";
+        }
+        const SortResult sorted = LoadOrder::sortProfileMods(game, *prof, rules);
+        QString error;
+        if (sorted.movedCount > 0 && !deployer.reorderProfileMods(game.id, prof->name, sorted.orderedModIds, &error)) {
+            err << error << "\n";
+            return 1;
+        }
+        DeployResult deployRes;
+        const bool shouldDeploy = arguments.contains("--deploy");
+        if (shouldDeploy) {
+            deployRes = deployer.deployProfile(game, prof->name, arguments.contains("--auto-proton"));
+            if (!deployRes.ok) {
+                err << deployRes.message << "\n";
+                return 1;
+            }
+        }
+        const QString msg = sorted.movedCount == 0
+                                ? QStringLiteral("Load order is already sorted.")
+                                : QStringLiteral("Sorted load order (%1 mods moved).").arg(sorted.movedCount);
+        if (json) {
+            printJson(QJsonObject{
+                {"ok", true},
+                {"gameId", game.id},
+                {"profile", prof->name},
+                {"movedCount", sorted.movedCount},
+                {"order", QJsonArray::fromStringList(sorted.orderedModIds)},
+                {"warnings", QJsonArray::fromStringList(sorted.warnings)},
+                {"deployed", shouldDeploy},
+                {"notice", deployRes.notice},
+                {"message", msg},
+            });
+        } else {
+            out << msg << "\n";
+            for (const QString &w : sorted.warnings)
+                out << "Warning: " << w << "\n";
+            if (!shouldDeploy && sorted.movedCount > 0)
+                out << "Run modbox deploy \"" << shown(game.title) << "\" to apply this order.\n";
+            else if (!deployRes.notice.isEmpty())
+                out << deployRes.notice << "\n";
+        }
+        return 0;
+    }
+
     if (cmd == "toggle") {
         if (!rejectUnknownOptions(arguments, {"--on", "--off", "--deploy", "--auto-proton", "--json"}, {"--profile", "--data-dir"}, err))
             return 1;
@@ -740,11 +820,7 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
                         for (const ModEntry &other : prof->mods) {
                             if (other.enabled || other.id == m.id)
                                 continue;
-                            const bool needed = std::any_of(m.dependencies.cbegin(), m.dependencies.cend(), [&](const QString &dep) {
-                                return dep.compare(other.id, Qt::CaseInsensitive) == 0
-                                       || dep.section('-', 0, -2).compare(other.id, Qt::CaseInsensitive) == 0;
-                            });
-                            if (needed)
+                            if (m.needs(other))
                                 issues << QStringLiteral("%1 needs %2, which is turned off.").arg(shown(m.name), shown(other.name));
                         }
                     }

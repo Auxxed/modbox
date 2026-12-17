@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Item {
     id: page
     signal openNewProfileDialog()
+    signal openCollection(string url)
 
     property bool showAdvanced: false
     property bool showModSettings: false
@@ -319,6 +320,27 @@ Item {
                         }
                     }
                 }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: page.narrow ? 1 : 2
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Field {
+                        id: nexusCollectionField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Paste a Nexus Mods collection link")
+                    }
+                    AccentButton {
+                        objectName: "importCollectionButton"
+                        text: qsTr("Import collection")
+                        enabled: !backend.busy && nexusCollectionField.text.trim() !== ""
+                        onClicked: {
+                            page.openCollection(nexusCollectionField.text.trim())
+                            nexusCollectionField.text = ""
+                        }
+                    }
+                }
             }
 
             // Card 3: Nexus Account Key (1-click setup)
@@ -554,7 +576,7 @@ Item {
                             id: loaderBox
                             Layout.fillWidth: true
                             Layout.maximumWidth: parent.columns === 1 ? Number.POSITIVE_INFINITY : 170
-                            readonly property var known: ["BepInEx", "MelonLoader", "GDWeave", "CreationEngine", "Lovely", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
+                            readonly property var known: ["BepInEx", "MelonLoader", "GDWeave", "CreationEngine", "SMAPI", "BG3", "Lovely", "UE4SS", "UnrealPak", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator", "Generic"]
                             readonly property string used: backend.currentGame.loaderType || "Generic"
                             model: known.includes(used) ? known : known.concat([used])
                             currentIndex: model.indexOf(used)

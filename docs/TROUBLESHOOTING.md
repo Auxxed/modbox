@@ -5,11 +5,14 @@ Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanc
 - [My mods don't load](#my-mods-dont-load)
 - [Modbox can't find the Proton prefix](#modbox-cant-find-the-proton-prefix)
 - [Skyrim, Fallout, Starfield and Webfishing](#skyrim-fallout-starfield-and-webfishing)
+- [Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077](#stardew-valley-baldurs-gate-3-and-cyberpunk-2077)
 - [Setup says no](#setup-says-no)
 - [My game isn't in the list](#my-game-isnt-in-the-list)
 - [Play doesn't start the game](#play-doesnt-start-the-game)
 - [Go back to the original game](#go-back-to-the-original-game)
 - [Nexus links don't open in Modbox](#nexus-links-dont-open-in-modbox)
+- [Collections from Nexus Mods](#collections-from-nexus-mods)
+- [The AppImage doesn't start](#the-appimage-doesnt-start)
 - [Where Modbox keeps things](#where-modbox-keeps-things)
 - [Remove Modbox completely](#remove-modbox-completely)
 - [Report a problem](#report-a-problem)
@@ -73,6 +76,16 @@ Some mods need a script extender: SKSE for Skyrim, F4SE for Fallout 4, SFSE for 
    For another game, put its own launcher and script extender there. Take the line out again when you stop using mods.
 
 **Webfishing** mods need GDWeave, which **1-Click Mod Setup** adds. GDWeave is no longer updated, and it needs .NET 8: install Protontricks and run `protontricks 3146520 dotnet8` once. If the game then doesn't open at all, see the tips for Proton in [GDWeave's README](https://github.com/NotNite/GDWeave#troubleshootingtips).
+
+## Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077
+
+Support for these is new and was not yet tried with the real games. If something is off, please [report it](#report-a-problem).
+
+**Stardew Valley** mods need SMAPI, which **1-Click Mod Setup** adds as a mod in your pack. This works with the Linux version of the game. If Steam runs the Windows version, setup tells you how to switch. If a mod needs another one that you don't have, **My Mods** names it.
+
+**Baldur's Gate 3** keeps its own list of mods in `modsettings.lsx`. Modbox adds yours in the order of your pack, leaves the ones from the game's own mod manager alone, and takes only its own out again. Start the game once before you add mods, so that the list is there. Mods that need the Script Extender also need `DWrite.dll` from [its download page](https://github.com/Norbyte/bg3se/releases): drop the file you get there onto Modbox.
+
+**Cyberpunk 2077** mods go where each kind belongs: `.archive` files, REDmods, scripts and Cyber Engine Tweaks. Many mods need one of these first: Cyber Engine Tweaks, RED4ext, redscript, ArchiveXL or TweakXL. Add them like any other mod. Modbox also sets what Proton needs to load them.
 
 ## Setup says no
 
@@ -138,6 +151,23 @@ If you click a link before there is a key, Modbox waits for it and then goes on 
 
 You can always use **Manual Download** on Nexus and drop the file onto Modbox.
 
+## Collections from Nexus Mods
+
+Paste the link of a collection under **Share & Settings > Import Nexus Mods collection**. You see what is in it before anything is added, and it gets a pack of its own.
+
+- **With a free Nexus account**, Nexus wants a click for every file. Modbox opens the page of the first mod, you click **Slow Download**, and once that mod is in, the next page opens. A paid account needs no clicks.
+- **Pause** any time. What is missing stays on a card in **My Mods**, also after a restart. **Skip this one** goes past a file you can't get.
+- **Some mods are on other sites.** Modbox opens their page when you click **Continue**; download the file there and drop it onto Modbox.
+- **What Modbox can't take over:** files that only the collection itself holds, the choices its author made in mods with options, and the author's load order. Modbox lists the first and asks you about the second. For the third, click **Sort order** in **My Mods** when everything is in.
+
+## The AppImage doesn't start
+
+- **"Permission denied"**: run `chmod +x` on the file, or allow it to run as a program in the file's properties.
+- **Something about FUSE**: start it with `./Modbox-*.AppImage --appimage-extract-and-run`.
+- **Something about `GLIBC`**: your Linux is older than 2022. Modbox doesn't run there.
+
+If you move the file, start it once from its new place, so that the app menu and links from Nexus Mods find it again.
+
 ## Where Modbox keeps things
 
 Everything is in `~/.local/share/modbox`:
@@ -154,7 +184,7 @@ Everything is in `~/.local/share/modbox`:
 | `custom-games.json` | Games you added by hand |
 | `settings.json` | Your settings, including your Nexus Mods API key. Don't share this file. |
 
-In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Skyrim, Fallout, Oblivion and Starfield it also adds your mods to `plugins.txt`, and for Fallout 3, Fallout 4 and Starfield it turns on loose files in the settings file named [above](#skyrim-fallout-starfield-and-webfishing). **Play Original** undoes both.
+In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Baldur's Gate 3 it adds your mods to `modsettings.lsx`, for Skyrim, Fallout, Oblivion and Starfield to `plugins.txt`, and for Fallout 3, Fallout 4 and Starfield it turns on loose files in the settings file named [above](#skyrim-fallout-starfield-and-webfishing). **Play Original** undoes all of it.
 
 > **Don't delete `staging`, `backups` or `deployments` while a game has mods on.** The originals of replaced game files are in `backups`. Click **Restore clean game** for those games first.
 
@@ -182,6 +212,8 @@ When Modbox opens, it asks GitHub for the number of the newest version, at most 
    ```bash
    sudo pacman -R modbox-mod-manager
    ```
+
+   With the AppImage, delete that file, and `modbox.desktop` and `zz-modbox-nxm.desktop` in `~/.local/share/applications`.
 
 5. Delete `~/.local/share/modbox` and `~/.cache/modbox`. This deletes your mods and packs.
 
