@@ -1,5 +1,7 @@
 #include "backend.h"
 
+#include "pathsafety.h"
+
 #include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -1721,7 +1723,12 @@ bool Backend::installLocalMod(const QString &localPathOrUrl) {
         setBusy(true);
         setStatus(tr("Downloading mod..."));
         const QString fileName = QFileInfo(QUrl(input).path()).fileName();
-        const QString dest = m_deployer.dataRoot() + "/downloads/" + Deployer::sanitizeModId(fileName.isEmpty() ? QStringLiteral("download") : fileName);
+        const QString dest = childFile(m_deployer.dataRoot() + "/downloads", Deployer::sanitizeModId(fileName.isEmpty() ? QStringLiteral("download") : fileName));
+        if (dest.isEmpty()) {
+            setBusy(false);
+            setStatus(tr("Couldn't download the file: %1").arg(fileName), true);
+            return false;
+        }
         m_store.downloadToFile(input, dest, {{"kind", "url_mod"}, {"url", input}, {"gameId", game.id}, {"profile", profile}});
         return true;
     }
@@ -2575,7 +2582,17 @@ void Backend::downloadNexusFile(const NexusLink &link, const QString &profile, c
             return;
         }
         const QString suffix = QFileInfo(url.path()).suffix().toLower();
-        const QString dest = m_deployer.dataRoot() + "/downloads/" + id + (suffix.isEmpty() ? QString() : "." + Deployer::sanitizeModId(suffix));
+        const QString fileName = suffix.isEmpty() ? id : id + "." + Deployer::sanitizeModId(suffix);
+        const QString dest = childFile(m_deployer.dataRoot() + "/downloads", fileName);
+        if (dest.isEmpty()) {
+            setBusy(false);
+            const QString problem = tr("Couldn't download %1: %2").arg(link.modName, QStringLiteral("invalid path"));
+            if (collecting)
+                stopCollecting(problem, true);
+            else
+                setStatus(problem, true);
+            return;
+        }
         m_store.downloadToFile(url.toString(QUrl::FullyEncoded), dest,
                                {{"kind", "url_mod"}, {"url", "https://www.nexusmods.com/" + link.domain + "/mods/" + link.modId}, {"source", "nexus"},
                                 {"modId", id}, {"name", link.modName}, {"version", version}, {"gameId", link.gameId}, {"profile", profile}});
@@ -2893,9 +2910,10 @@ void Backend::loadUpdateCatalog() {
     const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
     if (community == m_updateCommunity || !pack || pack->mods.isEmpty())
         return; // Reading it takes a moment for the biggest games, so only for a pack with mods
-    QFile cached(m_deployer.dataRoot() + "/cache/thunderstore-" + community + ".json");
-    setUpdateCatalog(community, !community.isEmpty() && cached.open(QIODevice::ReadOnly) ? StoreClient::parseThunderstoreCatalog(cached.readAll())
-                                                                                         : QList<StorePackage>());
+    const QString cachePath = childFile(m_deployer.dataRoot() + "/cache", "thunderstore-" + community + ".json");
+    QFile cached(cachePath);
+    setUpdateCatalog(community, !cachePath.isEmpty() && !community.isEmpty() && cached.open(QIODevice::ReadOnly) ? StoreClient::parseThunderstoreCatalog(cached.readAll())
+                                                                                                                 : QList<StorePackage>());
 }
 
 bool Backend::nexusFileIdentity(const ModEntry &mod, QString *domainOut, QString *modIdOut, QString *fileIdOut) {
@@ -3294,7 +3312,13 @@ void Backend::processDownloadQueue() {
     }
     m_downloading = true;
     const QueuedDownload job = m_downloadQueue.takeFirst();
-    const QString dest = m_deployer.dataRoot() + "/downloads/" + Deployer::sanitizeModId(job.pkg.fullName + "-" + job.pkg.latestVersion) + ".zip";
+    const QString dest = childFile(m_deployer.dataRoot() + "/downloads", Deployer::sanitizeModId(job.pkg.fullName + "-" + job.pkg.latestVersion) + ".zip");
+    if (dest.isEmpty()) {
+        m_failedDownloads << job.pkg.name;
+        m_downloading = false;
+        processDownloadQueue();
+        return;
+    }
     const QVariantMap ctx = {
         {"kind", "store_pkg"},
         {"profile", job.profileName},
@@ -3419,7 +3443,11 @@ QString Backend::savePackFile() {
         setStatus(tr("This pack has no mods to share yet."), true);
         return {};
     }
-    const QString dest = m_deployer.dataRoot() + "/packs/" + Deployer::sanitizeModId(g->id + "-" + p->name) + ".modbox.zip";
+    const QString dest = childFile(m_deployer.dataRoot() + "/packs", Deployer::sanitizeModId(g->id + "-" + p->name) + ".modbox.zip");
+    if (dest.isEmpty()) {
+        setStatus(tr("Couldn't write the pack: %1").arg(g->title), true);
+        return {};
+    }
     QString err;
     if (!PackSync::exportUniversalBundleZip(*g, *p, m_deployer, dest, &err)) {
         setStatus(err, true);

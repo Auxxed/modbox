@@ -1,5 +1,7 @@
 #include "deployer.h"
 
+#include "pathsafety.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -283,7 +285,10 @@ public:
 
 private:
     static QString lockPath(const Deployer &deployer, const QString &gameId) {
-        const QString path = deployer.stateFilePath(gameId) + ".lock";
+        const QString state = deployer.stateFilePath(gameId);
+        if (state.isEmpty())
+            return {};
+        const QString path = state + ".lock";
         QDir().mkpath(QFileInfo(path).absolutePath());
         return path;
     }
@@ -331,6 +336,11 @@ void removeEmptyFolders(const QString &root) {
 }
 
 bool writeJson(const QString &path, const QJsonObject &object, QString *error) {
+    if (path.isEmpty()) {
+        if (error)
+            *error = Deployer::tr("Couldn't save your changes: %1").arg(QStringLiteral("invalid path"));
+        return false;
+    }
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile out(path);
     out.setDirectWriteFallback(false);
@@ -356,9 +366,12 @@ bool sameContents(const QString &a, const QString &b) {
 
 // Whether any of a game's recorded links is in this folder.
 bool hasLinksOf(const QString &gameId, const QJsonObject &record, const QString &folder) {
+    const QString staged = childFile(QStringLiteral("/staging"), gameId);
+    if (staged.isEmpty())
+        return false;
     for (const QJsonValue &v : record.value("deployed").toArray()) {
         const QFileInfo file(folder + "/" + v.toString());
-        if (file.isSymLink() && QDir::cleanPath(file.symLinkTarget()).contains("/staging/" + gameId + "/"))
+        if (file.isSymLink() && QDir::cleanPath(file.symLinkTarget()).contains(staged + "/"))
             return true;
     }
     return false;
@@ -594,19 +607,19 @@ Deployer::Deployer(const QString &dataRoot)
 }
 
 QString Deployer::stagingRoot(const QString &gameId) const {
-    return m_dataRoot + "/staging/" + gameId;
+    return childFile(m_dataRoot + "/staging", gameId);
 }
 
 QString Deployer::backupRoot(const QString &gameId) const {
-    return m_dataRoot + "/backups/" + gameId;
+    return childFile(m_dataRoot + "/backups", gameId);
 }
 
 QString Deployer::deploymentRecordPath(const QString &gameId) const {
-    return m_dataRoot + "/deployments/" + gameId + ".json";
+    return childFile(m_dataRoot + "/deployments", gameId + ".json");
 }
 
 QString Deployer::stateFilePath(const QString &gameId) const {
-    return m_dataRoot + "/state/" + gameId + ".json";
+    return childFile(m_dataRoot + "/state", gameId + ".json");
 }
 
 QString Deployer::sanitizeModId(const QString &raw) {
@@ -899,9 +912,12 @@ QString Deployer::fromStored(const QString &gameId, const QString &path) const {
     if (QDir::isRelativePath(path))
         return m_dataRoot + "/" + path;
     // Written before Modbox's folder moved, so look for the same one here.
-    const QString marker = "/staging/" + gameId + "/";
+    const QString staged = stagingRoot(gameId);
+    if (staged.isEmpty())
+        return path;
+    const QString marker = QStringLiteral("/staging/%1/").arg(QFileInfo(staged).fileName());
     const qsizetype at = path.lastIndexOf(marker);
-    const QString here = at < 0 ? QString() : stagingRoot(gameId) + "/" + path.mid(at + marker.size());
+    const QString here = at < 0 ? QString() : staged + "/" + path.mid(at + marker.size());
     return !here.isEmpty() && QFileInfo::exists(here) ? here : path;
 }
 
@@ -1008,12 +1024,12 @@ bool Deployer::createProfile(const QString &gameId, const QString &name, const Q
             if (!QDir(m.stagingPath).exists())
                 continue; // deployProfile() says so when it is needed
             const QString folder = newStagingFolder(gameId, m.id, m.version);
-            copied << folder;
-            if (!copyStaged(m.stagingPath, folder)) {
+            if (folder.isEmpty() || !copyStaged(m.stagingPath, folder)) {
                 if (error)
                     *error = tr("Couldn't copy the files of %1. Check the free space on your disk.").arg(m.name);
                 return giveUp();
             }
+            copied << folder;
             m.stagingPath = folder;
         }
     }
@@ -1793,7 +1809,8 @@ bool Deployer::installFromPath(const GameEntry &game,
     // Always a folder of its own: the same version may be in use by another pack or be in the game
     // right now, and neither may change because of this one.
     mod.stagingPath = newStagingFolder(game.id, modId, mod.version);
-    QDir().mkpath(stagingRoot(game.id));
+    if (mod.stagingPath.isEmpty() || !QDir().mkpath(stagingRoot(game.id)))
+        return fail(tr("Couldn't save the mod's files in %1.").arg(m_dataRoot + "/staging"));
     if (!QDir().rename(unpacked, mod.stagingPath))
         return fail(tr("Couldn't save the mod's files in %1.").arg(mod.stagingPath));
 
@@ -1849,15 +1866,17 @@ bool Deployer::installFromPath(const GameEntry &game,
 }
 
 QString Deployer::newStagingFolder(const QString &gameId, const QString &modId, const QString &version) const {
+    const QString root = stagingRoot(gameId);
     // Neither '@' nor '~' ever comes out of sanitizeModId, so one mod's folder can't pass for another's.
-    const QString base = stagingRoot(gameId) + "/" + modId + "@" + sanitizeModId(version);
-    QString folder = base;
-    for (int n = 2;; ++n) {
+    const QString name = modId + "@" + sanitizeModId(version);
+    QString folder = childFile(root, name);
+    for (int n = 2; !folder.isEmpty(); ++n) {
         releaseStaging(gameId, {folder}); // left by an install that was cut short
         if (!QFileInfo::exists(folder))
             return folder;
-        folder = base + "~" + QString::number(n);
+        folder = childFile(root, name + "~" + QString::number(n));
     }
+    return {};
 }
 
 void Deployer::rememberShippedSettings(const QString &folder) {
@@ -2066,6 +2085,9 @@ bool Deployer::removeMod(const QString &gameId, const QString &profileName, cons
 }
 
 void Deployer::releaseStaging(const QString &gameId, const QStringList &folders) const {
+    const QString stagedRoot = stagingRoot(gameId);
+    if (stagedRoot.isEmpty())
+        return;
     // An unreadable state file would make every mod look unused.
     if (QFileInfo::exists(stateFilePath(gameId)) && readJsonObject(stateFilePath(gameId)).isEmpty())
         return;
@@ -2086,7 +2108,7 @@ void Deployer::releaseStaging(const QString &gameId, const QStringList &folders)
 
     for (const QString &folder : folders) {
         const QString path = QDir::cleanPath(folder);
-        if (!folder.isEmpty() && !inUse.contains(path) && QFileInfo(path).absolutePath() == QDir::cleanPath(stagingRoot(gameId)))
+        if (!folder.isEmpty() && !inUse.contains(path) && QFileInfo(path).absolutePath() == QDir::cleanPath(stagedRoot))
             QDir(path).removeRecursively();
     }
 }
@@ -2177,9 +2199,14 @@ QString Deployer::recordedFolder(const GameEntry &game, const QJsonObject &recor
 }
 
 bool Deployer::setAside(const QString &gameId) const {
+    if (backupRoot(gameId).isEmpty() || deploymentRecordPath(gameId).isEmpty())
+        return false;
     QString key;
-    for (int n = 2; key.isEmpty() || QFileInfo::exists(deploymentRecordPath(key)); ++n)
+    for (int n = 2; key.isEmpty() || QFileInfo::exists(deploymentRecordPath(key)); ++n) {
         key = gameId + "~" + QString::number(n);
+        if (backupRoot(key).isEmpty() || deploymentRecordPath(key).isEmpty())
+            return false;
+    }
     // The originals go first. Cut short after that, the record is still found and set aside again.
     const QString originals = backupRoot(gameId);
     if (QFileInfo::exists(originals)) {
@@ -2310,7 +2337,9 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
     }
     // Put the originals back later; first remove the links Modbox made. Anything else found there
     // now was put there by the game, Steam or the user.
-    const QString stagingPrefix = QDir::cleanPath(stagingRoot(game.id)) + "/";
+    const QString stagingRootPath = stagingRoot(game.id);
+    const QString stagingPrefix = stagingRootPath.isEmpty() ? QString() : QDir::cleanPath(stagingRootPath) + "/";
+    const QString stagingMarker = childFile(QStringLiteral("/staging"), game.id);
     const QJsonObject settings = record.value("settings").toObject(), copies = record.value("copies").toObject();
     // A file that was the game's own to begin with may not have been set aside yet, or be back already.
     const QStringList hadOriginal = strings(record.value("backups"));
@@ -2340,9 +2369,9 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
             continue;
         const QString target = QDir::cleanPath(fi.symLinkTarget());
         // A dead link into a staging folder is ours too, from before Modbox's data was moved.
-        if (!isOurLink(fi) && (fi.exists() || !target.contains("/staging/" + game.id + "/")))
+        if (!isOurLink(fi) && (fi.exists() || stagingMarker.isEmpty() || !target.contains(stagingMarker + "/")))
             continue;
-        if (target.startsWith(stagingPrefix))
+        if (!stagingPrefix.isEmpty() && target.startsWith(stagingPrefix))
             *staged << stagingPrefix + target.mid(stagingPrefix.size()).section('/', 0, 0);
         if (!QFile::remove(fullPath) && QFileInfo(fullPath).isSymLink())
             failed << rel;
@@ -2372,9 +2401,11 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
         if (entry.isSymLink() || !entry.isDir())
             originals << backups.relativeFilePath(entry.filePath());
     }
-    QString keptFolder = m_dataRoot + "/kept/" + game.id + "/" + QDateTime::currentDateTime().toString("yyyy-MM-dd HH.mm.ss");
-    for (int n = 2; QFileInfo::exists(keptFolder); ++n)
-        keptFolder = keptFolder.section(" (", 0, 0) + QStringLiteral(" (%1)").arg(n);
+    const QString keptGame = childFile(m_dataRoot + "/kept", game.id);
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH.mm.ss"));
+    QString keptFolder = childFile(keptGame, stamp);
+    for (int n = 2; !keptFolder.isEmpty() && QFileInfo::exists(keptFolder); ++n)
+        keptFolder = childFile(keptGame, stamp + QStringLiteral(" (%1)").arg(n));
     for (const QString &rel : std::as_const(originals)) {
         const QString original = backups.filePath(rel);
         const QString place = folder + "/" + rel;
@@ -2385,7 +2416,7 @@ DeployResult Deployer::restoreFolder(const GameEntry &game, const QString &key, 
         } else if ((now.exists() || now.isSymLink()) && !isOurLink(now)) {
             // Steam or the game wrote a newer file since. It stays, but only the user can say
             // whether the older one still matters.
-            ok = moveFile(original, keptFolder + "/" + rel);
+            ok = !keptFolder.isEmpty() && moveFile(original, keptFolder + "/" + rel);
             if (ok)
                 kept << rel;
         } else {

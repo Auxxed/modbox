@@ -34,6 +34,8 @@ add_dependencies(modbox_tests modbox)
 target_compile_definitions(modbox_tests PRIVATE MODBOX_BINARY="$<TARGET_FILE:modbox>")
 add_test(NAME modbox_tests COMMAND modbox_tests)
 set_tests_properties(modbox_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+# Ids pasted onto a data folder with + can leave that folder. childFile() is the join.
+add_test(NAME child_paths COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/check_child_paths.py)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

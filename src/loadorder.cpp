@@ -1,5 +1,7 @@
 #include "loadorder.h"
 
+#include "pathsafety.h"
+
 #include "pluginfile.h"
 
 #include <QDateTime>
@@ -126,22 +128,24 @@ QString LoadOrder::lootMasterlistUrl(const QString &repo, const QString &baseUrl
 }
 
 QString LoadOrder::cachedMasterlistPath(const QString &dataRoot, const QString &repo) {
-    return dataRoot + "/cache/loot-" + repo + ".yaml";
+    return childFile(dataRoot + "/cache", "loot-" + repo + ".yaml");
 }
 
 bool LoadOrder::takeRules(const QString &dataRoot, const QString &repo, const QByteArray &answer, LootMasterlist *rules) {
     const QString path = cachedMasterlistPath(dataRoot, repo);
     *rules = parseLootMasterlist(answer);
     if (rules->valid) {
-        QDir().mkpath(QFileInfo(path).absolutePath());
-        QSaveFile out(path);
-        out.setDirectWriteFallback(false);
-        if (out.open(QIODevice::WriteOnly) && out.write(answer) == answer.size())
-            out.commit();
+        if (!path.isEmpty()) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QSaveFile out(path);
+            out.setDirectWriteFallback(false);
+            if (out.open(QIODevice::WriteOnly) && out.write(answer) == answer.size())
+                out.commit();
+        }
         return true;
     }
     QFile old(path);
-    if (old.open(QIODevice::ReadOnly))
+    if (!path.isEmpty() && old.open(QIODevice::ReadOnly))
         *rules = parseLootMasterlist(old.readAll());
     return rules->valid;
 }

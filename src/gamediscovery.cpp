@@ -1,6 +1,7 @@
 #include "gamediscovery.h"
 
 #include "deployer.h"
+#include "pathsafety.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -1045,8 +1046,8 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                     const QString place = rec.value("directory").toString();
                     QString dir = QDir::cleanPath(place.isEmpty() ? rec.value("path").toString() : place);
                     if (dir.isEmpty() || !QDir(dir).exists()) {
-                        const QString fallback = QDir::homePath() + "/Games/" + gameId;
-                        if (QDir(fallback).exists())
+                        const QString fallback = childFile(QDir::homePath() + "/Games", gameId);
+                        if (!fallback.isEmpty() && QDir(fallback).exists())
                             dir = fallback;
                     }
                     if (gameId.isEmpty() || dir.isEmpty() || !QDir(dir).exists())
@@ -1068,8 +1069,10 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                 if (name.isEmpty())
                     return;
                 QString modTarget;
-                if (!titleId.isEmpty() && QDir(QDir::homePath() + "/.config/Ryujinx").exists()) {
-                    modTarget = QDir::homePath() + "/.config/Ryujinx/mods/contents/" + titleId.toLower();
+                const QString ryujinx = QDir::homePath() + "/.config/Ryujinx";
+                const QString contents = childFile(ryujinx + "/mods/contents", titleId.toLower());
+                if (!titleId.isEmpty() && !contents.isEmpty() && QDir(ryujinx).exists()) {
+                    modTarget = contents;
                     QDir().mkpath(modTarget);
                 } else if (!romPath.isEmpty() && QFileInfo::exists(romPath)) {
                     modTarget = QFileInfo(romPath).absolutePath();
@@ -1164,8 +1167,9 @@ QList<GameEntry> GameDiscovery::scanHeroic(const QString &installedJsonPath) {
         game.installPath = languageFolder(path, game.executable);
         // Heroic keeps one settings file per game, next to the folder with its library.
         const QString heroic = QDir::cleanPath(QFileInfo(installedJsonPath).absolutePath() + "/../..");
-        QFile config(heroic + "/GamesConfig/" + it.key() + ".json");
-        if (config.open(QIODevice::ReadOnly)) {
+        const QString configPath = childFile(heroic + "/GamesConfig", it.key() + ".json");
+        QFile config(configPath);
+        if (!configPath.isEmpty() && config.open(QIODevice::ReadOnly)) {
             const QJsonObject settings = QJsonDocument::fromJson(config.readAll()).object().value(it.key()).toObject();
             const QString prefix = settings.value("winePrefix").toString();
             if (!prefix.isEmpty()) {
