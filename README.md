@@ -39,6 +39,8 @@ A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get
 
 **New, see below:** of these, only Fallout 4 and New Vegas were played with mods. Stardew Valley started with SMAPI and real mods loaded, on a copy of the real game, but nobody has played a save with them yet. Cyberpunk 2077 was set up and modded on a copy of the real game, but not started. For the others, the files were checked but nobody has played with them yet, so please [report what happens](https://github.com/Auxxed/modbox/issues). Their script extenders (xNVSE, F4SE, SKSE and more) are one click, and Steam's Play then starts the game through them. Webfishing also needs .NET 8 in its Proton folder. [More on both](docs/TROUBLESHOOTING.md#skyrim-fallout-starfield-and-webfishing), and [what to know about the other three](docs/TROUBLESHOOTING.md#stardew-valley-baldurs-gate-3-and-cyberpunk-2077).
 
+Before each release, Modbox is also tried on copies of real games with real mods from Thunderstore: Risk of Rain 2, PEAK, Palworld, Balatro and Hades II so far. Each was set up, every file was checked to be where its loader looks, and undo put back every file of the game exactly. These copies were not started with mods.
+
 Online games with anti-cheat are left alone, because mods there can get your account banned. If people mod such a game offline, Modbox allows it and warns you.
 
 Some Unity games that run as a Linux version get the Linux BepInEx. Most other mods need the Windows version, and Modbox tells you when to switch a game to Proton.
