@@ -4,7 +4,7 @@
 
 A mod manager for [Omarchy](https://omarchy.org). Pick a game, click once to get it ready for mods, add the mods you want and press play. Your original game files are kept, and one click brings them back.
 
-> **Early version (0.5).** It works, but it's young. Modbox copies your saves each time you play from it, but only for the games where it knows they are kept: see [Saves](docs/TROUBLESHOOTING.md#saves).
+> **Early version (0.6).** It works, but it's young. Modbox copies your saves each time you play from it, but only for the games where it knows they are kept: see [Saves](docs/TROUBLESHOOTING.md#saves).
 
 ## What it does
 

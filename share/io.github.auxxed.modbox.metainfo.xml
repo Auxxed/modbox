@@ -40,6 +40,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-17">
+      <description>
+        <p>Copies your saves before each play, and puts a copy back with a click. When a game closes right after it starts, Modbox names the mod its logs point at, and Find the broken mod narrows it down in a few short tests. Mod settings with fixed choices or a range get a list or a slider. Adds Elden Ring and the other FromSoftware games through me3, Hades II through Hell2Modding, one click for the script extender of Bethesda games, updates for Stardew Valley mods from SMAPI's own server, and fixes for Palworld.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-17">
       <description>
         <p>Installs collections from Nexus Mods, with a free account too, and sorts your load order with the rules of LOOT. Adds support for Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077: one click sets up SMAPI, or the six tools most Cyberpunk mods need, and keeps them up to date. Stardew Valley and Cyberpunk 2077 were set up on copies of the real games, but not played yet. Mods added from a file now show their real name and version. Modbox now also comes as one file that runs on Ubuntu, Fedora, SteamOS and other Linux systems.</p>
