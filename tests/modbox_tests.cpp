@@ -21,6 +21,8 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -7589,6 +7591,64 @@ private slots:
         app.backend.installNexusCollection();
         QCOMPARE(app.backend.activeProfile(), QString("Essentials & More (3)"));
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void aLutrisSlugCannotRunShellCommands() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString folder = dir.filePath("game");
+        QVERIFY(QDir().mkpath(folder));
+        int connections = 0;
+        const auto fill = [&](const QString &path, const QString &create, const QString &insert) {
+            if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+                return false;
+            const QString conn = QStringLiteral("lutris-setup-%1").arg(++connections);
+            bool ok = false;
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+                db.setDatabaseName(path);
+                if (db.open()) {
+                    QSqlQuery q(db);
+                    ok = q.exec(create);
+                    for (const QString &slug : {QStringLiteral("fallout-new-vegas"), QStringLiteral("ok; touch pwned")}) {
+                        const QString title = slug.contains(';') ? QStringLiteral("Hostile") : QStringLiteral("Safe");
+                        q.prepare(insert);
+                        q.addBindValue(slug);
+                        q.addBindValue(title);
+                        q.addBindValue(folder);
+                        ok = ok && q.exec();
+                    }
+                }
+                db.close();
+            }
+            QSqlDatabase::removeDatabase(conn);
+            return ok;
+        };
+        const QString lutrisDb = dir.filePath("pga.db");
+        const QString flatpakDb = dir.filePath("home/.var/app/net.lutris.Lutris/data/pga.db");
+        const QString omakadeDb = dir.filePath("omakade.sqlite3");
+        QVERIFY(fill(lutrisDb, "CREATE TABLE games (slug TEXT, name TEXT, directory TEXT, runner TEXT, configpath TEXT, installed INTEGER)",
+                     "INSERT INTO games (slug, name, directory, runner, configpath, installed) VALUES (?, ?, ?, 'linux', '', 1)"));
+        QVERIFY(fill(flatpakDb, "CREATE TABLE games (slug TEXT, name TEXT, directory TEXT, runner TEXT, configpath TEXT, installed INTEGER)",
+                     "INSERT INTO games (slug, name, directory, runner, configpath, installed) VALUES (?, ?, ?, 'linux', '', 1)"));
+        QVERIFY(fill(omakadeDb, "CREATE TABLE lutris_games (slug TEXT, name TEXT, directory TEXT, cover_path TEXT, hidden INTEGER)",
+                     "INSERT INTO lutris_games (slug, name, directory, cover_path, hidden) VALUES (?, ?, ?, '', 0)"));
+
+        const auto command = [](const QList<GameEntry> &games, const QString &title) {
+            for (const GameEntry &g : games)
+                if (g.title == title)
+                    return g.customLaunchCommand;
+            return QStringLiteral("missing");
+        };
+        const QList<GameEntry> lutris = GameDiscovery::scanLutris(lutrisDb, dir.filePath("home"));
+        QCOMPARE(command(lutris, "Safe"), QString("lutris lutris:rungame/fallout-new-vegas"));
+        QCOMPARE(command(lutris, "Hostile"), QString());
+        const QList<GameEntry> flatpak = GameDiscovery::scanLutris(flatpakDb, dir.filePath("home"));
+        QCOMPARE(command(flatpak, "Safe"), QString("flatpak run net.lutris.Lutris lutris:rungame/fallout-new-vegas"));
+        QCOMPARE(command(flatpak, "Hostile"), QString());
+        const QList<GameEntry> omakade = GameDiscovery::scanOmakade(omakadeDb);
+        QCOMPARE(command(omakade, "Safe"), QString("lutris lutris:rungame/fallout-new-vegas"));
+        QCOMPARE(command(omakade, "Hostile"), QString());
     }
 
     void aDroppedFolderCannotFollowLinks() {

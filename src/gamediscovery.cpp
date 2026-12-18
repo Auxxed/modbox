@@ -950,6 +950,17 @@ QList<GameEntry> GameDiscovery::scanSteam(const QString &steamRoot) {
     return results;
 }
 
+QString GameDiscovery::lutrisLaunchCommand(const QString &flatpakId, const QString &slug) {
+    // The same kind of token Epic's own launcher id has to be. A slug from the local database
+    // is not a command the user typed.
+    static const QRegularExpression token(QStringLiteral("^[A-Za-z0-9_.-]+$"));
+    if (!token.match(slug).hasMatch() || (!flatpakId.isEmpty() && !token.match(flatpakId).hasMatch()))
+        return {};
+    if (flatpakId.isEmpty())
+        return QStringLiteral("lutris lutris:rungame/%1").arg(slug);
+    return QStringLiteral("flatpak run %1 lutris:rungame/%2").arg(flatpakId, slug);
+}
+
 QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString &steamRoot) {
     QList<GameEntry> results;
     if (dbPath.isEmpty() || !QFileInfo::exists(dbPath))
@@ -1038,7 +1049,7 @@ QList<GameEntry> GameDiscovery::scanOmakade(const QString &dbPath, const QString
                     game.source = QStringLiteral("Lutris");
                     game.installPath = resolveGameRootFromExeDir(dir);
                     game.coverPath = q.value(3).toString();
-                    game.customLaunchCommand = slug.isEmpty() ? QString() : QStringLiteral("lutris lutris:rungame/") + slug;
+                    game.customLaunchCommand = lutrisLaunchCommand(game.flatpak, slug);
                     enrichMetadata(&game);
                     results.append(game);
                 }
@@ -1368,8 +1379,7 @@ QList<GameEntry> GameDiscovery::scanLutris(const QString &dbPath, const QString 
                     game.protonPrefix = (!winePrefix.isEmpty() && QDir(winePrefix).exists()) ? winePrefix : QString();
                     game.isProton = usesWine || !game.protonPrefix.isEmpty();
                     game.flatpak = flatpakOf(dbPath);
-                    if (!slug.isEmpty())
-                        game.customLaunchCommand = (game.flatpak.isEmpty() ? QStringLiteral("lutris") : "flatpak run " + game.flatpak) + " lutris:rungame/" + slug;
+                    game.customLaunchCommand = lutrisLaunchCommand(game.flatpak, slug);
                     enrichMetadata(&game);
                     results.append(game);
                 }
