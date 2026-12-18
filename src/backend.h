@@ -15,9 +15,13 @@
 #include "deployer.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "gamewatch.h"
+#include "modhunt.h"
 #include "models.h"
 #include "nexuscollection.h"
 #include "packsync.h"
+#include "savegames.h"
+#include "stardew.h"
 #include "storeclient.h"
 
 class QNetworkReply;
@@ -47,12 +51,22 @@ class Backend : public QObject {
     Q_PROPERTY(QString modSetupSummary READ modSetupSummary NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList mods READ mods NOTIFY profileStateChanged)
     Q_PROPERTY(int outdatedModCount READ outdatedModCount NOTIFY profileStateChanged)
+    Q_PROPERTY(QVariantMap scriptExtender READ scriptExtender NOTIFY profileStateChanged)
     Q_PROPERTY(bool canCheckUpdates READ canCheckUpdates NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
     Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantList loaderLogs READ loaderLogs NOTIFY profileStateChanged)
+    // Copies of the selected game's saves, newest first, and where it keeps them.
+    Q_PROPERTY(QVariantList saveBackups READ saveBackups NOTIFY savesChanged)
+    Q_PROPERTY(QVariantList saveFolders READ saveFolders NOTIFY savesChanged)
+    // The look for the mod that breaks the selected game, or empty.
+    Q_PROPERTY(QVariantMap hunt READ hunt NOTIFY huntChanged)
+    // How the selected game last closed after Modbox started it, or empty; and whether it runs now.
+    Q_PROPERTY(QVariantMap gameExit READ gameExit NOTIFY gameExitChanged)
+    Q_PROPERTY(bool gameRunning READ gameRunning NOTIFY gameExitChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
+    Q_PROPERTY(int storeMore READ storeMore NOTIFY storeChanged) // Matches not in the list yet
     Q_PROPERTY(QString linkedCommunity READ linkedCommunity NOTIFY linkedCommunityChanged)
     Q_PROPERTY(QString storeSource READ storeSource WRITE setStoreSource NOTIFY storeChanged)
     Q_PROPERTY(QString storeQuery READ storeQuery WRITE setStoreQuery NOTIFY storeChanged)
@@ -130,11 +144,29 @@ public:
     QStringList manualOverrides() const; // Added by hand to this pack
     QVariantList loaderLogs() const;
     Q_INVOKABLE QVariantList discoverLoaderLogs() const { return loaderLogs(); }
+    QVariantList saveBackups() const;
+    QVariantList saveFolders() const;
+    QVariantMap hunt() const;
+    QVariantMap gameExit() const;
+    bool gameRunning() const;
+
+    // Saves
+    Q_INVOKABLE void backUpSaves();
+    Q_INVOKABLE void restoreSaves(const QString &backupId);
+    Q_INVOKABLE void openSaveFolder();
+
+    // Finding the mod that breaks the game: the player tries it with half of them, and says how it went.
+    Q_INVOKABLE void startHunt();
+    Q_INVOKABLE void huntAnswer(bool stillBroken);
+    Q_INVOKABLE void finishHunt(bool turnOffFound); // Everything back as it was, but for the mod found if asked
+    Q_INVOKABLE void dismissGameExit();
     Q_INVOKABLE QVariantMap readLoaderLog(int index = 0) const;
     Q_INVOKABLE void copyLoaderLog(const QString &text);
     Q_INVOKABLE void copyModList();
 
     QVariantList storePackages() const;
+    int storeMore() const;
+    Q_INVOKABLE void showMoreStore();
     // The Thunderstore community linked to this game by hand, or "" when Modbox matched it.
     QString linkedCommunity() const;
     QString storeSource() const { return m_storeSource; }
@@ -172,6 +204,7 @@ public:
         m_githubApi = api;
         m_githubWeb = web;
     }
+    void setSmapiUrl(const QString &url) { m_smapiApi = url; } // for tests
     void setNexusUrl(const QString &url) {
         m_nexusUrl = url;
         m_store.setNexusUrl(url);
@@ -204,7 +237,7 @@ public:
     static bool saveCustomGame(const DiscoveryPaths &paths, const Deployer &deployer, GameEntry *game, QString *error);
     // Starts a game with or without its mods. NeedsSteam: Steam isn't running, and has to be.
     enum class Started { No, Yes, NeedsSteam };
-    static Started startGame(const GameEntry &game, const QString &profile);
+    static Started startGame(const GameEntry &game, const QString &profile, const Deployer &deployer);
     static bool isNewerVersion(const QString &have, const QString &latest);
     static QString nexusDisplayName(const QString &modName, const QString &fileName);
     static QString loaderTypeIn(const GameModState &state, const QString &current);
@@ -266,6 +299,8 @@ public:
     Q_INVOKABLE void forgetCollection(); // Leaves what is here and what isn't as it is
     Q_INVOKABLE void openModWebPage(const QString &url);
     Q_INVOKABLE void checkModUpdates();
+    QVariantMap scriptExtender() const;
+    Q_INVOKABLE void addScriptExtender();
     Q_INVOKABLE void updateMod(const QString &modId);
     Q_INVOKABLE void updateAllMods();
     Q_INVOKABLE void runOneClickSetup();
@@ -315,6 +350,9 @@ signals:
     void statusChanged();
     void pendingLinkChanged();
     void fomodChanged();
+    void savesChanged();
+    void huntChanged();
+    void gameExitChanged();
 
 private:
     static void applyState(GameEntry *game, const Deployer &deployer);
@@ -335,6 +373,16 @@ private:
 
     DiscoveryPaths m_paths;
     Deployer m_deployer;
+    SaveGames m_saves;
+    ModHunt m_hunt; // Of the selected game
+    GameWatch m_watch;
+    QVariantMap m_gameExit;
+    QString huntPath(const QString &gameId) const;
+    void loadHunt(const QString &gameId);
+    void saveHunt();
+    // Turns on what the hunt tries now, and only that, and puts it into the game.
+    bool applyHunt(const QStringList &on, QString *error);
+    QString backUpBeforePlay(const GameEntry &game, const QString &pack);
     StoreClient m_store;
     PackSync m_packSync;
     QNetworkAccessManager m_nam;
@@ -353,6 +401,7 @@ private:
     QString m_storeSource = QStringLiteral("thunderstore");
     QString m_storeQuery;
     QString m_storeSort = QStringLiteral("downloads");
+    int m_storeLimit = 80; // How many of the matches the list shows
     bool m_storeLoading = false;
     bool m_storeUnavailable = false;
     QString m_storeUnavailableReason;
@@ -390,6 +439,8 @@ private:
     // The newest release of each tool, in the same order; an empty fullName where GitHub had none.
     void fetchGithubReleases(const QList<GithubTool> &tools, std::function<void(const QList<StorePackage> &)> done);
     StorePackage githubUpdate(const ModEntry &mod) const;
+    SmapiUpdate smapiUpdate(const ModEntry &mod) const;
+    void updateFromSmapiAnswer(const GameEntry &game, const ModEntry &mod);
     void failSetup(const QString &message);
     void finishSetup();
     static bool profileHasLoader(const ProfileEntry &profile, const QString &loaderType);
@@ -458,6 +509,7 @@ private:
     QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
     QString m_githubApi = QStringLiteral("https://api.github.com");
     QString m_githubWeb = QStringLiteral("https://github.com");
+    QString m_smapiApi = QStringLiteral("https://smapi.io/api");
     QString m_releaseUrl = QStringLiteral("https://api.github.com/repos/Auxxed/modbox/releases/latest");
     bool m_lookForNewVersion = true;
     QString m_newestVersion;
@@ -518,6 +570,8 @@ private:
     QHash<QString, NexusFileUpdate> m_nexusUpdates; // mod.id.toLower() -> verified file_updates replacement
     QHash<QString, StorePackage> m_githubUpdates;   // tool id, lower case -> newest release
     QString m_githubUpdatesGame;
+    QHash<QString, SmapiUpdate> m_smapiUpdates; // UniqueID, lower case -> what smapi.io says is newer
+    QString m_smapiUpdatesGame;
     QList<NexusUpdateGroup> m_nexusUpdateQueue;
     QPointer<QNetworkReply> m_nexusUpdateReply;
     quint64 m_nexusUpdateGen = 0;

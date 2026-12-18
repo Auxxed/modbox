@@ -42,6 +42,15 @@ struct DeployResult {
     QString notice;  // Only what went differently than usual, such as an original that was kept elsewhere
 };
 
+// The program that starts a Bethesda game with the mods that need it.
+struct ScriptExtender {
+    QString name;       // "xNVSE"
+    QString loader;     // "nvse_loader.exe"
+    QString launcher;   // What Steam starts, which the loader takes the place of; "" where Steam starts the game itself
+    QString page;       // Where to get it
+    QString githubTool; // Modbox gets it from GitHub itself
+};
+
 class Deployer {
     Q_DECLARE_TR_FUNCTIONS(Deployer)
 
@@ -52,6 +61,12 @@ public:
     QString stagingRoot(const QString &gameId) const;
     QString backupRoot(const QString &gameId) const;
     QString deploymentRecordPath(const QString &gameId) const;
+    // FromSoftware games: the me3 profile that lists the mods to start the game with, and the name me3 knows
+    // the game by ("eldenring"), or "" for other games.
+    QString me3ProfilePath(const QString &gameId) const;
+    static QString me3GameName(const GameEntry &game);
+    // The me3 program in the pack's enabled mods, or "".
+    static QString me3Program(const ProfileEntry &pack);
     QString stateFilePath(const QString &gameId) const;
 
     // Load/save per-game profile & mod state (always guarantees Vanilla + Default exist).
@@ -130,6 +145,10 @@ public:
         QString id() const { return sanitizeModId(nexusModId.isEmpty() ? key : key + "-" + nexusModId); }
     };
     static FileName readFileName(const QString &stem); // a name without its ending
+    // The folder under Documents/My Games of a Bethesda game, such as "Fallout4", or "" for other games.
+    static QString myGamesFolder(const GameEntry &game);
+    // The script extender of a Bethesda game, or nullptr.
+    static const ScriptExtender *scriptExtenderFor(const GameEntry &game);
     static FileName readFileName(const QFileInfo &path);
     // What a mod is called when nothing else says so.
     static QString nameFromPath(const QFileInfo &path) { return readFileName(path).name; }

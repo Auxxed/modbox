@@ -66,7 +66,12 @@ const QHash<QString, KnownGameInfo> &knownBySteamAppId() {
         {"3146520", {"webfishing", "webfishing", "GDWeave", false, false}},
         {"1086940", {"", "baldursgate3", "BG3", false, false}},
         {"413150", {"", "stardewvalley", "SMAPI", false, false}},
-        {"1245620", {"", "eldenring", "ASI/DLL", false, false}},
+        // FromSoftware games, whose mods start through me3
+        {"1245620", {"", "eldenring", "ME3", false, false}},
+        {"2622380", {"", "eldenringnightreign", "ME3", false, false}},
+        {"814380", {"", "sekiro", "ME3", false, false}},
+        {"374320", {"", "darksouls3", "ME3", false, false}},
+        {"1888160", {"", "armoredcore6firesofrubicon", "ME3", false, false}},
         {"1942280", {"brotato", "brotato", "Generic", true, false}},
         {"1092790", {"inscryption", "inscryption", "BepInEx", false, false}},
         {"646570", {"", "slaythespire", "Generic", true, false}},
@@ -671,7 +676,7 @@ UnityBuild GameDiscovery::inspectUnity(const QString &gameRoot) {
 // Names what a game's mods need when Modbox can't set it up, so it never claims they'll work.
 static QString missingLoaderFor(const QString &communityLoader, const QString &nexusDomain) {
     static const QHash<QString, QString> byCommunity = {
-        {"godotml", "Godot Mod Loader"}, {"umm", "Unity Mod Manager"}, {"return-of-modding", "Return of Modding"},
+        {"godotml", "Godot Mod Loader"}, {"umm", "Unity Mod Manager"},
         {"mio", "MIO"}, {"northstar", "Northstar"}, {"bepisloader", "BepisLoader"}, {"rivet", "Rivet"},
     };
     if (byCommunity.contains(communityLoader))
@@ -679,7 +684,7 @@ static QString missingLoaderFor(const QString &communityLoader, const QString &n
     if (!communityLoader.isEmpty())
         return {};
     static const QHash<QString, QString> byNexus = {
-        {"eldenring", "Mod Engine"}, {"slaythespire", "ModTheSpire"},
+        {"slaythespire", "ModTheSpire"},
     };
     return byNexus.value(nexusDomain);
 }
@@ -788,6 +793,8 @@ void GameDiscovery::enrichMetadata(GameEntry *game, bool keepFolder) {
             game->loaderType = QStringLiteral("BepInEx");
         else if (communityLoader(game->thunderstoreSlug) == "gdweave")
             game->loaderType = QStringLiteral("GDWeave");
+        else if (communityLoader(game->thunderstoreSlug) == "return-of-modding")
+            game->loaderType = QStringLiteral("ReturnOfModding");
         else
             game->loaderType = QStringLiteral("Generic");
     }
@@ -1255,6 +1262,11 @@ QString GameDiscovery::loaderTypeFor(const QString &detected, const QString &slu
         return QStringLiteral("MelonLoader");
     if (open && loader == "gdweave")
         return QStringLiteral("GDWeave");
+    if (open && loader == "return-of-modding")
+        return QStringLiteral("ReturnOfModding");
+    // Its mods on Thunderstore need UE4SS, before UE4SS is there to be found.
+    if ((open || detected == "UnrealPak") && loader == "shimloader")
+        return QStringLiteral("UE4SS");
     return detected;
 }
 

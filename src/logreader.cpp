@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "deployer.h"
+#include "gamediscovery.h"
 
 namespace {
 
@@ -76,6 +77,24 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
     }
     addInGame(QStringLiteral("UE4SS"), QStringLiteral("UE4SS.log"));
 
+    // Unity's own log, which says why a game stopped before any loader could.
+    if (const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath); unity.isUnity) {
+        const QString data = QFileInfo(unity.executable).completeBaseName() + "_Data";
+        QFile info(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, data + "/app.info"));
+        if (info.open(QIODevice::ReadOnly) && info.size() < 4096) {
+            const QStringList lines = QString::fromUtf8(info.readAll()).split('\n');
+            const QString maker = lines.value(0).trimmed(), name = lines.value(1).trimmed();
+            if (!maker.isEmpty() && !name.isEmpty() && !(maker + name).contains('/') && !maker.startsWith('.') && !name.startsWith('.')) {
+                if (unity.nativeLinux) {
+                    const QString config = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config");
+                    addIfSafe(QStringLiteral("Unity"), config + "/unity3d/" + maker + "/" + name + "/Player.log", QFileInfo(config).canonicalFilePath());
+                } else {
+                    addInPrefix(QStringLiteral("Unity"), "drive_c/users/steamuser/AppData/LocalLow/" + maker + "/" + name + "/Player.log");
+                }
+            }
+        }
+    }
+
     // Lovely (Balatro) writes timestamped logs under AppData/Roaming/Balatro/mods/lovely/log/.
     if (!game.protonPrefix.isEmpty() && game.loaderType == "Lovely") {
         const QString logDirPath = game.protonPrefix + "/"
@@ -101,6 +120,16 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         addInGame(QStringLiteral("Cyber Engine Tweaks"), QStringLiteral("bin/x64/plugins/cyber_engine_tweaks/cyber_engine_tweaks.log"));
     }
 
+    // Return of Modding (Hell2Modding for Hades II): next to the game's program.
+    if (game.loaderType == "ReturnOfModding") {
+        addInGame(QStringLiteral("Return of Modding"), QStringLiteral("Ship/ReturnOfModding/LogOutput.log"));
+        addInGame(QStringLiteral("Return of Modding"), QStringLiteral("ReturnOfModding/LogOutput.log"));
+    }
+
+    // xNVSE writes its log beside the game.
+    if (game.loaderType == "CreationEngine")
+        addInGame(QStringLiteral("xNVSE"), QStringLiteral("nvse.log"));
+
     // Baldur's Gate 3 Script Extender logs.
     if (game.loaderType == "BG3") {
         addInGame(QStringLiteral("BG3 Script Extender"), QStringLiteral("bin/ScriptExtender.log"));
@@ -114,6 +143,7 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         addInPrefix(QStringLiteral("SKSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Skyrim/SKSE/skse.log"));
         addInPrefix(QStringLiteral("F4SE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Fallout4/F4SE/f4se.log"));
         addInPrefix(QStringLiteral("SFSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Starfield/SFSE/sfse.log"));
+        addInPrefix(QStringLiteral("SFSE"), QStringLiteral("drive_c/users/steamuser/Documents/My Games/Starfield/SFSE/Logs/sfse.txt"));
     }
 
     std::stable_sort(found.begin(), found.end(), [](const LoaderLogEntry &a, const LoaderLogEntry &b) {

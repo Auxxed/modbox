@@ -739,7 +739,7 @@ ApplicationWindow {
             Choice {
                 id: addLoaderBox
                 Layout.fillWidth: true
-                model: [qsTr("Find the mod loader for me"), "BepInEx", "MelonLoader", "GDWeave", "SMAPI", "CreationEngine", "BG3", "UnrealPak", "UE4SS", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator"]
+                model: [qsTr("Find the mod loader for me"), "BepInEx", "MelonLoader", "GDWeave", "ReturnOfModding", "SMAPI", "CreationEngine", "BG3", "UnrealPak", "UE4SS", "REDengine", "ASI/DLL", "Recomp", "SwitchMod", "Emulator"]
             }
             Field { id: addSlugField; Layout.fillWidth: true; placeholderText: qsTr("Thunderstore page name (optional)") }
             Field { id: addNexusField; Layout.fillWidth: true; placeholderText: qsTr("Nexus Mods page name (optional)") }
