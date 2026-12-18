@@ -3,6 +3,8 @@
 Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanced & Linux / Proton settings**.
 
 - [My mods don't load](#my-mods-dont-load)
+- [The game crashes with mods](#the-game-crashes-with-mods)
+- [Saves](#saves)
 - [Modbox can't find the Proton prefix](#modbox-cant-find-the-proton-prefix)
 - [Skyrim, Fallout, Starfield and Webfishing](#skyrim-fallout-starfield-and-webfishing)
 - [Stardew Valley, Baldur's Gate 3 and Cyberpunk 2077](#stardew-valley-baldurs-gate-3-and-cyberpunk-2077)
@@ -37,6 +39,45 @@ Work down this list and try the game after each step.
    - **No log, or an old one:** the loader isn't starting. Go to [the next section](#modbox-cant-find-the-proton-prefix).
    - **A fresh log:** the loader works and a mod is the problem. The log usually names it.
 5. **Click Check updates** in **My Mods**, then turn mods off one at a time. A mod may be too old for the game, or clash with another one. **Overlaps** names a mod that changes the same file. Only one of them wins: the one further down the list. Move a mod with its arrows.
+
+## The game crashes with mods
+
+When a game started with **Play with Mods** closes within a minute, a card at the top of **My Mods** says so. If a log names one of your mods, the card names it too, with **Turn off** next to it.
+
+If no mod is named, or that wasn't it, click **Find the broken mod**:
+
+1. Modbox turns off half of your mods. Mod loaders, and mods that the ones left on need, stay on.
+2. Click **Play this test** and play until the crash would come. Close the game.
+3. Say **Still broken** or **Works now**. Modbox keeps the half that the crash is in and splits it again.
+4. When one mod is left, the card says **Found it**. **Turn it off** turns that mod off, and mods that only work with it, and turns everything else back on as it was. **Put everything back** ends the search without changing anything.
+
+While the search runs it decides which mods are on, so mods can't be turned on, off or moved until it ends. Closing Modbox halfway is fine: the search goes on where it was.
+
+If two mods only crash together, the search ends at one of them. Turn that one off, and if the crash stays, search again.
+
+## Saves
+
+Each time you click **Play with Mods** or **Play Original**, or start a game with `modbox launch`, Modbox first copies the game's saves, if they changed since the last copy. Files that didn't change aren't copied twice. It keeps the last 25 copies, and the newest one for each mod pack.
+
+**Saves** at the bottom of **My Mods** lists the copies. **Put back** first makes a copy of the saves there are now, then puts the old ones back. Close the game first: Modbox refuses while it runs.
+
+Modbox knows where these keep their saves:
+
+| Games | Where |
+|---|---|
+| Most Unity games | `AppData/LocalLow/<maker>/<game>` in the Proton prefix, or `~/.config/unity3d` for Linux versions |
+| Most Unreal games | `AppData/Local/<game>/Saved/SaveGames` |
+| Skyrim, Fallout, Oblivion, Starfield | `Documents/My Games/<game>/Saves` |
+| Stardew Valley | `~/.config/StardewValley/Saves`, or the Proton prefix |
+| Baldur's Gate 3, Cyberpunk 2077, Hades, Hades II, Balatro | Each game's own folder in the Proton prefix |
+| Elden Ring, Nightreign, Sekiro, Dark Souls III, Armored Core VI | `AppData/Roaming/<game>` |
+| Any Steam game with Steam Cloud | `userdata/<you>/<game>/remote` in Steam |
+
+For other games, the **Saves** window says it found none, and nothing is copied: copy them yourself before you try big mods.
+
+If Steam says the cloud saves don't match after you put old saves back, choose the ones on this computer. Otherwise Steam brings the newer ones back from the cloud.
+
+The copies are in `~/.local/share/modbox/saves/<game>`, a folder for each copy, so you can also take files from them by hand.
 
 ## Modbox can't find the Proton prefix
 
@@ -198,6 +239,8 @@ Everything is in `~/.local/share/modbox`:
 | `packs` | Pack files you saved to share |
 | `launchers` | Small start scripts, one for each game |
 | `custom-games.json` | Games you added by hand |
+| `saves` | Copies of your saves, see [Saves](#saves) |
+| `hunts` | Where a search for a broken mod is, while one runs |
 | `settings.json` | Your settings, including your Nexus Mods API key. Don't share this file. |
 
 In a game's prefix, Modbox changes `user.reg` and keeps a note of the old values next to it, in `modbox-overrides.json`. For Baldur's Gate 3 it adds your mods to `modsettings.lsx`, for Skyrim, Fallout, Oblivion and Starfield to `plugins.txt`, and for Fallout 3, Fallout 4 and Starfield it turns on loose files in the settings file named [above](#skyrim-fallout-starfield-and-webfishing). **Play Original** undoes all of it.

@@ -10,6 +10,19 @@ Item {
 
     property bool showAdvanced: false
     property bool showModSettings: false
+
+    function saveSetting(field, value) {
+        if (value !== field.value)
+            backend.updateConfigValue(field.section, field.key, value)
+    }
+    // A slider's number as the file would hold it: whole, or as many decimals as its span needs.
+    function rangeText(value, field) {
+        if (field.whole)
+            return String(Math.round(value))
+        const span = Number(field.maximum) - Number(field.minimum)
+        const decimals = span >= 100 ? 0 : span >= 10 ? 1 : span >= 1 ? 2 : 3
+        return String(Number(value.toFixed(decimals)))
+    }
     readonly property bool asking: renameDialog.opened || question.opened || logDialog.opened
     readonly property string game: backend.currentGame.title || ""
     readonly property string gameId: backend.selectedGameId
@@ -670,10 +683,47 @@ Item {
                                     elide: Text.ElideRight
                                     color: theme.secondaryText
                                 }
+                                Label {
+                                    objectName: "settingChoices"
+                                    Layout.fillWidth: true
+                                    visible: setting.modelData.multiple
+                                    horizontalAlignment: Text.AlignLeft
+                                    text: qsTr("Any of %1, with commas between them").arg(setting.modelData.choices.join(", "))
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 3
+                                    elide: Text.ElideRight
+                                    color: theme.secondaryText
+                                }
+                                RowLayout {
+                                    objectName: "settingDefault"
+                                    visible: setting.modelData.defaultValue !== "" && setting.modelData.value !== setting.modelData.defaultValue
+                                    spacing: 4
+                                    Label {
+                                        Layout.maximumWidth: page.narrow ? 150 : 320
+                                        text: qsTr("The mod's own value: %1").arg(setting.modelData.defaultValue)
+                                        textFormat: Text.PlainText
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                        color: theme.secondaryText
+                                    }
+                                    AccentButton {
+                                        flat: true
+                                        font.pixelSize: 11
+                                        verticalPadding: 2
+                                        leftPadding: 6
+                                        text: qsTr("Put back")
+                                        Accessible.name: qsTr("Put back the mod's own value of %1").arg(setting.modelData.key)
+                                        onClicked: page.saveSetting(setting.modelData, setting.modelData.defaultValue)
+                                    }
+                                }
                             }
 
                             Loader {
-                                sourceComponent: setting.modelData.valueType === "bool" ? switchEditor : textEditor
+                                sourceComponent: setting.modelData.valueType === "bool" ? switchEditor
+                                               : setting.modelData.choices.length > 0 && !setting.modelData.multiple ? choiceEditor
+                                               : setting.modelData.minimum !== "" ? rangeEditor : textEditor
                                 Component {
                                     id: switchEditor
                                     Switch {
@@ -682,15 +732,60 @@ Item {
                                     }
                                 }
                                 Component {
+                                    id: choiceEditor
+                                    Choice {
+                                        objectName: "settingChoice"
+                                        implicitWidth: page.narrow ? 130 : 190
+                                        model: setting.modelData.choices
+                                        currentIndex: setting.modelData.choices.findIndex(c => c.toLowerCase() === setting.modelData.value.toLowerCase())
+                                        displayText: currentIndex < 0 ? setting.modelData.value : currentText
+                                        Accessible.name: setting.modelData.key
+                                        onActivated: index => page.saveSetting(setting.modelData, setting.modelData.choices[index])
+                                    }
+                                }
+                                Component {
+                                    id: rangeEditor
+                                    RowLayout {
+                                        objectName: "settingRange"
+                                        spacing: 6
+                                        Slider {
+                                            id: slider
+                                            implicitWidth: page.narrow ? 70 : 120
+                                            from: Number(setting.modelData.minimum)
+                                            to: Number(setting.modelData.maximum)
+                                            stepSize: setting.modelData.whole ? 1 : 0
+                                            snapMode: setting.modelData.whole ? Slider.SnapAlways : Slider.NoSnap
+                                            value: Number(setting.modelData.value)
+                                            Accessible.name: setting.modelData.key
+                                            onMoved: {
+                                                number.text = page.rangeText(value, setting.modelData)
+                                                settle.restart()
+                                            }
+                                            // Written once it stops moving, by mouse or by keys.
+                                            Timer {
+                                                id: settle
+                                                interval: 450
+                                                onTriggered: slider.pressed ? restart() : page.saveSetting(setting.modelData, number.text)
+                                            }
+                                        }
+                                        Field {
+                                            id: number
+                                            implicitWidth: 64
+                                            text: setting.modelData.value
+                                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                            Accessible.name: setting.modelData.key
+                                            onEditingFinished: page.saveSetting(setting.modelData, text)
+                                        }
+                                    }
+                                }
+                                Component {
                                     id: textEditor
                                     Field {
                                         implicitWidth: page.narrow ? 130 : 190
                                         text: setting.modelData.value
+                                        Accessible.name: setting.modelData.key
                                         Component.onCompleted: cursorPosition = 0 // a long value shows its start
-                                        onEditingFinished: {
-                                            if (text !== setting.modelData.value)
-                                                backend.updateConfigValue(setting.modelData.section, setting.modelData.key, text)
-                                        }
+                                        onEditingFinished: page.saveSetting(setting.modelData, text)
                                     }
                                 }
                             }

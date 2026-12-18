@@ -12,6 +12,9 @@
     <file>ButtonRow.qml</file>
     <file>Choice.qml</file>
     <file>CollectionCard.qml</file>
+    <file>GameExitCard.qml</file>
+    <file>HuntCard.qml</file>
+    <file>SavesDialog.qml</file>
     <file>CollectionDialog.qml</file>
     <file>ConflictDialog.qml</file>
     <file>Field.qml</file>

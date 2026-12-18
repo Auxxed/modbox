@@ -43,6 +43,9 @@
 #include "loadorder.h"
 #include "logreader.h"
 #include "packsync.h"
+#include "savegames.h"
+#include "modhunt.h"
+#include "gamewatch.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
 #include "stardew.h"
@@ -3222,6 +3225,82 @@ private slots:
         QFile f(cfg);
         QVERIFY(f.open(QIODevice::ReadOnly));
         QVERIFY(QString::fromUtf8(f.readAll()).contains("## Enables console window"));
+    }
+
+    void settingsKnowTheirChoicesAndRanges() {
+        QTemporaryDir dir;
+        const QString cfg = dir.filePath("com.chef.cfg");
+        QVERIFY(write(cfg,
+                      "[Kitchen]\n"
+                      "## Which key opens the menu\n"
+                      "# Setting type: KeyCode\n"
+                      "# Default value: F1\n"
+                      "# Acceptable values: None, F1, F2, Tab\n"
+                      "MenuKey = F2\n"
+                      "\n"
+                      "## How fast food cooks\n"
+                      "# Setting type: Single\n"
+                      "# Default value: 1\n"
+                      "# Acceptable value range: From 0.5 to 4\n"
+                      "Speed = 1.5\n"
+                      "\n"
+                      "# Setting type: Int32\n"
+                      "# Default value: 4\n"
+                      "# Acceptable value range: From 1 to 8\n"
+                      "Seats = 4\n"
+                      "\n"
+                      "# Setting type: LogLevel\n"
+                      "# Default value: Error, Warning\n"
+                      "# Acceptable values: None, Error, Warning, Info, All\n"
+                      "# Multiple values can be set at the same time by separating them with , (e.g. Debug, Warning)\n"
+                      "Logs = Error, Warning\n"
+                      "\n"
+                      "# Acceptable value range: From 9 to 1\n"
+                      "Odd = 3\n"));
+        const QList<ConfigField> fields = ConfigEditor::parseConfigFile(cfg);
+        QCOMPARE(fields.size(), 5);
+        QCOMPARE(fields[0].choices, QStringList({"None", "F1", "F2", "Tab"}));
+        QVERIFY(!fields[0].multiple);
+        QCOMPARE(fields[0].description, QString("Which key opens the menu"));
+        QCOMPARE(fields[0].defaultValue, QString("F1"));
+        QCOMPARE(fields[1].minimum, QString("0.5"));
+        QCOMPARE(fields[1].maximum, QString("4"));
+        QVERIFY(!fields[1].whole);
+        QVERIFY(fields[2].whole);
+        QVERIFY(fields[3].multiple);
+        QCOMPARE(fields[3].description, QString());
+        QVERIFY(fields[4].minimum.isEmpty()); // A range backwards is no range
+
+        QVERIFY(fields[0].refusal("Tab").isEmpty());
+        QVERIFY(fields[0].refusal("tab").isEmpty());
+        QVERIFY(!fields[0].refusal("Escape").isEmpty());
+        QVERIFY(fields[1].refusal("4").isEmpty());
+        QVERIFY(!fields[1].refusal("4.5").isEmpty());
+        QVERIFY(!fields[1].refusal("fast").isEmpty());
+        QVERIFY(!fields[1].refusal("nan").isEmpty());
+        QVERIFY(!fields[2].refusal("2.5").isEmpty());
+        QVERIFY(fields[3].refusal("Error, Info").isEmpty());
+        QVERIFY(!fields[3].refusal("Error, Loud").isEmpty());
+
+        // The window turns a value away before it reaches the file.
+        const QString chef = dir.filePath("Chef");
+        QVERIFY(write(chef + "/Chef.exe", "MZ"));
+        QVERIFY(QDir().mkpath(chef + "/BepInEx/config"));
+        const QString placed = chef + "/BepInEx/config/com.chef.cfg";
+        QVERIFY(QFile::copy(cfg, placed));
+        const QByteArray before = read(placed);
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Chef", chef, "BepInEx", "", "", ""));
+        const int at = backend.configFiles().indexOf("com.chef.cfg");
+        QVERIFY2(at >= 0, qPrintable(backend.configFiles().join(", ")));
+        backend.setSelectedConfigIndex(at);
+        backend.updateConfigValue("Kitchen", "Speed", "9");
+        QCOMPARE(read(placed), before);
+        QVERIFY(backend.statusError());
+        backend.updateConfigValue("Kitchen", "Speed", "2.25");
+        QVERIFY(read(placed).contains("Speed = 2.25\n"));
     }
 
     void hugeSettingsFilesStayUsable() {
@@ -6993,6 +7072,356 @@ private slots:
         registerAppImage();
         QVERIFY(read(entry).contains("/m.AppImage\" %u"));
         QCOMPARE(read(share + "/applications/zz-modbox-nxm.desktop"), QByteArray("[Desktop Entry]\nMine\n"));
+    }
+
+    void unityModsThatReplaceGameFilesGoWhereThoseAre() {
+        QTemporaryDir dir;
+        const GameEntry game = customGame(dir.filePath("Plate"), "BepInEx");
+        QVERIFY(write(game.installPath + "/PlateUp.exe", "MZ"));
+        QVERIFY(write(game.installPath + "/UnityPlayer.dll", "PLAYER"));
+        QVERIFY(write(game.installPath + "/PlateUp_Data/StreamingAssets/menu.png", "ORIGINAL"));
+        QVERIFY(write(dir.filePath("mod/PlateUp_Data/StreamingAssets/menu.png"), "NEW"));
+        QVERIFY(write(dir.filePath("mod/UnityPlayer.dll"), "PATCHED"));
+        QVERIFY(write(dir.filePath("mod/plugins/Menu.dll"), "PLUGIN"));
+        QVERIFY(write(dir.filePath("mod/Extra/notes.dll"), "EXTRA"));
+        Deployer deployer(dir.filePath("data"));
+        QString error;
+        QVERIFY2(deployer.installFromPath(game, "Default", dir.filePath("mod"), {}, nullptr, &error), qPrintable(error));
+        const auto before = folderContents(game.installPath);
+        QVERIFY(deployer.deployProfile(game, "Default", false).ok);
+        QCOMPARE(read(game.installPath + "/PlateUp_Data/StreamingAssets/menu.png"), QByteArray("NEW"));
+        QCOMPARE(read(game.installPath + "/UnityPlayer.dll"), QByteArray("PATCHED"));
+        QCOMPARE(read(game.installPath + "/BepInEx/plugins/Menu.dll"), QByteArray("PLUGIN"));
+        QCOMPARE(read(game.installPath + "/BepInEx/plugins/mod/Extra/notes.dll"), QByteArray("EXTRA"));
+        QVERIFY(deployer.undeploy(game, false).ok);
+        QCOMPARE(folderContents(game.installPath), before);
+    }
+
+    void savesAreFoundWhereGamesKeepThem() {
+        QTemporaryDir dir;
+        const QString steam = dir.filePath("steam"), pfx = dir.filePath("pfx"), user = pfx + "/drive_c/users/steamuser";
+        // A Unity game under Proton: its maker and name are in app.info.
+        GameEntry unity = customGame(dir.filePath("Plate"), "BepInEx");
+        unity.source = "Steam";
+        unity.appId = "1599600";
+        unity.protonPrefix = pfx;
+        QVERIFY(write(unity.installPath + "/PlateUp.exe", "MZ"));
+        QVERIFY(write(unity.installPath + "/PlateUp_Data/app.info", "It's Happening\nPlateUp"));
+        QVERIFY(write(user + "/AppData/LocalLow/It's Happening/PlateUp/Saves/slot1.plateupsave", "S1"));
+        QVERIFY(write(user + "/AppData/LocalLow/It's Happening/PlateUp/Player.log", "log"));
+        QVERIFY(write(steam + "/userdata/42/1599600/remote/cloud.dat", "C"));
+        QList<SaveFolder> found = SaveGames::locate(unity, steam);
+        QCOMPARE(found.size(), 2);
+        QCOMPARE(found[0].key, QString("saves"));
+        QVERIFY(found[0].path.endsWith("LocalLow/It's Happening/PlateUp"));
+        QCOMPARE(found[1].key, QString("cloud"));
+
+        // Fallout 4 keeps its saves in My Games; Balatro its mods next to its saves.
+        GameEntry fallout = customGame(dir.filePath("Fallout 4"), "CreationEngine");
+        fallout.appId = "377160";
+        fallout.protonPrefix = pfx;
+        QVERIFY(write(user + "/Documents/My Games/Fallout4/Saves/Save1.fos", "F"));
+        found = SaveGames::locate(fallout, {});
+        QCOMPARE(found.size(), 1);
+        QVERIFY(found[0].path.endsWith("My Games/Fallout4/Saves"));
+
+        // An Unreal game: its folder's name.
+        GameEntry unreal = customGame(dir.filePath("Palworld"), "UnrealPak");
+        unreal.protonPrefix = pfx;
+        QVERIFY(QDir().mkpath(unreal.installPath + "/Pal/Content/Paks"));
+        QVERIFY(write(user + "/AppData/Local/Pal/Saved/SaveGames/0/world.sav", "W"));
+        found = SaveGames::locate(unreal, {});
+        QCOMPARE(found.size(), 1);
+        QVERIFY(found[0].path.endsWith("AppData/Local/Pal/Saved/SaveGames"));
+
+        // A Linux Unity game keeps them in ~/.config/unity3d.
+        const QByteArray configBefore = qgetenv("XDG_CONFIG_HOME");
+        qputenv("XDG_CONFIG_HOME", dir.filePath("config").toUtf8());
+        const auto restoreConfig = qScopeGuard([&] { configBefore.isNull() ? qunsetenv("XDG_CONFIG_HOME") : qputenv("XDG_CONFIG_HOME", configBefore); });
+        GameEntry native = customGame(dir.filePath("Native"), "BepInEx");
+        QVERIFY(write(native.installPath + "/Native.x86_64", "\x7f" "ELF\x02"));
+        QVERIFY(write(native.installPath + "/Native_Data/app.info", "Maker\nNative"));
+        QVERIFY(write(dir.filePath("config/unity3d/Maker/Native/save.dat"), "N"));
+        found = SaveGames::locate(native, {});
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found[0].path, dir.filePath("config/unity3d/Maker/Native"));
+        // A maker that is a path is no folder name.
+        QVERIFY(write(native.installPath + "/Native_Data/app.info", "../..\nNative"));
+        QVERIFY(SaveGames::locate(native, {}).isEmpty());
+    }
+
+    void savesAreCopiedBeforePlayAndPutBack() {
+        QTemporaryDir dir;
+        const QString pfx = dir.filePath("pfx"), saves = pfx + "/drive_c/users/steamuser/AppData/Roaming/Balatro";
+        GameEntry game = customGame(dir.filePath("Balatro"), "Lovely");
+        game.appId = "2379780";
+        game.protonPrefix = pfx;
+        SaveGames vault(dir.filePath("data/saves"));
+        SaveBackup made;
+        QString error;
+        QCOMPARE(vault.backUp(game, {}, "play", "Default", &made, &error), SaveGames::Result::NothingFound);
+
+        QVERIFY(write(saves + "/1/save.jkr", "RUN 1"));
+        QVERIFY(write(saves + "/1/profile.jkr", "PROFILE"));
+        QVERIFY(write(saves + "/settings.jkr", "SET"));
+        QVERIFY(write(saves + "/lovely/log/lovely.log", "LOG"));
+        QVERIFY(write(dir.filePath("mods/Steamodded/main.lua"), "MOD"));
+        QVERIFY(QFile::link(dir.filePath("mods"), saves + "/Mods")); // Balatro's mods are a link Modbox put there
+        QCOMPARE(vault.backUp(game, {}, "play", "Default", &made, &error), SaveGames::Result::Made);
+        QCOMPARE(made.files, 3);
+        const QString first = made.id;
+        QVERIFY(!QFileInfo::exists(vault.folder(game.id) + "/" + first + "/0/Mods"));
+        QVERIFY(!QFileInfo::exists(vault.folder(game.id) + "/" + first + "/0/lovely"));
+        // Nothing changed: no new copy.
+        QCOMPARE(vault.backUp(game, {}, "play", "Default", &made, &error), SaveGames::Result::Unchanged);
+        QCOMPARE(vault.list(game.id).size(), 1);
+
+        // A mod breaks the run; the next copy shares the files that stayed the same.
+        QTest::qWait(20);
+        QVERIFY(write(saves + "/1/save.jkr", "BROKEN"));
+        QVERIFY(write(saves + "/2/save.jkr", "NEW SLOT"));
+        QCOMPARE(vault.backUp(game, {}, "play", "Default", &made, &error), SaveGames::Result::Made);
+        const QString second = made.id;
+        QVERIFY(second != first);
+        struct stat a{}, b{};
+        QVERIFY(::stat(QFile::encodeName(vault.folder(game.id) + "/" + first + "/0/1/profile.jkr").constData(), &a) == 0);
+        QVERIFY(::stat(QFile::encodeName(vault.folder(game.id) + "/" + second + "/0/1/profile.jkr").constData(), &b) == 0);
+        QCOMPARE(a.st_ino, b.st_ino);
+
+        const auto contentsNow = [&] {
+            auto all = folderContents(saves);
+            all.remove("Mods");
+            for (const QString &k : all.keys())
+                if (k.startsWith("lovely"))
+                    all.remove(k);
+            return all;
+        };
+        QVERIFY(write(saves + "/2/save.jkr", "NEWER STILL"));
+        QVERIFY2(vault.restore(game, {}, first, "Default", &error), qPrintable(error));
+        QCOMPARE(read(saves + "/1/save.jkr"), QByteArray("RUN 1"));
+        QVERIFY(!QFileInfo::exists(saves + "/2/save.jkr")); // Made after that copy
+        QCOMPARE(read(dir.filePath("mods/Steamodded/main.lua")), QByteArray("MOD"));
+        QVERIFY(QFileInfo(saves + "/Mods").isSymLink());
+        QCOMPARE(read(saves + "/lovely/log/lovely.log"), QByteArray("LOG"));
+        // What was there before is a copy of its own, so this can be undone.
+        QCOMPARE(vault.list(game.id).first().reason, QString("restore"));
+        const auto restored = contentsNow();
+        QVERIFY2(vault.restore(game, {}, vault.list(game.id).first().id, "Default", &error), qPrintable(error));
+        QCOMPARE(read(saves + "/2/save.jkr"), QByteArray("NEWER STILL"));
+        QVERIFY2(vault.restore(game, {}, second, "Default", &error), qPrintable(error));
+        QCOMPARE(read(saves + "/2/save.jkr"), QByteArray("NEW SLOT"));
+        QVERIFY2(vault.restore(game, {}, first, "Default", &error), qPrintable(error));
+        QCOMPARE(contentsNow(), restored);
+
+        // A damaged list of files can't write outside the save folder.
+        QFile manifest(vault.folder(game.id) + "/" + first + "/backup.json");
+        QVERIFY(manifest.open(QIODevice::ReadOnly));
+        QByteArray json = manifest.readAll();
+        manifest.close();
+        json.replace("\"p\":\"settings.jkr\"", "\"p\":\"../../evil\"");
+        QVERIFY(write(vault.folder(game.id) + "/" + first + "/backup.json", json));
+        QVERIFY(!vault.restore(game, {}, first, "Default", &error));
+        QVERIFY(!QFileInfo::exists(pfx + "/drive_c/users/evil"));
+        QVERIFY(!vault.restore(game, {}, "../" + first, "Default", &error));
+    }
+
+    void oldSaveCopiesGoButEachPacksNewestStays() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("Hades II"), "Generic");
+        game.appId = "1145350";
+        game.protonPrefix = dir.filePath("pfx");
+        const QString saves = game.protonPrefix + "/drive_c/users/steamuser/Saved Games/Hades II";
+        SaveGames vault(dir.filePath("data/saves"));
+        QVERIFY(write(saves + "/Profile1.sav", "0"));
+        QCOMPARE(vault.backUp(game, {}, "play", "Rare", nullptr, nullptr), SaveGames::Result::Made);
+        for (int i = 1; i <= SaveGames::kKeep + 3; ++i) {
+            QVERIFY(write(saves + "/Profile1.sav", QByteArray::number(i)));
+            QFile f(saves + "/Profile1.sav");
+            QVERIFY(f.open(QIODevice::ReadWrite) && f.setFileTime(QDateTime::currentDateTime().addSecs(i), QFileDevice::FileModificationTime));
+            f.close();
+            QCOMPARE(vault.backUp(game, {}, "play", "Default", nullptr, nullptr), SaveGames::Result::Made);
+        }
+        const QList<SaveBackup> left = vault.list(game.id);
+        QCOMPARE(left.size(), SaveGames::kKeep + 1);
+        QCOMPARE(left.last().pack, QString("Rare"));
+        QString error;
+        QVERIFY2(vault.restore(game, {}, left.last().id, "Default", &error), qPrintable(error));
+        QCOMPARE(read(saves + "/Profile1.sav"), QByteArray("0"));
+    }
+
+    void huntFindsTheBrokenModWithWhatItNeeds() {
+        // Every mod in every place, with mods that need others: the one found is the one that breaks
+        // it, every test has what its mods need, and it takes no more tries than halving would.
+        QRandomGenerator rng(7);
+        for (int n = 2; n <= 13; ++n) {
+            for (int round = 0; round < 6; ++round) {
+                ProfileEntry pack;
+                pack.name = "Default";
+                for (int i = 0; i < n; ++i) {
+                    ModEntry m;
+                    m.id = QString("Maker-Mod%1").arg(i);
+                    m.name = QString("Mod %1").arg(i);
+                    m.priority = n - i; // Load order is not the order they need each other in
+                    if (i > 0 && rng.bounded(3) == 0)
+                        m.dependencies << QString("Maker-Mod%1-1.0.0").arg(rng.bounded(i));
+                    pack.mods << m;
+                }
+                if (round % 2) { // With a loader
+                    pack.mods[n - 1].id = "BepInEx-BepInExPack";
+                    pack.mods[n - 1].dependencies.clear();
+                }
+                ModEntry off; // Off from the start: never turned on
+                off.id = "Maker-Off";
+                off.enabled = false;
+                pack.mods << off;
+                for (int culprit = 0; culprit < n; ++culprit) {
+                    ModHunt hunt = ModHunt::start("g", pack);
+                    QVERIFY(hunt.running());
+                    QCOMPARE(hunt.original.size(), n);
+                    const QString bad = pack.mods[culprit].id;
+                    int tries = 0;
+                    while (hunt.found().isEmpty()) {
+                        const QStringList on = hunt.onNow();
+                        QVERIFY(!on.contains("Maker-Off"));
+                        for (const ModEntry &m : pack.mods) {
+                            if (!on.contains(m.id))
+                                continue;
+                            for (const ModEntry &dep : pack.mods) {
+                                if (m.needs(dep) || (ModHunt::isBase(dep) && !ModHunt::isBase(m)))
+                                    QVERIFY2(on.contains(dep.id), qPrintable(m.id + " without " + dep.id));
+                            }
+                        }
+                        hunt.answer(on.contains(bad));
+                        QVERIFY(++tries <= 5);
+                    }
+                    QCOMPARE(hunt.found(), bad);
+                    QVERIFY2(tries <= int(std::ceil(std::log2(double(n)))), qPrintable(QString("%1 tries for %2").arg(tries).arg(n)));
+                    QCOMPARE(ModHunt::fromJson(hunt.toJson()).found(), bad);
+                }
+            }
+        }
+        ProfileEntry one;
+        ModEntry m;
+        m.id = "Only";
+        one.mods << m;
+        QVERIFY(!ModHunt::start("g", one).running());
+    }
+
+    void huntTurnsModsOffAndPutsThemBack() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("game");
+        QVERIFY(write(game + "/hero.txt", "original"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "Generic", "", "alpha", ""));
+        for (const char *name : {"a", "b", "c", "d", "e"}) {
+            QVERIFY(write(dir.filePath(QString("mods/%1/%1.txt").arg(name)), name));
+            backend.installLocalMod(dir.filePath(QString("mods/%1").arg(name)));
+        }
+        const auto onNames = [&] {
+            QStringList on;
+            for (const QVariant &v : backend.mods())
+                if (v.toMap().value("enabled").toBool())
+                    on << v.toMap().value("name").toString();
+            on.sort();
+            return on;
+        };
+        backend.toggleMod(backend.mods().last().toMap().value("id").toString()); // e stays off
+        QCOMPARE(onNames(), QStringList({"a", "b", "c", "d"}));
+        backend.startHunt();
+        QVERIFY2(!backend.statusError(), qPrintable(backend.statusMessage()));
+        QVariantMap hunt = backend.hunt();
+        QVERIFY(hunt.value("running").toBool());
+        QCOMPARE(hunt.value("onCount").toInt(), 2);
+        QCOMPARE(onNames().size(), 2);
+        QVERIFY(QFileInfo::exists(game + "/" + onNames().first() + ".txt"));
+
+        // Modbox is closed and opened again in the middle of it.
+        const QStringList firstTest = onNames();
+        {
+            Backend again(paths, dir.filePath("data"), true);
+            again.selectGameById(backend.selectedGameId());
+            QCOMPARE(again.hunt().value("test").toInt(), 1);
+            again.huntAnswer(true); // c is the broken one: in the first half
+        }
+        backend.selectGameById(backend.selectedGameId());
+        backend.rescanGames();
+        hunt = backend.hunt();
+        QCOMPARE(hunt.value("test").toInt(), 2);
+        QCOMPARE(onNames().size(), 1);
+        backend.huntAnswer(!onNames().contains(firstTest.last()) ? false : true);
+        hunt = backend.hunt();
+        QVERIFY(!hunt.value("found").toString().isEmpty());
+        const QString found = hunt.value("found").toString();
+        QVERIFY(firstTest.contains(found));
+
+        backend.finishHunt(true);
+        QVERIFY(!backend.hunt().value("running").toBool());
+        QStringList expected = {"a", "b", "c", "d"};
+        expected.removeAll(found);
+        QCOMPARE(onNames(), expected);
+        QVERIFY(!QFileInfo::exists(game + "/" + found + ".txt"));
+        QVERIFY(!QFileInfo::exists(game + "/e.txt"));
+        QVERIFY(QDir(dir.filePath("data/hunts")).isEmpty());
+
+        // Stopping halfway puts everything back, and until then the search alone turns mods on and off.
+        backend.startHunt();
+        const QStringList testing = onNames();
+        backend.toggleMod(expected.first());
+        QCOMPARE(onNames(), testing);
+        QVERIFY(backend.statusError());
+        backend.huntAnswer(false);
+        backend.finishHunt(false);
+        QCOMPARE(onNames(), expected);
+    }
+
+    void quickExitsAreNoticedAndTheLogIsRead() {
+        GameEntry game;
+        game.source = "Steam";
+        game.appId = "1623730";
+        game.installPath = "/games/common/Palworld";
+        QVERIFY(GameWatch::isGameProcess({"/steam/reaper", "SteamLaunch", "AppId=1623730", "--", "x"}, game));
+        QVERIFY(!GameWatch::isGameProcess({"/steam/reaper", "SteamLaunch", "AppId=16237300"}, game));
+        QVERIFY(GameWatch::isGameProcess({"Z:\\games\\common\\Palworld\\Pal\\Binaries\\Win64\\Palworld-Win64-Shipping.exe"}, game));
+        QVERIFY(GameWatch::isGameProcess({"/games/common/Palworld/Palworld.exe"}, game));
+        QVERIFY(!GameWatch::isGameProcess({"/games/common/PalworldTwo/x.exe"}, game));
+        QVERIFY(!GameWatch::isGameProcess({"/usr/bin/modbox", "/games/common/Palworld/x"}, game));
+
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("proc/100/cmdline"), QByteArray("/steam/reaper\0SteamLaunch\0AppId=1623730\0", 41)));
+        QVERIFY(write(dir.filePath("proc/101/cmdline"), QByteArray("bash\0", 5)));
+        QVERIFY(GameWatch::anyRunning(game, dir.filePath("proc")));
+        QVERIFY(QFile::remove(dir.filePath("proc/100/cmdline")));
+        QVERIFY(!GameWatch::anyRunning(game, dir.filePath("proc")));
+
+        ModEntry loader, more, quiet;
+        loader.id = "BepInEx-BepInExPack";
+        loader.name = "BepInExPack";
+        more.id = "Maker-MoreSlots";
+        more.name = "MoreSlots";
+        quiet.id = "Maker-Quiet";
+        quiet.name = "Quiet";
+        const QList<ModEntry> mods = {loader, more, quiet};
+        QVariantMap hints = GameWatch::blame("[Info   : BepInEx] Loading 2 plugins\n"
+                                             "[Error  : BepInEx] Error loading [MoreSlots 1.2.0]: System.TypeLoadException\n"
+                                             "[Info   : Quiet] ready", mods);
+        QCOMPARE(hints.value("blamedName").toString(), QString("MoreSlots"));
+        QVERIFY(hints.value("line").toString().contains("TypeLoadException"));
+        hints = GameWatch::blame("[Info] Loaded with 0 errors\n[Message] fine", mods);
+        QVERIFY(hints.isEmpty());
+        // Unity names the file a mod put in place of the game's own.
+        ModEntry patch;
+        patch.id = "BrokenPatch";
+        patch.name = "Broken Patch";
+        patch.files = {"PlateUp_Data/Managed/UnityEngine.CoreModule.dll"};
+        hints = GameWatch::blame("  ERROR: SymGetSymFromAddr64, GetLastError: 'Success.'\n"
+                                 "Failed loading assembly Managed/UnityEngine.CoreModule.dll reason: File does not contain a valid CIL image\n"
+                                 "Crash!!!", {loader, more, patch});
+        QCOMPARE(hints.value("blamedId").toString(), QString("BrokenPatch"));
+        hints = GameWatch::blame("Unhandled exception in the game itself", mods);
+        QVERIFY(hints.value("blamedId").toString().isEmpty());
+        QVERIFY(!hints.value("line").toString().isEmpty());
     }
 
     void collectionLinksAreRead() {

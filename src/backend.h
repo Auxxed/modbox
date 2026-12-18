@@ -15,9 +15,12 @@
 #include "deployer.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "gamewatch.h"
+#include "modhunt.h"
 #include "models.h"
 #include "nexuscollection.h"
 #include "packsync.h"
+#include "savegames.h"
 #include "stardew.h"
 #include "storeclient.h"
 
@@ -53,6 +56,14 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap protonReport READ protonReport NOTIFY profileStateChanged)
     Q_PROPERTY(QStringList manualOverrides READ manualOverrides NOTIFY profileStateChanged)
     Q_PROPERTY(QVariantList loaderLogs READ loaderLogs NOTIFY profileStateChanged)
+    // Copies of the selected game's saves, newest first, and where it keeps them.
+    Q_PROPERTY(QVariantList saveBackups READ saveBackups NOTIFY savesChanged)
+    Q_PROPERTY(QVariantList saveFolders READ saveFolders NOTIFY savesChanged)
+    // The look for the mod that breaks the selected game, or empty.
+    Q_PROPERTY(QVariantMap hunt READ hunt NOTIFY huntChanged)
+    // How the selected game last closed after Modbox started it, or empty; and whether it runs now.
+    Q_PROPERTY(QVariantMap gameExit READ gameExit NOTIFY gameExitChanged)
+    Q_PROPERTY(bool gameRunning READ gameRunning NOTIFY gameExitChanged)
 
     Q_PROPERTY(QVariantList storePackages READ storePackages NOTIFY storeChanged)
     Q_PROPERTY(int storeMore READ storeMore NOTIFY storeChanged) // Matches not in the list yet
@@ -133,6 +144,22 @@ public:
     QStringList manualOverrides() const; // Added by hand to this pack
     QVariantList loaderLogs() const;
     Q_INVOKABLE QVariantList discoverLoaderLogs() const { return loaderLogs(); }
+    QVariantList saveBackups() const;
+    QVariantList saveFolders() const;
+    QVariantMap hunt() const;
+    QVariantMap gameExit() const;
+    bool gameRunning() const;
+
+    // Saves
+    Q_INVOKABLE void backUpSaves();
+    Q_INVOKABLE void restoreSaves(const QString &backupId);
+    Q_INVOKABLE void openSaveFolder();
+
+    // Finding the mod that breaks the game: the player tries it with half of them, and says how it went.
+    Q_INVOKABLE void startHunt();
+    Q_INVOKABLE void huntAnswer(bool stillBroken);
+    Q_INVOKABLE void finishHunt(bool turnOffFound); // Everything back as it was, but for the mod found if asked
+    Q_INVOKABLE void dismissGameExit();
     Q_INVOKABLE QVariantMap readLoaderLog(int index = 0) const;
     Q_INVOKABLE void copyLoaderLog(const QString &text);
     Q_INVOKABLE void copyModList();
@@ -323,6 +350,9 @@ signals:
     void statusChanged();
     void pendingLinkChanged();
     void fomodChanged();
+    void savesChanged();
+    void huntChanged();
+    void gameExitChanged();
 
 private:
     static void applyState(GameEntry *game, const Deployer &deployer);
@@ -343,6 +373,16 @@ private:
 
     DiscoveryPaths m_paths;
     Deployer m_deployer;
+    SaveGames m_saves;
+    ModHunt m_hunt; // Of the selected game
+    GameWatch m_watch;
+    QVariantMap m_gameExit;
+    QString huntPath(const QString &gameId) const;
+    void loadHunt(const QString &gameId);
+    void saveHunt();
+    // Turns on what the hunt tries now, and only that, and puts it into the game.
+    bool applyHunt(const QStringList &on, QString *error);
+    QString backUpBeforePlay(const GameEntry &game, const QString &pack);
     StoreClient m_store;
     PackSync m_packSync;
     QNetworkAccessManager m_nam;

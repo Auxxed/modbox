@@ -73,6 +73,7 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
     : QObject(parent),
       m_paths(paths),
       m_deployer(dataRoot),
+      m_saves(m_deployer.dataRoot() + "/saves"),
       m_store(m_deployer.dataRoot() + "/cache", this),
       m_packSync(this) {
     m_settingsPath = m_deployer.dataRoot() + "/settings.json";
@@ -260,6 +261,31 @@ Backend::Backend(const DiscoveryPaths &paths, const QString &dataRoot, bool auto
     connect(&m_stateWatcher, &QFileSystemWatcher::directoryChanged, settle, qOverload<>(&QTimer::start));
     connect(settle, &QTimer::timeout, this, &Backend::noticeOutsideChanges);
 
+    connect(this, &Backend::selectionChanged, this, &Backend::savesChanged);
+    connect(&m_watch, &GameWatch::started, this, &Backend::gameExitChanged);
+    connect(&m_watch, &GameWatch::ended, this, [this](const QString &gameId, int seconds, bool modded, const QDateTime &since) {
+        const GameEntry *g = gameById(gameId);
+        if (!g)
+            return;
+        const GameModState state = m_deployer.loadState(gameId);
+        const ProfileEntry *pack = state.findProfile(state.activeProfile);
+        m_gameExit = {{"gameId", gameId}, {"title", g->title}, {"seconds", seconds}, {"modded", modded},
+                      {"quick", modded && seconds < GameWatch::kQuickSeconds}, {"inHunt", m_hunt.running() && m_hunt.gameId == gameId}};
+        if (modded && seconds < GameWatch::kQuickSeconds && pack) {
+            const QVariantMap hints = GameWatch::crashHints(*g, pack->mods, since);
+            for (auto it = hints.cbegin(); it != hints.cend(); ++it)
+                m_gameExit.insert(it.key(), it.value());
+        }
+        // "Launching..." is no longer true.
+        if (m_statusMessage == tr("Launching %1...").arg(g->title)) {
+            if (m_gameExit.value("quick").toBool())
+                setStatus(tr("%1 closed %2 seconds after it started").arg(g->title).arg(seconds), true);
+            else
+                clearStatus();
+        }
+        emit gameExitChanged();
+        emit savesChanged(); // The game may have saved
+    });
     if (autoDiscover)
         rescanGames();
 }
@@ -1335,6 +1361,7 @@ void Backend::reloadCurrentGameState() {
     refreshGame(gameId);
     m_currentState = m_deployer.loadState(gameId);
     const ProfileEntry *active = m_currentState.findProfile(m_currentState.activeProfile);
+    loadHunt(gameId); // Another Modbox may have answered
 
     m_protonReport = ProtonBridge::inspect(*selectedGame(),
                                            active ? *active : ProfileEntry{},
@@ -1556,6 +1583,11 @@ void Backend::toggleMod(const QString &modId) {
     const ProfileEntry *p = m_currentState.findProfile(m_currentState.activeProfile);
     if (!g || !p)
         return;
+    // The search decides which mods are on, test by test: a change in between would mislead it.
+    if (m_hunt.running() && m_hunt.gameId == g->id && m_hunt.profile == p->name) {
+        setStatus(tr("While Modbox looks for the broken mod, it turns mods on and off. Stop looking first."), true);
+        return;
+    }
     for (const ModEntry &m : p->mods) {
         if (m.id == modId) {
             QString err;
@@ -1787,6 +1819,8 @@ void Backend::launchCurrentGame() {
         return;
     findPrefix(QString(g->id));
     const GameEntry game = *selectedGame();
+    // Before the game or a mod can change them.
+    const QString savesProblem = backUpBeforePlay(game, m_currentState.activeProfile);
     const DeployResult res = deploy(game, m_currentState.activeProfile, m_autoPatchProton);
     reloadCurrentGameState();
     if (!res.ok) {
@@ -1795,11 +1829,15 @@ void Backend::launchCurrentGame() {
     }
 
     const QString step = setupStep();
-    const bool tellHow = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) != 0 && (step == "firstStart" || step == "launchOption");
+    const bool modded = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) != 0;
+    const bool tellHow = modded && (step == "firstStart" || step == "launchOption");
     QString text;
     switch (startGame(game, m_currentState.activeProfile, m_deployer)) {
     case Started::Yes:
         text = tr("Launching %1...").arg(game.title);
+        m_gameExit.clear();
+        m_watch.watch(game, modded);
+        emit gameExitChanged();
         break;
     case Started::NeedsSteam:
         setStatus(tr("Open Steam first, then click Play with Mods again."), true);
@@ -1812,7 +1850,9 @@ void Backend::launchCurrentGame() {
         text = tr("%1 starts without mods this first time, so Proton can set it up. Quit it, then click Play with Mods again.").arg(game.title);
     else if (tellHow)
         text = tr("%1 starts without mods until its launcher has the launch option from My Mods.").arg(game.title);
-    setStatus(text, tellHow && step == "launchOption");
+    if (!savesProblem.isEmpty())
+        text += " " + tr("Your saves were not backed up: %1").arg(savesProblem);
+    setStatus(text, (tellHow && step == "launchOption") || !savesProblem.isEmpty());
 }
 
 Backend::Started Backend::startGame(const GameEntry &game, const QString &profile, const Deployer &deployer) {
@@ -3543,6 +3583,17 @@ void Backend::removeManualDllOverride(const QString &dllOverride) {
 void Backend::updateConfigValue(const QString &section, const QString &key, const QString &value) {
     if (m_selectedConfigIndex < 0 || m_selectedConfigIndex >= m_configFiles.size())
         return;
+    // What the mod says it takes: a value outside it is often read as the default, or stops the mod.
+    for (const ConfigField &f : std::as_const(m_configFields)) {
+        if (f.section == section && f.key == key) {
+            if (const QString why = f.refusal(value); !why.isEmpty()) {
+                setStatus(why, true);
+                emit configChanged(); // The editor shows the value in the file again
+                return;
+            }
+            break;
+        }
+    }
     QString err;
     if (!ConfigEditor::updateConfigValue(m_configFiles[m_selectedConfigIndex], section, key, value, &err)) {
         setStatus(err, true);
@@ -4296,4 +4347,285 @@ void Backend::cancelFomodInstall() {
     setStatus(tr("Cancelled adding %1.").arg(name));
     if (m_collecting.runs(session->game.id, session->profile))
         stopCollecting(m_statusMessage, false);
+}
+
+// Saves ----------------------------------------------------------------------------------------
+
+QString Backend::backUpBeforePlay(const GameEntry &game, const QString &pack) {
+    QString error;
+    const QString packName = pack.compare("Vanilla", Qt::CaseInsensitive) == 0 ? QString() : pack;
+    if (m_saves.backUp(game, m_paths.steamRoot, "play", packName, nullptr, &error) == SaveGames::Result::Failed)
+        return error;
+    emit savesChanged();
+    return {};
+}
+
+QVariantList Backend::saveBackups() const {
+    QVariantList out;
+    if (const GameEntry *g = selectedGame()) {
+        for (const SaveBackup &b : m_saves.list(g->id))
+            out << b.toVariantMap();
+    }
+    return out;
+}
+
+QVariantList Backend::saveFolders() const {
+    QVariantList out;
+    if (const GameEntry *g = selectedGame()) {
+        for (const SaveFolder &f : SaveGames::locate(*g, m_paths.steamRoot))
+            out << QVariantMap{{"key", f.key}, {"label", f.label}, {"path", LogReader::redactHome(f.path)}};
+    }
+    return out;
+}
+
+void Backend::backUpSaves() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    QString error;
+    SaveBackup made;
+    const QString pack = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0 ? QString() : m_currentState.activeProfile;
+    switch (m_saves.backUp(*g, m_paths.steamRoot, "hand", pack, &made, &error)) {
+    case SaveGames::Result::Made:
+        setStatus(tr("Backed up %Ln saved files of %1.", nullptr, made.files).arg(g->title));
+        break;
+    case SaveGames::Result::Unchanged:
+        setStatus(tr("Nothing changed since the last backup of %1's saves.").arg(g->title));
+        break;
+    case SaveGames::Result::NothingFound:
+        setStatus(tr("Modbox found no saves of %1. Play it once and save, or it keeps them where Modbox doesn't look.").arg(g->title), true);
+        break;
+    case SaveGames::Result::Failed:
+        setStatus(error, true);
+        break;
+    }
+    emit savesChanged();
+}
+
+void Backend::restoreSaves(const QString &backupId) {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    if (GameWatch::anyRunning(*g)) {
+        setStatus(tr("Quit %1 first: it would write over the saves Modbox puts back.").arg(g->title), true);
+        return;
+    }
+    QString error;
+    const QString pack = m_currentState.activeProfile.compare("Vanilla", Qt::CaseInsensitive) == 0 ? QString() : m_currentState.activeProfile;
+    if (!m_saves.restore(*g, m_paths.steamRoot, backupId, pack, &error))
+        setStatus(error, true);
+    else
+        setStatus(tr("Your saves of %1 are back as they were. The ones from just now are kept as a backup too.").arg(g->title));
+    emit savesChanged();
+}
+
+void Backend::openSaveFolder() {
+    const GameEntry *g = selectedGame();
+    if (!g)
+        return;
+    const QList<SaveFolder> folders = SaveGames::locate(*g, m_paths.steamRoot);
+    if (!folders.isEmpty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(folders.first().path));
+}
+
+// Finding the mod that breaks a game -------------------------------------------------------------
+
+QString Backend::huntPath(const QString &gameId) const {
+    return m_deployer.dataRoot() + "/hunts/" + Deployer::sanitizeModId(gameId) + ".json";
+}
+
+void Backend::loadHunt(const QString &gameId) {
+    m_hunt = ModHunt();
+    QFile f(huntPath(gameId));
+    if (f.open(QIODevice::ReadOnly) && f.size() < 1024 * 1024) {
+        ModHunt h = ModHunt::fromJson(QJsonDocument::fromJson(f.readAll()).object());
+        const ProfileEntry *pack = m_currentState.findProfile(h.profile);
+        if (h.gameId == gameId && pack && h.fit(*pack))
+            m_hunt = h;
+        else
+            QFile::remove(huntPath(gameId)); // Its pack or its mods are gone
+    }
+    emit huntChanged();
+}
+
+void Backend::saveHunt() {
+    if (!m_hunt.running())
+        return;
+    QDir().mkpath(m_deployer.dataRoot() + "/hunts");
+    QSaveFile out(huntPath(m_hunt.gameId));
+    if (out.open(QIODevice::WriteOnly)) {
+        out.write(QJsonDocument(m_hunt.toJson()).toJson(QJsonDocument::Compact));
+        out.commit();
+    }
+}
+
+bool Backend::applyHunt(const QStringList &on, QString *error) {
+    const GameEntry *g = gameById(m_hunt.gameId);
+    if (!g) {
+        if (error)
+            *error = tr("That game is no longer in the list.");
+        return false;
+    }
+    const GameEntry game = *g;
+    const QString profile = m_hunt.profile;
+    const QSet<QString> wanted(on.cbegin(), on.cend());
+    const bool changed = m_deployer.updateState(game.id, [&](GameModState &state) {
+        ProfileEntry *pack = state.findProfile(profile);
+        if (!pack)
+            return false;
+        for (ModEntry &m : pack->mods)
+            m.enabled = wanted.contains(m.id);
+        Deployer::recomputeConflicts(pack);
+        state.activeProfile = profile;
+        state.lastModdedProfile = profile;
+        return true;
+    }, error);
+    if (!changed)
+        return false;
+    const DeployResult res = deploy(game, profile, m_autoPatchProton);
+    reloadCurrentGameState();
+    if (!res.ok && error)
+        *error = res.message;
+    return res.ok;
+}
+
+// The mod and those among these that can't run without it, one through another.
+static QStringList huntDependents(const ProfileEntry &pack, const QString &modId, const QStringList &among) {
+    QStringList gone{modId};
+    for (bool more = true; more;) {
+        more = false;
+        for (const ModEntry &m : pack.mods) {
+            if (gone.contains(m.id) || !among.contains(m.id))
+                continue;
+            for (const ModEntry &dep : pack.mods) {
+                const bool loader = !StoreClient::loaderFamily(dep).isEmpty() && !ModHunt::isBase(m);
+                if (gone.contains(dep.id) && (m.needs(dep) || loader)) {
+                    gone << m.id;
+                    more = true;
+                    break;
+                }
+            }
+        }
+    }
+    return gone;
+}
+
+QVariantMap Backend::hunt() const {
+    const GameEntry *g = selectedGame();
+    if (!g || !m_hunt.running() || m_hunt.gameId != g->id)
+        return {};
+    const ProfileEntry *pack = m_currentState.findProfile(m_hunt.profile);
+    QHash<QString, QString> names;
+    if (pack) {
+        for (const ModEntry &m : pack->mods)
+            names.insert(m.id, m.name);
+    }
+    const auto named = [&](const QStringList &ids) {
+        QStringList out;
+        for (const QString &id : ids)
+            out << names.value(id, id);
+        return out;
+    };
+    QVariantMap out{{"running", true},
+                    {"profile", m_hunt.profile},
+                    {"test", m_hunt.step + 1},
+                    {"testsLeft", m_hunt.testsLeft()},
+                    {"total", m_hunt.total},
+                    {"suspects", m_hunt.suspects.size()},
+                    {"testing", named(m_hunt.testing)},
+                    {"onCount", m_hunt.onNow().size()},
+                    {"offCount", m_hunt.original.size() - m_hunt.onNow().size()}};
+    if (const QString found = m_hunt.found(); !found.isEmpty()) {
+        out.insert("foundId", found);
+        out.insert("found", names.value(found, found));
+        QStringList needing = pack ? huntDependents(*pack, found, m_hunt.original) : QStringList();
+        needing.removeAll(found);
+        out.insert("neededBy", named(needing));
+    }
+    return out;
+}
+
+void Backend::startHunt() {
+    const GameEntry *g = selectedGame();
+    const ProfileEntry *pack = m_currentState.findProfile(m_currentState.activeProfile);
+    if (!g || !pack || pack->isVanilla)
+        return;
+    ModHunt h = ModHunt::start(g->id, *pack);
+    if (!h.running()) {
+        setStatus(tr("Turn on at least two mods: with one, it can only be that one."), true);
+        return;
+    }
+    m_hunt = h;
+    saveHunt();
+    QString error;
+    if (!applyHunt(m_hunt.onNow(), &error)) {
+        setStatus(error, true);
+        return;
+    }
+    m_gameExit.clear();
+    emit gameExitChanged();
+    emit huntChanged();
+    setStatus(tr("Test %1: %Ln mods on. Play, then say how it went.", nullptr, int(m_hunt.onNow().size())).arg(1));
+}
+
+void Backend::huntAnswer(bool stillBroken) {
+    if (!m_hunt.running() || !m_hunt.found().isEmpty())
+        return;
+    m_hunt.answer(stillBroken);
+    saveHunt();
+    m_gameExit.clear();
+    emit gameExitChanged();
+    if (!m_hunt.found().isEmpty()) {
+        emit huntChanged();
+        setStatus(tr("Found it: %1").arg(hunt().value("found").toString()));
+        return;
+    }
+    QString error;
+    if (!applyHunt(m_hunt.onNow(), &error))
+        setStatus(error, true);
+    else
+        setStatus(tr("Test %1: %Ln mods on. Play, then say how it went.", nullptr, int(m_hunt.onNow().size())).arg(m_hunt.step + 1));
+    emit huntChanged();
+}
+
+void Backend::finishHunt(bool turnOffFound) {
+    if (!m_hunt.running())
+        return;
+    QStringList on = m_hunt.original;
+    const QString found = m_hunt.found();
+    if (turnOffFound && !found.isEmpty()) {
+        if (const ProfileEntry *pack = m_currentState.findProfile(m_hunt.profile)) {
+            for (const QString &id : huntDependents(*pack, found, m_hunt.original))
+                on.removeAll(id); // It, and what can't run without it
+        }
+    }
+    const QString foundName = hunt().value("found").toString();
+    QString error;
+    const bool ok = applyHunt(on, &error);
+    QFile::remove(huntPath(m_hunt.gameId));
+    m_hunt = ModHunt();
+    emit huntChanged();
+    if (!ok)
+        setStatus(error, true);
+    else if (turnOffFound && !found.isEmpty())
+        setStatus(tr("Turned off %1. Everything else is back as it was.").arg(foundName));
+    else
+        setStatus(tr("Your mods are back as they were."));
+}
+
+QVariantMap Backend::gameExit() const {
+    const GameEntry *g = selectedGame();
+    if (!g || m_gameExit.value("gameId").toString() != g->id)
+        return {};
+    return m_gameExit;
+}
+
+bool Backend::gameRunning() const {
+    const GameEntry *g = selectedGame();
+    return g && m_watch.running() && m_watch.gameId() == g->id;
+}
+
+void Backend::dismissGameExit() {
+    m_gameExit.clear();
+    emit gameExitChanged();
 }

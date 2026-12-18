@@ -1492,11 +1492,22 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     if (hasBepInExStructure || game.loaderType == "BepInEx") {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("bepinex");
+        // Files that take the place of the game's own, such as in PlateUp_Data, go where those are.
+        const auto ofTheGame = [&](const QString &f) {
+            if (game.installPath.isEmpty())
+                return false;
+            const QString top = f.section('/', 0, 0);
+            const QFileInfo there(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, top));
+            if (!f.contains('/'))
+                return there.isFile() && !there.isSymLink();
+            return there.isDir() && !there.isSymLink() && top.compare("BepInEx", Qt::CaseInsensitive) != 0
+                   && (top.endsWith("_Data", Qt::CaseInsensitive) || top.compare("MonoBleedingEdge", Qt::CaseInsensitive) == 0);
+        };
         for (const QString &f : stagedFiles) {
             if (isMetadataBoilerplateFile(f))
                 continue;
             const QString lower = f.toLower();
-            if (lower.startsWith("bepinex/")) {
+            if (lower.startsWith("bepinex/") || ofTheGame(f)) {
                 map.insert(f, f);
             } else if (lower.startsWith("plugins/") || lower.startsWith("patchers/")
                        || lower.startsWith("config/") || lower.startsWith("monomod/")
@@ -2642,6 +2653,10 @@ static QString bethesdaFolder(const GameEntry &game, bool *usesAsteriskOut) {
     if (usesAsteriskOut)
         *usesAsteriskOut = usesAsterisk;
     return profileFolder;
+}
+
+QString Deployer::myGamesFolder(const GameEntry &game) {
+    return game.loaderType == "CreationEngine" ? bethesdaFolder(game, nullptr) : QString();
 }
 
 QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut) {

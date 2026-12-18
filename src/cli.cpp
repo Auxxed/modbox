@@ -11,17 +11,20 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QProcess>
 #include <QSet>
 #include <QTextStream>
 #include <QTimer>
 
 #include "deployer.h"
+#include "gamewatch.h"
 #include "loadorder.h"
 #include "logreader.h"
 #include "packsync.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
+#include "savegames.h"
 
 namespace {
 
@@ -76,7 +79,8 @@ void printHelp() {
         << "  modbox add-game <title> <path> [--loader <type>] [--thunderstore <slug>] [--nexus <domain>] [--launch <cmd>] [--json]\n"
         << "  modbox snapshot export <game> <dest.modbox.zip|.json|.r2z> [--profile <name>] [--json]\n"
         << "  modbox snapshot import <game> <pack file> [--profile <name>] [--json]\n"
-        << "  modbox launch <game> [--profile <name>]\n"
+        << "  modbox launch <game> [--profile <name>]          Back up saves, put the mods in, start the game\n"
+        << "  modbox saves <game> [--backup | --restore <id>] [--json]  List, make or put back copies of a game's saves\n"
         << "  modbox --version | --help\n";
 }
 
@@ -89,7 +93,7 @@ QString optionValue(const QStringList &args, const QString &flag, const QString 
 
 QStringList positionalArgs(const QStringList &args) {
     static const QSet<QString> valueFlags = {
-        "--profile", "--loader", "--thunderstore", "--nexus", "--launch", "--data-dir", "--lines",
+        "--profile", "--loader", "--thunderstore", "--nexus", "--launch", "--data-dir", "--lines", "--restore",
     };
     QStringList pos;
     for (int i = 1; i < args.size(); ++i) {
@@ -307,7 +311,7 @@ bool Cli::handles(const QStringList &arguments) {
         return false;
     static const QSet<QString> commands = {
         "list", "status", "profiles", "mods", "conflicts", "sort", "toggle", "remove", "log", "doctor",
-        "switch", "deploy", "undeploy", "proton", "install", "add-game", "snapshot", "launch",
+        "switch", "deploy", "undeploy", "proton", "install", "add-game", "snapshot", "launch", "saves",
         "--help", "-h", "help", "--version", "-v",
     };
     // Qt's own options and nxm:// links belong to the window. Anything else is a mistyped command.
@@ -1082,6 +1086,84 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         return 1;
     }
 
+    if (cmd == "saves") {
+        if (!rejectUnknownOptions(arguments, {"--json", "--backup"}, {"--restore", "--data-dir"}, err))
+            return 1;
+        if (pos.size() < 2 || (arguments.contains("--backup") && arguments.contains("--restore"))) {
+            err << "Usage: modbox saves <game> [--backup | --restore <id>] [--json]\n";
+            return 1;
+        }
+        GameEntry game;
+        if (!findGame(games, pos[1], &game, err))
+            return 1;
+        const SaveGames saves(deployer.dataRoot() + "/saves");
+        const QList<SaveFolder> folders = SaveGames::locate(game, paths.steamRoot);
+        const QString pack = deployer.loadState(game.id).activeProfile;
+        const QString packName = pack == "Vanilla" ? QString() : pack;
+        const auto copyJson = [](const SaveBackup &b) {
+            return QJsonObject{{"id", b.id}, {"when", b.when.toString(Qt::ISODate)}, {"pack", b.pack},
+                               {"reason", b.reason}, {"files", b.files}, {"bytes", b.bytes}};
+        };
+        QString error;
+        if (arguments.contains("--backup")) {
+            SaveBackup made;
+            const SaveGames::Result r = saves.backUp(game, paths.steamRoot, "hand", packName, &made, &error);
+            const char *said = r == SaveGames::Result::Made        ? "made"
+                               : r == SaveGames::Result::Unchanged ? "unchanged"
+                               : r == SaveGames::Result::NothingFound ? "no-saves" : "failed";
+            if (json) {
+                QJsonObject o{{"ok", r != SaveGames::Result::Failed}, {"gameId", game.id}, {"result", said}};
+                if (r == SaveGames::Result::Made)
+                    o.insert("backup", copyJson(made));
+                if (!error.isEmpty())
+                    o.insert("error", error);
+                printJson(o);
+            } else if (r == SaveGames::Result::Made) {
+                out << "Backed up " << made.files << " save files of " << shown(game.title) << " as " << made.id << "\n";
+            } else if (r == SaveGames::Result::Unchanged) {
+                out << "The saves of " << shown(game.title) << " have not changed since the last copy.\n";
+            } else if (r == SaveGames::Result::NothingFound) {
+                out << "No saves of " << shown(game.title) << " were found.\n";
+            } else {
+                err << error << "\n";
+            }
+            return r == SaveGames::Result::Failed || r == SaveGames::Result::NothingFound ? 1 : 0;
+        }
+        if (arguments.contains("--restore")) {
+            const QString id = optionValue(arguments, "--restore");
+            if (GameWatch::anyRunning(game)) {
+                err << shown(game.title) << " is running. Close it first, or it may write over the saves.\n";
+                return 1;
+            }
+            const bool ok = saves.restore(game, paths.steamRoot, id, packName, &error);
+            if (json)
+                printJson(QJsonObject{{"ok", ok}, {"gameId", game.id}, {"id", id}, {"error", error}});
+            else if (ok)
+                out << "Put back the saves of " << shown(game.title) << " from " << id << ". The ones from before are kept as a copy too.\n";
+            else
+                err << error << "\n";
+            return ok ? 0 : 1;
+        }
+        const QList<SaveBackup> copies = saves.list(game.id);
+        if (json) {
+            QJsonArray f, c;
+            for (const SaveFolder &x : folders)
+                f.append(QJsonObject{{"key", x.key}, {"label", x.label}, {"path", x.path}});
+            for (const SaveBackup &b : copies)
+                c.append(copyJson(b));
+            printJson(QJsonObject{{"ok", true}, {"gameId", game.id}, {"folders", f}, {"backups", c}});
+            return 0;
+        }
+        if (folders.isEmpty())
+            out << "No saves of " << shown(game.title) << " were found.\n";
+        for (const SaveFolder &x : folders)
+            out << x.label << ": " << x.path << "\n";
+        for (const SaveBackup &b : copies)
+            out << "  " << b.id << "  " << (b.pack.isEmpty() ? QStringLiteral("Original") : b.pack) << "  " << b.reason << "  " << b.files
+                << " files, " << QLocale::c().formattedDataSize(b.bytes) << "\n";
+        return 0;
+    }
+
     if (cmd == "launch") {
         if (pos.size() < 2) {
             err << "Usage: modbox launch <game> [--profile <name>]\n";
@@ -1092,6 +1174,13 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         const QString prof = packNamed(deployer.loadState(game.id), optionValue(arguments, "--profile", game.activeProfile));
+        // As from the window: a copy of the saves first, when they changed since the last one.
+        QString saveError;
+        if (SaveGames(deployer.dataRoot() + "/saves").backUp(game, paths.steamRoot, "play", prof == "Vanilla" ? QString() : prof, nullptr, &saveError)
+            == SaveGames::Result::Failed) {
+            err << "Your saves were not backed up: " << saveError << "\n";
+            return 1;
+        }
         const DeployResult dep = deployer.deployProfile(game, prof, true);
         if (!dep.ok) {
             err << dep.message << "\n";

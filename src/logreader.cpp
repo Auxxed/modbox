@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "deployer.h"
+#include "gamediscovery.h"
 
 namespace {
 
@@ -75,6 +76,24 @@ QList<LoaderLogEntry> LogReader::discoverLogs(const GameEntry &game) {
         addInGame(QStringLiteral("UE4SS"), win64 + "/UE4SS.log");
     }
     addInGame(QStringLiteral("UE4SS"), QStringLiteral("UE4SS.log"));
+
+    // Unity's own log, which says why a game stopped before any loader could.
+    if (const UnityBuild unity = GameDiscovery::inspectUnity(game.installPath); unity.isUnity) {
+        const QString data = QFileInfo(unity.executable).completeBaseName() + "_Data";
+        QFile info(game.installPath + "/" + Deployer::resolveCaseInsensitivePath(game.installPath, data + "/app.info"));
+        if (info.open(QIODevice::ReadOnly) && info.size() < 4096) {
+            const QStringList lines = QString::fromUtf8(info.readAll()).split('\n');
+            const QString maker = lines.value(0).trimmed(), name = lines.value(1).trimmed();
+            if (!maker.isEmpty() && !name.isEmpty() && !(maker + name).contains('/') && !maker.startsWith('.') && !name.startsWith('.')) {
+                if (unity.nativeLinux) {
+                    const QString config = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config");
+                    addIfSafe(QStringLiteral("Unity"), config + "/unity3d/" + maker + "/" + name + "/Player.log", QFileInfo(config).canonicalFilePath());
+                } else {
+                    addInPrefix(QStringLiteral("Unity"), "drive_c/users/steamuser/AppData/LocalLow/" + maker + "/" + name + "/Player.log");
+                }
+            }
+        }
+    }
 
     // Lovely (Balatro) writes timestamped logs under AppData/Roaming/Balatro/mods/lovely/log/.
     if (!game.protonPrefix.isEmpty() && game.loaderType == "Lovely") {

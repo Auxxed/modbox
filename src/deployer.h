@@ -145,6 +145,8 @@ public:
         QString id() const { return sanitizeModId(nexusModId.isEmpty() ? key : key + "-" + nexusModId); }
     };
     static FileName readFileName(const QString &stem); // a name without its ending
+    // The folder under Documents/My Games of a Bethesda game, such as "Fallout4", or "" for other games.
+    static QString myGamesFolder(const GameEntry &game);
     // The script extender of a Bethesda game, or nullptr.
     static const ScriptExtender *scriptExtenderFor(const GameEntry &game);
     static FileName readFileName(const QFileInfo &path);

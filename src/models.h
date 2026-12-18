@@ -284,6 +284,14 @@ struct ConfigField {
     QString valueType;       // "bool", "number", "string"
     QString description;
     QString defaultValue;
+    QStringList choices;     // "# Acceptable values:" in a BepInEx file
+    bool multiple = false;   // Several of the choices at once, separated by commas
+    QString minimum;         // "# Acceptable value range: From X to Y", as written
+    QString maximum;
+    bool whole = false;      // A whole number: Int32 and the like
+
+    // Why a value would not do, or nothing when it does.
+    QString refusal(const QString &candidate) const;
 
     QVariantMap toVariantMap() const {
         return {
@@ -295,6 +303,11 @@ struct ConfigField {
             {"valueType", valueType},
             {"description", description},
             {"defaultValue", defaultValue},
+            {"choices", choices},
+            {"multiple", multiple},
+            {"minimum", minimum},
+            {"maximum", maximum},
+            {"whole", whole},
         };
     }
 };
