@@ -6,6 +6,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 
@@ -44,6 +45,28 @@ QString inferType(const QString &value, const QString &hintLine) {
 }
 
 } // namespace
+
+QString ConfigField::refusal(const QString &candidate) const {
+    const QString v = candidate.trimmed();
+    if (!choices.isEmpty()) {
+        const QStringList picked = multiple ? v.split(',', Qt::SkipEmptyParts) : QStringList{v};
+        for (const QString &one : picked) {
+            if (!choices.contains(one.trimmed(), Qt::CaseInsensitive))
+                return QObject::tr("%1 is not one of the values %2 takes.").arg(one.trimmed(), key);
+        }
+        if (picked.isEmpty() && !choices.contains(QString()))
+            return QObject::tr("%1 needs a value.").arg(key);
+    }
+    if (!minimum.isEmpty() && !maximum.isEmpty()) {
+        bool ok = false;
+        const double n = v.toDouble(&ok);
+        if (!ok || !std::isfinite(n) || (whole && v.contains('.')))
+            return whole ? QObject::tr("%1 takes a whole number.").arg(key) : QObject::tr("%1 takes a number.").arg(key);
+        if (n < minimum.toDouble() || n > maximum.toDouble())
+            return QObject::tr("%1 goes from %2 to %3.").arg(key, minimum, maximum);
+    }
+    return {};
+}
 
 QStringList ConfigEditor::discoverConfigFiles(const GameEntry &game, const ProfileEntry &profile) {
     // Deployed files are links to the staged ones, so the same file turns up under both paths.
@@ -125,6 +148,20 @@ QList<ConfigField> ConfigEditor::parseConfigFile(const QString &filePath) {
     QStringList pendingComments;
     QString settingTypeHint;
     QString defaultHint;
+    QStringList choicesHint;
+    bool multipleHint = false;
+    QString minimumHint, maximumHint;
+    static const QRegularExpression range(QStringLiteral("^Acceptable value range:\\s*From\\s+(\\S+)\\s+to\\s+(\\S+)\\s*$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    const auto forget = [&] {
+        pendingComments.clear();
+        settingTypeHint.clear();
+        defaultHint.clear();
+        choicesHint.clear();
+        multipleHint = false;
+        minimumHint.clear();
+        maximumHint.clear();
+    };
 
     // Line by line, and no further than what the window shows: mods can bring huge files.
     bool firstLine = true;
@@ -135,9 +172,7 @@ QList<ConfigField> ConfigEditor::parseConfigFile(const QString &filePath) {
         firstLine = false;
         const QString trimmed = decodePreservingBytes(rawLine, nullptr).trimmed();
         if (trimmed.isEmpty()) {
-            pendingComments.clear();
-            settingTypeHint.clear();
-            defaultHint.clear();
+            forget();
             continue;
         }
         if (trimmed.startsWith("##")) {
@@ -150,15 +185,27 @@ QList<ConfigField> ConfigEditor::parseConfigFile(const QString &filePath) {
                 settingTypeHint = comment;
             else if (comment.startsWith("Default value:", Qt::CaseInsensitive))
                 defaultHint = comment.mid(QStringLiteral("Default value:").size()).trimmed();
-            else if (!comment.isEmpty())
+            else if (comment.startsWith("Acceptable values:", Qt::CaseInsensitive)) {
+                choicesHint.clear();
+                for (const QString &c : comment.mid(QStringLiteral("Acceptable values:").size()).split(','))
+                    if (!c.trimmed().isEmpty() && choicesHint.size() < 1000)
+                        choicesHint << c.trimmed();
+            } else if (comment.startsWith("Multiple values can be set at the same time", Qt::CaseInsensitive))
+                multipleHint = true;
+            else if (const QRegularExpressionMatch m = range.match(comment); m.hasMatch()) {
+                bool okMin = false, okMax = false;
+                const double lo = m.captured(1).toDouble(&okMin), hi = m.captured(2).toDouble(&okMax);
+                if (okMin && okMax && std::isfinite(lo) && std::isfinite(hi) && lo <= hi) {
+                    minimumHint = m.captured(1);
+                    maximumHint = m.captured(2);
+                }
+            } else if (!comment.isEmpty())
                 pendingComments << comment;
             continue;
         }
         if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
             currentSection = trimmed.mid(1, trimmed.size() - 2).trimmed();
-            pendingComments.clear();
-            settingTypeHint.clear();
-            defaultHint.clear();
+            forget();
             continue;
         }
         const int eq = trimmed.indexOf('=');
@@ -172,11 +219,18 @@ QList<ConfigField> ConfigEditor::parseConfigFile(const QString &filePath) {
             f.valueType = inferType(f.value, settingTypeHint);
             f.description = pendingComments.join(' ');
             f.defaultValue = defaultHint;
+            static const QStringList wholeTypes = {"Int32", "Int64", "Int16", "UInt32", "UInt64", "UInt16", "Byte", "SByte"};
+            const QString typeName = settingTypeHint.mid(QStringLiteral("Setting type:").size()).trimmed();
+            f.whole = wholeTypes.contains(typeName, Qt::CaseInsensitive);
+            if (f.valueType != "bool") {
+                f.choices = choicesHint;
+                f.multiple = multipleHint && !choicesHint.isEmpty();
+                f.minimum = minimumHint;
+                f.maximum = maximumHint;
+            }
             fields.append(f);
 
-            pendingComments.clear();
-            settingTypeHint.clear();
-            defaultHint.clear();
+            forget();
         }
     }
     return fields;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(modbox VERSION 0.5.0 LANGUAGES CXX)
+project(modbox VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,6 +36,8 @@ add_test(NAME modbox_tests COMMAND modbox_tests)
 set_tests_properties(modbox_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 # Ids pasted onto a data folder with + can leave that folder. childFile() is the join.
 add_test(NAME child_paths COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/check_child_paths.py)
+# QFile::copy follows symlinks. pathStaysInside() is the check before a dropped file is copied.
+add_test(NAME plain_copies COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/check_plain_copies.py)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

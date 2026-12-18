@@ -2,6 +2,7 @@
   <qresource prefix="/">
     <file>Main.qml</file>
     <file>ModsPage.qml</file>
+    <file>ExtenderCard.qml</file>
     <file>BrowsePage.qml</file>
     <file>SettingsSharePage.qml</file>
     <file>AccentButton.qml</file>
@@ -11,6 +12,9 @@
     <file>ButtonRow.qml</file>
     <file>Choice.qml</file>
     <file>CollectionCard.qml</file>
+    <file>GameExitCard.qml</file>
+    <file>HuntCard.qml</file>
+    <file>SavesDialog.qml</file>
     <file>CollectionDialog.qml</file>
     <file>ConflictDialog.qml</file>
     <file>Field.qml</file>

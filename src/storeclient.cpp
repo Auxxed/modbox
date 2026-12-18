@@ -211,7 +211,7 @@ QString StoreClient::loaderFamily(const QString &fullName) {
         return QStringLiteral("bepinex");
     if (name == "unreal_shimloader" || name == "ue4ss" || name == "re-ue4ss")
         return QStringLiteral("ue4ss");
-    static const QSet<QString> exact = {"lovely", "steamodded", "melonloader", "gdweave", "northstar", "hell2modding", "smapi"};
+    static const QSet<QString> exact = {"lovely", "steamodded", "melonloader", "gdweave", "northstar", "hell2modding", "smapi", "me3"};
     return exact.contains(name) ? name : QString();
 }
 
@@ -230,6 +230,8 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
         return QStringLiteral("gdweave");
     if (has(QLatin1StringView("StardewModdingAPI.dll")))
         return QStringLiteral("smapi");
+    if (has(QLatin1StringView("bin/me3")) && has(QLatin1StringView("bin/win64/me3_mod_host.dll")))
+        return QStringLiteral("me3");
     if ((has(QLatin1StringView("winhttp.dll")) || has(QLatin1StringView("libdoorstop.so"))) && has(QLatin1StringView("BepInEx/core/")))
         return QStringLiteral("bepinex");
     return {};
@@ -237,7 +239,7 @@ QString StoreClient::loaderFamily(const ModEntry &mod) {
 
 bool StoreClient::isSupportedLoader(const QString &family) {
     return family == "bepinex" || family == "lovely" || family == "steamodded" || family == "ue4ss"
-        || family == "melonloader" || family == "gdweave" || family == "smapi";
+        || family == "melonloader" || family == "gdweave" || family == "smapi" || family == "return-of-modding" || family == "hell2modding" || family == "me3";
 }
 
 QList<StorePackage> StoreClient::detectCoreLoaderPackages(const QList<StorePackage> &catalog) {
@@ -357,6 +359,10 @@ const QList<GithubTool> &StoreClient::githubTools() {
          "https://github.com/psiberx/cp2077-tweak-xl/releases/download/v1.13.1/TweakXL-1.13.1.zip"},
         {"Codeware", "Codeware", "psiberx", "psiberx/cp2077-codeware", "^Codeware-[0-9.]+\\.zip$", "1.22.2",
          "https://github.com/psiberx/cp2077-codeware/releases/download/v1.22.2/Codeware-1.22.2.zip"},
+        {"xNVSE", "xNVSE", "xNVSE", "xNVSE/NVSE", "^nvse_[0-9]+_[0-9]+_[0-9]+\\.7z$", "6.4.9",
+         "https://github.com/xNVSE/NVSE/releases/download/6.4.9/nvse_6_4_9.7z"},
+        {"me3", "me3", "garyttierney", "garyttierney/me3", "^me3-linux-amd64\\.tar\\.gz$", "0.13.0",
+         "https://github.com/garyttierney/me3/releases/download/v0.13.0/me3-linux-amd64.tar.gz"},
     };
     return tools;
 }
@@ -370,7 +376,10 @@ const GithubTool *StoreClient::githubTool(const QString &modId) {
 }
 
 QList<GithubTool> StoreClient::cyberpunkTools() {
-    return githubTools().mid(1);
+    QList<GithubTool> tools;
+    for (const char *id : {"red4ext", "cet", "redscript", "ArchiveXL", "TweakXL", "Codeware"})
+        tools << *githubTool(QLatin1StringView(id));
+    return tools;
 }
 
 StorePackage StoreClient::githubPackage(const GithubTool &tool) {

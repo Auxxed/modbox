@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QUrl>
 #include <algorithm>
 
 QJsonObject readRelaxedJson(QByteArray text) {
@@ -67,6 +68,10 @@ QList<SmapiMod> smapiModsIn(const QString &folder) {
         mod.packFor = text(text(manifest, "ContentPackFor").toObject(), "UniqueID").toString().trimmed();
         if (!mod.packFor.isEmpty())
             mod.needs << mod.packFor;
+        for (const QJsonValue &v : text(manifest, "UpdateKeys").toArray()) {
+            if (const QString key = v.toString().trimmed(); !key.isEmpty())
+                mod.updateKeys << key;
+        }
         for (const QJsonValue &v : text(manifest, "Dependencies").toArray()) {
             const QString id = text(v.toObject(), "UniqueID").toString().trimmed();
             if (!id.isEmpty() && text(v.toObject(), "IsRequired").toVariant().toString() != "false" && !mod.needs.contains(id, Qt::CaseInsensitive))
@@ -76,6 +81,33 @@ QList<SmapiMod> smapiModsIn(const QString &folder) {
     }
     std::sort(mods.begin(), mods.end(), [](const SmapiMod &a, const SmapiMod &b) { return a.folder < b.folder; });
     return mods;
+}
+
+QByteArray smapiUpdateQuestion(const QList<SmapiMod> &mods, const QString &smapiVersion) {
+    QJsonArray asked;
+    for (const SmapiMod &mod : mods) {
+        asked.append(QJsonObject{{"id", mod.id}, {"updateKeys", QJsonArray::fromStringList(mod.updateKeys)},
+                                 {"installedVersion", mod.version.isEmpty() ? QStringLiteral("0.0.0") : mod.version}, {"isBroken", false}});
+    }
+    return QJsonDocument(QJsonObject{{"mods", asked}, {"apiVersion", smapiVersion}, {"platform", "Linux"}, {"includeExtendedMetadata", false}})
+        .toJson(QJsonDocument::Compact);
+}
+
+QHash<QString, SmapiUpdate> readSmapiUpdates(const QByteArray &answer, bool *understood) {
+    QHash<QString, SmapiUpdate> updates;
+    const QJsonDocument doc = QJsonDocument::fromJson(answer);
+    if (understood)
+        *understood = doc.isArray();
+    for (const QJsonValue &v : doc.array()) {
+        const QJsonObject mod = v.toObject(), newer = mod.value("suggestedUpdate").toObject();
+        const QString id = mod.value("id").toString().trimmed().toLower(), version = newer.value("version").toString().trimmed();
+        const QUrl url(newer.value("url").toString().trimmed());
+        if (id.isEmpty() || version.isEmpty())
+            continue;
+        // Only a web page: the answer comes from the internet.
+        updates.insert(id, {version, url.isValid() && (url.scheme() == "https" || url.scheme() == "http") ? url.toString() : QString()});
+    }
+    return updates;
 }
 
 QHash<QString, QString> placeStardewFiles(const QStringList &files, const QList<SmapiMod> &mods, const QString &modId) {

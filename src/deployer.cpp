@@ -1,6 +1,7 @@
 #include "deployer.h"
 
 #include "pathsafety.h"
+#include "insidepath.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -90,11 +91,13 @@ bool copyDirRecursive(const QString &srcDir, const QString &dstDir, QString *err
             *error = Deployer::tr("Couldn't save the mod's files in %1.").arg(dstDir);
         return false;
     }
-    QDirIterator it(srcDir, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    // NoSymLinks is not enough on its own: a link to a directory is followed and the
+    // files inside look ordinary. pathStaysInside() rejects those too.
+    QDirIterator it(srcDir, QDir::Files | QDir::NoSymLinks | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString srcFile = it.next();
         const QString rel = src.relativeFilePath(srcFile);
-        if (!isSafeRelativePath(rel))
+        if (!isSafeRelativePath(rel) || !pathStaysInside(srcDir, srcFile))
             continue;
         const QString dstFile = dstDir + "/" + rel;
         QDir().mkpath(QFileInfo(dstFile).absolutePath());
@@ -167,7 +170,7 @@ void unwrap(const QString &folder, const GameEntry &game) {
     }
     static const QSet<QString> known = {"bepinex", "plugins", "patchers", "config", "monomod", "core", "mods", "dlc", "r6", "red4ext", "archive",
                                         "bin", "engine", "ue4ss", "mod", "pak", "cfg", "content", "data", "scripts", "melonloader", "userlibs", "userdata",
-                                        "gdweave", "fomod"};
+                                        "gdweave", "fomod", "returnofmodding", "returnofmoddingpack", "plugins_data"};
     const bool isBethesda = game.loaderType == "CreationEngine";
     const QString lower = wrapper.toLower();
     // The Witcher 3 tells mods by modName and dlcName folders, and a game's own folder says where to go.
@@ -189,7 +192,7 @@ void unwrap(const QString &folder, const GameEntry &game) {
     const bool isUnreal = game.loaderType == "UE4SS" || game.loaderType == "UnrealPak";
     const bool isRoot = std::any_of(inside.cbegin(), inside.cend(), [&](const QFileInfo &entry) {
         static const QSet<QString> folders = {"bepinex", "plugins", "patchers", "config", "r6", "red4ext", "archive", "bin", "mods", "ue4ss", "mod", "pak",
-                                              "melonloader", "gdweave"};
+                                              "melonloader", "gdweave", "returnofmoddingpack"};
         static const QSet<QString> files = {"winhttp.dll", "version.dll", "dwmapi.dll", "winmm.dll", "doorstop_config.ini", "run_bepinex.sh"};
         const QString name = entry.fileName().toLower();
         if (entry.isDir())
@@ -384,7 +387,7 @@ QString leadsOutside(const QString &gameRoot, const QString &folder) {
     static const QRegularExpression modFolder(
         "^(?:mods|plugins|scripts|nativemods|qmods|melonloader|userlibs|userdata|gdweave(?:/(?:core|mods|configs))?|data(?:/(?:meshes|textures|scripts|interface|sound|music|skse|f4se|sfse))?|ue4ss(?:/mods)?"
         "|bepinex(?:/(?:plugins|patchers|config|core|monomod))?|reframework(?:/plugins)?|red4ext(?:/plugins)?"
-        "|archive/pc/mod|r6/(?:scripts|tweaks)|bin/x64/plugins"
+        "|archive/pc/mod|r6/(?:scripts|tweaks)|bin/x64/plugins|(?:ship/)?returnofmodding(?:/(?:plugins|plugins_data|config))?"
         "|(?:.+/)?(?:~mods|logicmods)|.+/binaries/win64/(?:mods|ue4ss(?:/mods)?))$",
         QRegularExpression::CaseInsensitiveOption);
     QStringList allowed{QFileInfo(gameRoot).canonicalFilePath()};
@@ -662,7 +665,8 @@ Deployer::FileName Deployer::readFileName(const QString &stem) {
         QRegularExpression::CaseInsensitiveOption);
     // Names short enough that nobody would know them.
     static const QHash<QString, QString> spelledOut = {{"cet", "Cyber Engine Tweaks"}, {"red4ext", "RED4ext"}, {"smapi", "SMAPI"},
-                                                       {"bg3se", "BG3 Script Extender"}, {"ue4ss", "UE4SS"}};
+                                                       {"bg3se", "BG3 Script Extender"}, {"ue4ss", "UE4SS"}, {"nvse", "xNVSE"},
+                                                       {"f4se", "F4SE"}, {"skse64", "SKSE64"}, {"obse", "xOBSE"}, {"fose", "FOSE"}, {"sfse", "SFSE"}};
     FileName out;
     QString rest = stem;
     rest.remove(again);
@@ -1138,6 +1142,14 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    // FromSoftware games start through me3, which reads each mod where Modbox keeps it: nothing goes
+    // into the game, and Steam's Play stays the game as it came, online and with its anti-cheat.
+    if (game.loaderType == "ME3") {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("me3");
+        return map;
+    }
+
     // Detect BepInExPack root wrapper (Thunderstore standard for BepInExPack).
     QString packPrefix;
     for (const QString &f : stagedFiles) {
@@ -1244,6 +1256,45 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
             else if (target.isEmpty())
                 target = fallback + "/" + modId + "/" + f;
             map.insert(f, target);
+        }
+        return map;
+    }
+
+    // Return of Modding (Hades II, Risk of Rain Returns): its DLL next to the game's program, each mod in a
+    // folder named Team-Name under ReturnOfModding/plugins, and its data and settings in folders of that
+    // name under plugins_data and config.
+    const bool isRomLoader = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [](const QString &f) {
+        return f.startsWith("ReturnOfModdingPack/", Qt::CaseInsensitive);
+    });
+    if (game.loaderType == "ReturnOfModding" || isRomLoader) {
+        if (detectedKindOut)
+            *detectedKindOut = QStringLiteral("returnofmodding");
+        // Hades II keeps its program in Ship/.
+        const QString root = !game.installPath.isEmpty() && QDir(game.installPath).entryList({"*.exe"}, QDir::Files).isEmpty()
+                                     && QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, "Ship")).isDir()
+                                 ? resolveCaseInsensitivePath(game.installPath, "Ship") + "/"
+                                 : QString();
+        if (isRomLoader) {
+            for (const QString &f : stagedFiles) {
+                if (f.startsWith("ReturnOfModdingPack/", Qt::CaseInsensitive))
+                    map.insert(f, root + f.mid(20));
+            }
+            return map;
+        }
+        // A download with the mod in a folder of its own.
+        QString around = stagedFiles.isEmpty() ? QString() : stagedFiles.first().section('/', 0, 0) + "/";
+        if (around.size() < 2 || std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) { return !f.startsWith(around); })
+            || !std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) {
+                   return f.compare(around + "main.lua", Qt::CaseInsensitive) == 0 || f.compare(around + "manifest.json", Qt::CaseInsensitive) == 0;
+               }))
+            around.clear();
+        for (const QString &staged : stagedFiles) {
+            const QString f = staged.mid(around.size());
+            const QString top = f.section('/', 0, 0).toLower();
+            if (f.contains('/') && (top == "plugins_data" || top == "config" || top == "plugins"))
+                map.insert(staged, root + "ReturnOfModding/" + top + "/" + modId + f.mid(top.size()));
+            else
+                map.insert(staged, root + "ReturnOfModding/plugins/" + modId + "/" + f); // Its manifest.json too: the loader reads it
         }
         return map;
     }
@@ -1369,6 +1420,46 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
         return map;
     }
 
+    // A mod laid out like the game itself, such as Pal/Content/Paks/LogicMods/X.pak with
+    // Pal/Binaries/Win64/Mods/X/Scripts/main.lua: every file goes where it says. Its UE4SS part goes
+    // into ue4ss/Mods, where UE4SS 3 and newer look, unless an older UE4SS sits beside the game's program.
+    if (!unrealWin64.isEmpty() && !unrealPaks.isEmpty()) {
+        const QString project = unrealPaks.left(unrealPaks.size() - QStringLiteral("/Content/Paks").size());
+        auto inGame = [&](const QString &f) -> QString {
+            if (f.startsWith(project + "/", Qt::CaseInsensitive))
+                return f.mid(project.size() + 1);
+            if (f.startsWith("Content/Paks/", Qt::CaseInsensitive) || f.startsWith("Binaries/Win64/", Qt::CaseInsensitive))
+                return f;
+            return {};
+        };
+        const bool gameLayout = std::any_of(stagedFiles.cbegin(), stagedFiles.cend(), [&](const QString &f) {
+            const QString rel = inGame(f);
+            return rel.startsWith("Content/", Qt::CaseInsensitive) || rel.startsWith("Binaries/", Qt::CaseInsensitive);
+        });
+        if (gameLayout) {
+            const QFileInfo oldUe4ss(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, unrealWin64 + "/UE4SS.dll"));
+            const bool besideProgram = oldUe4ss.isFile() && !oldUe4ss.isSymLink()
+                                       && !QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, unrealWin64 + "/ue4ss")).isDir();
+            bool scripts = false;
+            for (const QString &f : stagedFiles) {
+                const QString rel = inGame(f);
+                if (rel.isEmpty() || isMetadataBoilerplateFile(f))
+                    continue;
+                if (rel.startsWith("Binaries/Win64/Mods/", Qt::CaseInsensitive)) {
+                    scripts = true;
+                    map.insert(f, unrealWin64 + (besideProgram ? "/Mods/" : "/ue4ss/Mods/") + rel.mid(20));
+                } else if (rel.startsWith("Binaries/Win64/", Qt::CaseInsensitive)) {
+                    map.insert(f, unrealWin64 + "/" + rel.mid(15));
+                } else {
+                    map.insert(f, project + "/" + rel);
+                }
+            }
+            if (detectedKindOut)
+                *detectedKindOut = scripts ? QStringLiteral("ue4ss") : QStringLiteral("unreal_pak");
+            return map;
+        }
+    }
+
     // Check for Unreal .pak / .utoc / .ucas files.
     bool hasPak = false;
     bool hasUe4ssLua = false;
@@ -1420,11 +1511,22 @@ QHash<QString, QString> Deployer::computeFileMapping(const GameEntry &game,
     if (hasBepInExStructure || game.loaderType == "BepInEx") {
         if (detectedKindOut)
             *detectedKindOut = QStringLiteral("bepinex");
+        // Files that take the place of the game's own, such as in PlateUp_Data, go where those are.
+        const auto ofTheGame = [&](const QString &f) {
+            if (game.installPath.isEmpty())
+                return false;
+            const QString top = f.section('/', 0, 0);
+            const QFileInfo there(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, top));
+            if (!f.contains('/'))
+                return there.isFile() && !there.isSymLink();
+            return there.isDir() && !there.isSymLink() && top.compare("BepInEx", Qt::CaseInsensitive) != 0
+                   && (top.endsWith("_Data", Qt::CaseInsensitive) || top.compare("MonoBleedingEdge", Qt::CaseInsensitive) == 0);
+        };
         for (const QString &f : stagedFiles) {
             if (isMetadataBoilerplateFile(f))
                 continue;
             const QString lower = f.toLower();
-            if (lower.startsWith("bepinex/")) {
+            if (lower.startsWith("bepinex/") || ofTheGame(f)) {
                 map.insert(f, f);
             } else if (lower.startsWith("plugins/") || lower.startsWith("patchers/")
                        || lower.startsWith("config/") || lower.startsWith("monomod/")
@@ -1680,6 +1782,8 @@ bool Deployer::installFromPath(const GameEntry &game,
         unwrap(unpacked, game);
     } else {
         hash = sha256File(localPath);
+        if (!pathStaysInside(srcInfo.absolutePath(), localPath))
+            return fail(tr("Couldn't copy %1.").arg(srcInfo.fileName()));
         if (!QFile::copy(localPath, unpacked + "/" + srcInfo.fileName()))
             return fail(tr("Couldn't copy %1.").arg(srcInfo.fileName()));
     }
@@ -1820,6 +1924,15 @@ bool Deployer::installFromPath(const GameEntry &game,
     for (const ModEntry &m : std::as_const(profile->mods))
         maxPrio = std::max(maxPrio, m.priority);
     QString previousStaging;
+    // Steam starts these games through a launcher of their own. In its place the script extender's loader
+    // starts the game with the mods that need it, from Steam's Play too, and undo brings the launcher back.
+    if (const ScriptExtender *extender = scriptExtenderFor(game); extender && !extender->launcher.isEmpty()) {
+        const QString loader = mod.stagingPath + "/" + resolveCaseInsensitivePath(mod.stagingPath, extender->loader);
+        const QString launcher = resolveCaseInsensitivePath(game.installPath, extender->launcher);
+        if (QFileInfo(loader).isFile() && !QFileInfo(loader).isSymLink() && QFileInfo(game.installPath + "/" + launcher).isFile()
+            && !QFileInfo::exists(mod.stagingPath + "/" + launcher))
+            QFile::copy(loader, mod.stagingPath + "/" + launcher);
+    }
     rememberShippedSettings(mod.stagingPath);
     if (!choices.isEmpty())
         FomodInstaller::saveChoices(mod.stagingPath, choices);
@@ -1900,6 +2013,8 @@ bool Deployer::copyStaged(const QString &from, const QString &to) {
     QDirIterator it(from, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         const QString path = it.next();
+        if (!pathStaysInside(from, path))
+            continue;
         const QString copy = to + "/" + QDir(from).relativeFilePath(path);
         QDir().mkpath(QFileInfo(copy).absolutePath());
         // Big files can share their space on the disk: settings never are big, and the rest of a
@@ -2276,6 +2391,7 @@ DeployResult Deployer::restoreOthers(const GameEntry &game) const {
 DeployResult Deployer::restoreGame(const GameEntry &game, bool unpatchProton) const {
     DeployResult res;
     res.ok = true;
+    QFile::remove(me3ProfilePath(game.id));
     const QStringList overrides = unpatchProton ? deployedOverrides(game) : QStringList();
     QStringList staged;
     for (const QString &key : recordKeys(game.id)) {
@@ -2575,6 +2691,10 @@ static QString bethesdaFolder(const GameEntry &game, bool *usesAsteriskOut) {
     if (usesAsteriskOut)
         *usesAsteriskOut = usesAsterisk;
     return profileFolder;
+}
+
+QString Deployer::myGamesFolder(const GameEntry &game) {
+    return game.loaderType == "CreationEngine" ? bethesdaFolder(game, nullptr) : QString();
 }
 
 QString Deployer::creationEnginePluginsTxt(const GameEntry &game, bool *usesAsteriskOut) {
@@ -3117,6 +3237,122 @@ FomodFileState Deployer::fileStates(const GameEntry &game, const QString &profil
     };
 }
 
+QString Deployer::me3ProfilePath(const QString &gameId) const {
+    return m_dataRoot + "/me3/" + gameId + ".me3";
+}
+
+QString Deployer::me3GameName(const GameEntry &game) {
+    if (game.loaderType != "ME3")
+        return {};
+    static const QList<std::pair<QString, QString>> games = {
+        {"eldenring.exe", "eldenring"}, {"nightreign.exe", "nightreign"}, {"sekiro.exe", "sekiro"},
+        {"DarkSoulsIII.exe", "darksouls3"}, {"armoredcore6.exe", "armoredcore6"},
+    };
+    for (const auto &[exe, name] : games) {
+        for (const QString &in : {QStringLiteral("Game/"), QString()}) {
+            if (QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, in + exe)).isFile())
+                return name;
+        }
+    }
+    return {};
+}
+
+static bool isMe3(const ModEntry &m) {
+    return QFileInfo(m.stagingPath + "/bin/me3").isFile() && QFileInfo(m.stagingPath + "/bin/win64/me3_mod_host.dll").isFile();
+}
+
+QString Deployer::me3Program(const ProfileEntry &pack) {
+    for (const ModEntry &m : pack.mods) {
+        if (m.enabled && isMe3(m))
+            return m.stagingPath + "/bin/me3";
+    }
+    return {};
+}
+
+// A string for a TOML file.
+static QString tomlString(const QString &s) {
+    if (!s.contains('\'') && !s.contains('\n') && !s.contains('\r'))
+        return "'" + s + "'";
+    QString escaped = s;
+    escaped.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+    return "\"" + escaped + "\"";
+}
+
+// What me3 starts the game with: each mod's folder of game files (a "package"), and its DLLs ("natives"),
+// in the order of the pack.
+static bool writeMe3Profile(const QString &path, const QString &gameName, const QList<ModEntry> &mods, QString *error) {
+    // The game's own folders, which a package holds; regulation.bin sits beside them.
+    static const QSet<QString> gameFolders = {"action", "asset", "chr", "cutscene", "event", "expression", "font", "map", "material",
+                                              "menu", "movie", "msg", "obj", "other", "param", "parts", "script", "sd", "sfx",
+                                              "shader", "sound"};
+    // Loaders of their own, which me3 takes the place of.
+    static const QSet<QString> notNatives = {"dinput8.dll", "dxgi.dll", "winmm.dll", "version.dll", "d3d12.dll", "me3_mod_host.dll"};
+    QString text = "profileVersion = \"v1\"\n\n[[supports]]\ngame = " + tomlString(gameName) + "\n";
+    for (const ModEntry &mod : mods) {
+        if (isMe3(mod))
+            continue;
+        QStringList packages, natives, files;
+        QDirIterator it(mod.stagingPath, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext())
+            files << QDir(mod.stagingPath).relativeFilePath(it.next());
+        files.sort();
+        for (const QString &file : std::as_const(files)) {
+            const QStringList parts = file.split('/');
+            const QString name = parts.last().toLower();
+            if (parts.first().compare("modengine2", Qt::CaseInsensitive) == 0)
+                continue;
+            qsizetype at = -1;
+            for (qsizetype i = 0; i + 1 < parts.size() && at < 0; ++i) {
+                if (gameFolders.contains(parts[i].toLower()))
+                    at = i;
+            }
+            if (at < 0 && name == "regulation.bin")
+                at = parts.size() - 1;
+            if (at >= 0) {
+                const QString root = parts.mid(0, at).join('/');
+                if (!packages.contains(root))
+                    packages << root;
+            } else if (name.endsWith(".dll") && !notNatives.contains(name)) {
+                natives << file;
+            }
+        }
+        const QString id = QString(mod.id).replace(QRegularExpression("[^A-Za-z0-9_.-]"), "-");
+        for (qsizetype i = 0; i < packages.size(); ++i) {
+            text += "\n[[packages]]\nid = " + tomlString(packages.size() == 1 ? id : id + "-" + QString::number(i + 1)) + "\npath = "
+                    + tomlString(QDir::cleanPath(mod.stagingPath + "/" + packages[i])) + "\n";
+        }
+        for (const QString &dll : std::as_const(natives))
+            text += "\n[[natives]]\npath = " + tomlString(QDir::cleanPath(mod.stagingPath + "/" + dll)) + "\n";
+    }
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly) || out.write(text.toUtf8()) < 0 || !out.commit()) {
+        if (error)
+            *error = Deployer::tr("Couldn't write the list of mods for me3: %1").arg(out.errorString());
+        return false;
+    }
+    return true;
+}
+
+const ScriptExtender *Deployer::scriptExtenderFor(const GameEntry &game) {
+    if (game.loaderType != "CreationEngine" || game.installPath.isEmpty())
+        return nullptr;
+    static const QList<std::pair<QString, ScriptExtender>> known = {
+        {"FalloutNV.exe", {"xNVSE", "nvse_loader.exe", "FalloutNVLauncher.exe", "https://github.com/xNVSE/NVSE/releases/latest", "xNVSE"}},
+        {"Fallout4.exe", {"F4SE", "f4se_loader.exe", "Fallout4Launcher.exe", "https://www.nexusmods.com/fallout4/mods/42147?tab=files", ""}},
+        {"SkyrimSE.exe", {"SKSE64", "skse64_loader.exe", "SkyrimSELauncher.exe", "https://skse.silverlock.org/", ""}},
+        {"TESV.exe", {"SKSE", "skse_loader.exe", "SkyrimLauncher.exe", "https://skse.silverlock.org/", ""}},
+        {"Oblivion.exe", {"xOBSE", "obse_loader.exe", "OblivionLauncher.exe", "https://github.com/llde/xOBSE/releases/latest", ""}},
+        {"Fallout3.exe", {"FOSE", "fose_loader.exe", "FalloutLauncher.exe", "https://fose.silverlock.org/", ""}},
+        {"Starfield.exe", {"SFSE", "sfse_loader.exe", "", "https://sfse.silverlock.org/", ""}},
+    };
+    for (const auto &[exe, extender] : known) {
+        if (QFileInfo(game.installPath + "/" + resolveCaseInsensitivePath(game.installPath, exe)).isFile())
+            return &extender;
+    }
+    return nullptr;
+}
+
 // Mods with code of their own need a script extender, and only run when the game starts through it.
 static QString extenderNotice(const GameEntry &game, const QStringList &files) {
     static const QRegularExpression needs("^data/(skse|f4se|sfse|nvse|fose|obse)/plugins/[^/]+\\.dll$", QRegularExpression::CaseInsensitiveOption);
@@ -3130,6 +3366,10 @@ static QString extenderNotice(const GameEntry &game, const QStringList &files) {
         return {};
     const QRegularExpression loader("^" + name + "[0-9]*_loader\\.exe$", QRegularExpression::CaseInsensitiveOption);
     const QStringList there = (files + QDir(game.installPath).entryList(QDir::Files | QDir::System)).filter(loader);
+    // In the launcher's place, Steam's Play starts the game through it.
+    if (const ScriptExtender *extender = Deployer::scriptExtenderFor(game);
+        !there.isEmpty() && extender && !extender->launcher.isEmpty() && files.contains(extender->launcher, Qt::CaseInsensitive))
+        return {};
     return there.isEmpty() ? Deployer::tr("Some of these mods need %1, which isn't in the game. Get it from %2 and add it here like any other mod.")
                                  .arg(name, source.value(name, QStringLiteral("nexusmods.com")))
                            : Deployer::tr("Some of these mods only work when the game starts through %1.").arg(there.first());
@@ -3309,6 +3549,12 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     if (game.modsBlocked && !enabledMods.isEmpty())
         return finish(false, antiCheatRefusal(game));
 
+    if (const QString me3Game = me3GameName(game); !me3Game.isEmpty()) {
+        QString error;
+        if (!writeMe3Profile(me3ProfilePath(game.id), me3Game, enabledMods, &error))
+            return finish(false, error);
+    }
+
     // Plan everything before the game folder is touched: target -> staged file.
     QMap<QString, QString> plan;
     QStringList inModOrder; // What the game loads last wins
@@ -3467,5 +3713,7 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
     notices << protonError << saveError;
 
     res.filesDeployed = plan.size() + record.value("outside").toArray().size();
+    if (!me3GameName(game).isEmpty() && !enabledMods.isEmpty())
+        return finish(true, tr("Your mods are ready. Play with Mods starts the game through me3 with them, offline; Steam's Play starts it as it came."));
     return finish(true, enabledMods.isEmpty() ? tr("No mods are turned on, so the game is as it was.") : tr("Mods are in the game."));
 }

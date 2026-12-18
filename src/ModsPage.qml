@@ -8,7 +8,7 @@ Item {
     signal openInstallDialog()
     signal openBrowseTab()
 
-    readonly property bool asking: question.opened || conflictDialog.opened
+    readonly property bool asking: question.opened || conflictDialog.opened || savesDialog.opened || huntQuestion.opened || exitLog.opened
     readonly property bool keysInList: modList.activeFocus
     readonly property bool blocked: Boolean(backend.currentGame.modsBlocked)
     readonly property bool unsupported: backend.setupStep === "unsupported"
@@ -20,7 +20,9 @@ Item {
     readonly property string filter: filterField.text.trim().toLowerCase()
     readonly property var shownMods: filter === "" ? backend.mods : backend.mods.filter(
         mod => (mod.name + "\n" + mod.author).toLowerCase().includes(filter))
-    readonly property bool sortable: filter === "" && shownMods.length > 1 && !backend.busy
+    readonly property bool sortable: filter === "" && shownMods.length > 1 && !backend.busy && !backend.hunt.running
+    readonly property int enabledCount: backend.mods.filter(mod => mod.enabled).length
+    readonly property var newestSave: backend.saveBackups.length > 0 ? backend.saveBackups[0] : null
 
     // Later in the list wins where two mods change the same file.
     function move(index, delta) {
@@ -71,6 +73,26 @@ Item {
         objectName: "conflictDialog"
     }
 
+    SavesDialog { id: savesDialog }
+
+    LogDialog {
+        id: exitLog
+        objectName: "exitLog"
+    }
+
+    AskDialog {
+        id: huntQuestion
+        objectName: "huntQuestion"
+        title: qsTr("Find the mod that breaks %1?").arg(backend.currentGame.title || "")
+        acceptText: qsTr("Start")
+        body: qsTr("Modbox turns half of your mods off, and you try the game. Then you say whether it's still broken, and it halves again. With %Ln mods on, that takes at most %1 tries. Your mods are put back as they were when it's done, and your saves are backed up before each try.", "", page.enabledCount)
+              .arg(Math.ceil(Math.log(Math.max(2, page.enabledCount)) / Math.LN2))
+        action: () => {
+            backend.startHunt()
+            return !backend.statusError
+        }
+    }
+
     FittingPage {
         anchors.fill: parent
         spacing: 14
@@ -78,10 +100,19 @@ Item {
         // Games that can be modded offline but ban for it online
         AntiCheatWarning { Layout.fillWidth: true }
 
+        HuntCard { Layout.fillWidth: true }
+
+        GameExitCard {
+            Layout.fillWidth: true
+            onShowLog: exitLog.openLog()
+        }
+
         SetupCard {
             Layout.fillWidth: true
             visible: wanted && !(page.unsupported && backend.mods.length === 0) // Then the empty list says it
         }
+
+        ExtenderCard { Layout.fillWidth: true }
 
         CollectionCard { Layout.fillWidth: true }
 
@@ -475,6 +506,46 @@ Item {
                         }
                     }
                 }
+            }
+        }
+
+        // Where the saves are, and the way to the mod that breaks the game
+        RowLayout {
+            objectName: "modsFooter"
+            Layout.fillWidth: true
+            visible: !page.blocked && (backend.saveFolders.length > 0 || backend.saveBackups.length > 0 || page.enabledCount >= 2)
+            spacing: 10
+
+            Label {
+                objectName: "savesLine"
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignLeft
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                font.pixelSize: 12
+                color: theme.secondaryText
+                text: {
+                    if (page.newestSave)
+                        return qsTr("Saves backed up %1, before each play").arg(savesDialog.when(page.newestSave.when, savesDialog.now))
+                    if (backend.saveFolders.length > 0)
+                        return qsTr("Your saves are backed up each time you play from here")
+                    return ""
+                }
+            }
+            AccentButton {
+                objectName: "savesButton"
+                visible: backend.saveFolders.length > 0 || backend.saveBackups.length > 0
+                flat: true
+                text: qsTr("Saves")
+                onClicked: savesDialog.open()
+            }
+            AccentButton {
+                objectName: "huntButton"
+                visible: page.enabledCount >= 2 && !backend.hunt.running && backend.activeProfile !== "Vanilla"
+                enabled: !backend.busy
+                flat: true
+                text: qsTr("Find the broken mod")
+                onClicked: huntQuestion.open()
             }
         }
     }
