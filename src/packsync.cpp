@@ -1,5 +1,7 @@
 #include "packsync.h"
 
+#include "pathsafety.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -702,8 +704,9 @@ QString PackSync::refusal(const GameEntry &game,
     // r2modman doesn't say which game a code is for, so look the mods up in this game's catalog.
     if (game.thunderstoreSlug.isEmpty())
         return tr("%1 has no Thunderstore page, and these mods come from there.").arg(game.title);
-    QFile catalog(dataRoot + "/cache/thunderstore-" + game.thunderstoreSlug + ".json");
-    if (!catalog.open(QIODevice::ReadOnly))
+    const QString catalogPath = childFile(dataRoot + "/cache", "thunderstore-" + game.thunderstoreSlug + ".json");
+    QFile catalog(catalogPath);
+    if (catalogPath.isEmpty() || !catalog.open(QIODevice::ReadOnly))
         return {};
     const QByteArray known = catalog.readAll();
     const bool any = std::any_of(listed.cbegin(), listed.cend(), [&](const QString &id) {

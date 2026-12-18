@@ -7593,6 +7593,38 @@ private slots:
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 
+    void anIdCannotLeaveItsFolder() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = dir.path();
+        const Deployer deployer(root);
+        const QString outside = QDir::cleanPath(root + "/../pwned.json");
+
+        QVERIFY2(deployer.stateFilePath("../../pwned").isEmpty(), qPrintable(deployer.stateFilePath("../../pwned")));
+        QVERIFY(deployer.stagingRoot("../pwned").isEmpty());
+        QVERIFY(deployer.backupRoot("a/b").isEmpty());
+        QVERIFY(deployer.deploymentRecordPath("ok/../../pwned").isEmpty());
+        QCOMPARE(deployer.stateFilePath("plateup"), QDir::cleanPath(root + "/state/plateup.json"));
+        QCOMPARE(deployer.stagingRoot("plateup"), QDir::cleanPath(root + "/staging/plateup"));
+
+        QVERIFY(LoadOrder::cachedMasterlistPath(root, "../loot").isEmpty());
+        QCOMPARE(LoadOrder::cachedMasterlistPath(root, "skyrimse"), QDir::cleanPath(root + "/cache/loot-skyrimse.yaml"));
+
+        GameEntry game;
+        game.id = "../pwned";
+        const ProtonReport hostile = ProtonBridge::inspect(game, ProfileEntry{}, root);
+        QVERIFY2(hostile.wrapperScriptPath.isEmpty(), qPrintable(hostile.wrapperScriptPath));
+        game.id = "plateup";
+        QCOMPARE(ProtonBridge::inspect(game, ProfileEntry{}, root).wrapperScriptPath,
+                 QDir::cleanPath(root + "/launchers/plateup-launch.sh"));
+
+        GameModState state;
+        state.gameId = "../../pwned";
+        QString error;
+        QVERIFY(!deployer.saveState(state, &error));
+        QVERIFY2(!QFileInfo::exists(outside), qPrintable(outside));
+    }
+
     void aLutrisSlugCannotRunShellCommands() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

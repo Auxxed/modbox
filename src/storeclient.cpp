@@ -1,5 +1,7 @@
 #include "storeclient.h"
 
+#include "pathsafety.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoopLocker>
@@ -556,7 +558,12 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
         return;
     }
 
-    const QString cachePath = m_cacheRoot + "/thunderstore-" + slug + ".json";
+    const QString cachePath = childFile(m_cacheRoot, "thunderstore-" + slug + ".json");
+    if (cachePath.isEmpty()) {
+        emit catalogUnavailable(QStringLiteral("thunderstore"), slug,
+                                QStringLiteral("This game's Thunderstore name can't be used."));
+        return;
+    }
     if (!forceRefresh) {
         QFileInfo fi(cachePath);
         if (fi.exists() && fi.lastModified().secsTo(QDateTime::currentDateTime()) < 900) {

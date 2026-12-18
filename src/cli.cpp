@@ -18,6 +18,7 @@
 #include <QTimer>
 
 #include "deployer.h"
+#include "pathsafety.h"
 #include "gamewatch.h"
 #include "loadorder.h"
 #include "logreader.h"
@@ -233,8 +234,12 @@ int importSnapshot(const GameEntry &game, const QString &path, const QString &pr
     const int total = int(install.downloads.size());
     for (int i = 0; i < total; ++i) {
         const PackMod &mod = install.downloads[i];
-        const QString archive = deployer.dataRoot() + "/downloads/"
-                                + Deployer::sanitizeModId(mod.pkg.fullName + "-" + mod.pkg.latestVersion) + ".zip";
+        const QString archive = childFile(deployer.dataRoot() + "/downloads",
+                                           Deployer::sanitizeModId(mod.pkg.fullName + "-" + mod.pkg.latestVersion) + ".zip");
+        if (archive.isEmpty()) {
+            err << "Couldn't save the download of " << mod.pkg.name << "\n";
+            return 1;
+        }
         err << "Downloading " << mod.pkg.name << " (" << i + 1 << " of " << total << ")\n";
         err.flush();
         bool ok = false;

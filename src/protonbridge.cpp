@@ -1,5 +1,7 @@
 #include "protonbridge.h"
 
+#include "pathsafety.h"
+
 #include "gamediscovery.h"
 
 #include <QDir>
@@ -361,6 +363,11 @@ bool ProtonBridge::writeLaunchWrapper(const QString &wrapperPath,
                                       const GameEntry &game,
                                       const QStringList &overrides,
                                       QString *error) {
+    if (wrapperPath.isEmpty()) {
+        if (error)
+            *error = tr("Couldn't save %1: %2").arg(QStringLiteral("launch.sh"), QStringLiteral("invalid path"));
+        return false;
+    }
     QDir().mkpath(QFileInfo(wrapperPath).absolutePath());
     const QString ovString = formatWineDllOverrides(overrides);
 
@@ -433,7 +440,7 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
     r.prefixPath = game.protonPrefix;
     r.userRegPath = game.protonPrefix.isEmpty() ? QString() : game.protonPrefix + "/user.reg";
     r.prefixExists = !r.userRegPath.isEmpty() && QFileInfo::exists(r.userRegPath);
-    r.wrapperScriptPath = stateRoot + "/launchers/" + game.id + "-launch.sh";
+    r.wrapperScriptPath = childFile(stateRoot + "/launchers", game.id + "-launch.sh");
 
     QStringList deployedFiles;
     if (!profile.isVanilla) {
@@ -444,9 +451,10 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
     }
 
     // A loader the user put in by hand. One that Modbox linked there itself goes away with its mod.
+    const QString staged = childFile(QStringLiteral("/staging"), game.id);
     const auto ownLoader = [&](const QString &relative) {
         const QFileInfo file(game.installPath + "/" + relative);
-        return file.exists() && !(file.isSymLink() && QDir::cleanPath(file.symLinkTarget()).contains("/staging/" + game.id + "/"));
+        return file.exists() && !(file.isSymLink() && !staged.isEmpty() && QDir::cleanPath(file.symLinkTarget()).contains(staged + "/"));
     };
     bool hasOnDiskLoader = false;
     if (!profile.isVanilla && deployedFiles.isEmpty() && !game.installPath.isEmpty()) {
@@ -498,7 +506,7 @@ ProtonReport ProtonBridge::inspect(const GameEntry &game,
     r.currentSteamOption = readSteamLaunchOptions(udRoot, game.appId);
     r.steamLaunchWired = !ovStr.isEmpty()
                          && (r.currentSteamOption.contains(ovStr)
-                             || r.currentSteamOption.contains(r.wrapperScriptPath));
+                             || (!r.wrapperScriptPath.isEmpty() && r.currentSteamOption.contains(r.wrapperScriptPath)));
     r.prefixPatched = r.prefixExists && isUserRegPatched(r.userRegPath, combined);
 
     // Discovery only knows a game runs on Proton once it has a prefix.
