@@ -162,10 +162,13 @@ BarWidget {
   // A program that isn't there never reports an exit, only that it stopped
   // running. Asked a moment later, so a real exit is handled first.
   function checkStarted() {
+    // Asked while the bar was reloading: this widget is already gone.
+    if (!root || typeof root.finishStatus !== "function")
+      return
     if (!statusProc.running)
-      finishStatus("not_installed")
+      root.finishStatus("not_installed")
     if (!actionProc.running)
-      finishSwitch(false)
+      root.finishSwitch(false)
   }
 
   Process {
