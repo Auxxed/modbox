@@ -3918,6 +3918,81 @@ private slots:
         QVERIFY(!Backend::isNewerVersion("1.0.0", ""));
     }
 
+    void updateAllSaysWhichUpdatesAreLeft() {
+        QTemporaryDir dir;
+        FakeThunderstore store(dir.path());
+        QVERIFY(store.add("Dev-CoreLib-2.0.0", {{"plugins/CoreLib.dll", "V2"}}));
+        const QByteArray url = store.url().toUtf8() + "/package/download/Dev/";
+        QVERIFY(write(dir.filePath("data/cache/thunderstore-alpha.json"),
+                      "[{\"name\":\"CoreLib\",\"full_name\":\"Dev-CoreLib\",\"owner\":\"Dev\",\"versions\":[{\"version_number\":\"2.0.0\","
+                      "\"dependencies\":[],\"download_url\":\"" + url + "CoreLib/2.0.0/\"}]}]"));
+        QTcpServer nexus;
+        QVERIFY(nexus.listen(QHostAddress::LocalHost));
+        connect(&nexus, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = nexus.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, this, [socket] {
+                socket->readAll();
+                const QByteArray body = "{\"files\":[{\"file_id\":34,\"category_name\":\"OLD_VERSION\",\"version\":\"1\"},"
+                                        "{\"file_id\":40,\"category_name\":\"MAIN\",\"version\":\"2\"}],"
+                                        "\"file_updates\":[{\"old_file_id\":34,\"new_file_id\":40}]}";
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const QString game = dir.filePath("Alpha");
+        QVERIFY(QDir().mkpath(game + "/BepInEx"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setNexusUrl("http://127.0.0.1:" + QByteArray::number(nexus.serverPort()));
+        backend.setNexusApiKey("secret");
+        QVERIFY(backend.addCustomGame("Alpha", game, "BepInEx", "", "alpha", ""));
+        QVERIFY(write(dir.filePath("core/plugins/CoreLib.dll"), "V1"));
+        QVERIFY(write(dir.filePath("sky/plugins/Sky.dll"), "x"));
+        const Deployer deployer(dir.filePath("data"));
+        ModEntry core, sky;
+        core.id = "Dev-CoreLib";
+        core.name = "CoreLib";
+        core.version = "1.0.0";
+        sky.id = "nexus-alpha-12-34";
+        sky.name = "Sky";
+        sky.source = "nexus";
+        sky.sourceRef = "https://www.nexusmods.com/alpha/mods/12";
+        sky.version = "1";
+        const GameEntry entry = GameDiscovery::loadCustomGames(dir.filePath("custom.json")).first();
+        QVERIFY(deployer.installFromPath(entry, "Default", dir.filePath("core"), core));
+        QVERIFY(deployer.installFromPath(entry, "Default", dir.filePath("sky"), sky));
+        QTRY_COMPARE(backend.mods().size(), 2);
+        backend.checkModUpdates();
+        QTRY_COMPARE(backend.outdatedModCount(), 1);
+        backend.updateGameSettings("alpha", "alpha", "BepInEx", "");
+        QTRY_COMPARE(backend.outdatedModCount(), 2);
+        backend.updateAllMods();
+        QTRY_VERIFY(!backend.busy());
+        QCOMPARE(backend.outdatedModCount(), 1);
+        QVERIFY2(backend.statusMessage().contains("one at a time"), qPrintable(backend.statusMessage()));
+    }
+
+    void anUnreachableNexusIsSaidSo() {
+        QTemporaryDir dir;
+        QTcpServer closed;
+        QVERIFY(closed.listen(QHostAddress::LocalHost));
+        const QByteArray url = "http://127.0.0.1:" + QByteArray::number(closed.serverPort());
+        closed.close(); // Nobody answers there, as without a connection
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        QVERIFY(QDir().mkpath(dir.filePath("Alpha/BepInEx")));
+        Backend backend(paths, dir.filePath("data"), true);
+        backend.setNexusUrl(url);
+        backend.setNexusApiKey("secret");
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "BepInEx", "", "alpha", ""));
+        const OpenedPages browser;
+        backend.installNexusMod("https://www.nexusmods.com/alpha/mods/12", "nexus-alpha-12", "Sky");
+        QTRY_VERIFY(!backend.busy());
+        QVERIFY2(backend.statusMessage().startsWith("Couldn't download Sky: "), qPrintable(backend.statusMessage()));
+        QVERIFY2(browser.urls.isEmpty(), qPrintable(browser.urls.join(' ')));
+    }
+
     void nexusFilesTakeTheOldOnesPlace() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("mod/plugins/sky.dll"), "x"));
@@ -7285,6 +7360,35 @@ private slots:
         QCOMPARE(folderContents(saves), before); // Not half old, half new
     }
 
+    void savesGoBackToTheSteamAccountTheyCameFrom() {
+        QTemporaryDir dir;
+        const QString steam = dir.filePath("steam");
+        const QString mine = steam + "/userdata/200/1145350/remote", theirs = steam + "/userdata/100/1145350/remote";
+        GameEntry game = customGame(dir.filePath("Hades II"), "Generic");
+        game.appId = "1145350";
+        game.source = "Steam";
+        SaveGames vault(dir.filePath("data/saves"));
+        QVERIFY(write(mine + "/mine.sav", "MINE"));
+        SaveBackup made;
+        QString error;
+        QCOMPARE(vault.backUp(game, steam, "play", "Default", &made, &error), SaveGames::Result::Made);
+
+        // Someone else on this PC plays it too, and their account sorts first.
+        QTest::qWait(3);
+        QVERIFY(write(mine + "/mine.sav", "BROKEN"));
+        QVERIFY(write(theirs + "/theirs.sav", "THEIRS"));
+        QVERIFY2(vault.restore(game, steam, made.id, "Default", &error), qPrintable(error));
+        QCOMPARE(read(mine + "/mine.sav"), QByteArray("MINE"));
+        QCOMPARE(read(theirs + "/theirs.sav"), QByteArray("THEIRS"));
+        QVERIFY(!QFileInfo::exists(theirs + "/mine.sav"));
+
+        // With only the other account's saves left, there is nowhere to put these.
+        QVERIFY(QDir(mine).removeRecursively());
+        QVERIFY(!vault.restore(game, steam, made.id, "Default", &error));
+        QCOMPARE(read(theirs + "/theirs.sav"), QByteArray("THEIRS"));
+        QVERIFY(!QFileInfo::exists(theirs + "/mine.sav"));
+    }
+
     void aRunningGameIsLeftAlone() {
         QTemporaryDir dir;
         const QString game = dir.filePath("game"), program = game + "/Game.x86_64";
@@ -7332,6 +7436,9 @@ private slots:
         QCOMPARE(Cli::run({"modbox", "deploy", id}, paths, data), 1);
         QCOMPARE(Cli::run({"modbox", "undeploy", id}, paths, data), 1);
         QCOMPARE(Cli::run({"modbox", "launch", id}, paths, data), 1);
+        // A switch that can't go into the game is no switch: the bar says it failed.
+        QCOMPARE(Cli::run({"modbox", "switch", id, "Original", "--deploy"}, paths, data), 1);
+        QCOMPARE(Deployer(data).loadState(id).activeProfile, QString("Default"));
         QVERIFY(QFileInfo::exists(game + "/one.txt"));
 
         // Once it is closed, everything goes in by itself.

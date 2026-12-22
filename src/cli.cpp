@@ -918,6 +918,11 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
             return 1;
         }
         QString error;
+        // With --deploy this is one step: refused for a running game, the pack in use stays the chosen one.
+        if (arguments.contains("--deploy") && Deployer::isRunning(game, &error)) {
+            err << error << "\n";
+            return 1;
+        }
         const QString pack = packNamed(deployer.loadState(game.id), pos[2]);
         if (!deployer.setActiveProfile(game.id, pack, &error)) {
             err << error << "\n";

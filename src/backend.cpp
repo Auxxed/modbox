@@ -2652,6 +2652,16 @@ void Backend::downloadFromNexus(NexusLink link, const QString &profile) {
         list->deleteLater();
         const QJsonObject answer = QJsonDocument::fromJson(list->readAll()).object();
         const QJsonArray files = answer.value("files").toArray();
+        // Without a connection, with a wrong key or past the day's limit there is no list to choose from. Saying
+        // "choose a file in your browser" would hide that; a mod Nexus won't list still gets its page.
+        const int status = list->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (link.fileId.isEmpty() && (status == 0 || status == 401 || status == 429 || status >= 500)) {
+            setBusy(false);
+            setStatus(status == 429 ? tr("Nexus Mods only allows so many downloads a day. Try again in an hour.")
+                                    : tr("Couldn't download %1: %2").arg(link.modName, list->errorString()),
+                      true);
+            return;
+        }
         const auto idOf = [](const QJsonValue &v) { return QString::number(v.toObject().value("file_id").toInteger()); };
         if (link.fileId.isEmpty()) {
             int mainCount = 0;
@@ -3572,8 +3582,10 @@ void Backend::updateAllMods() {
         setStatus(tr("All mods are up to date."));
         return;
     }
-    if (!tsIds.isEmpty())
+    if (!tsIds.isEmpty()) {
         updateMods(tsIds);
+        m_updatesLeft = m_downloading && !nexusIds.isEmpty(); // Said when these are in
+    }
     else if (nexusIds.size() == 1)
         updateMod(nexusIds.first());
     else
@@ -3584,8 +3596,11 @@ void Backend::processDownloadQueue() {
     if (m_downloading)
         return;
     if (m_downloadQueue.isEmpty()) {
+        const bool updatesLeft = std::exchange(m_updatesLeft, false);
         if (const QStringList failed = std::exchange(m_failedDownloads, {}); !failed.isEmpty())
             setStatus(tr("Couldn't add %1. Mods that need it won't work until you add it again.").arg(failed.join(", ")), true);
+        else if (updatesLeft && !m_fomod)
+            setStatus(tr("Update Nexus Mods one at a time using each mod's Update button."));
         if (!m_setup.gameId.isEmpty() && m_setup.catalogSlug.isEmpty())
             finishSetup();
         else

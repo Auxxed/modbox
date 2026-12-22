@@ -105,6 +105,39 @@ QHash<QString, QList<SavedFile>> filesOf(const QJsonObject &manifest, QHash<QStr
     return out;
 }
 
+// Where a save folder is, leaving out what may move: the Steam library or the Proton prefix above it.
+// In Steam Cloud's copy, what stays says whose account it is.
+QString place(const QString &path) {
+    for (const char *mark : {"/userdata/", "/drive_c/"}) {
+        if (const qsizetype at = path.lastIndexOf(QLatin1String(mark)); at >= 0)
+            return path.mid(at);
+    }
+    return path;
+}
+
+// Which folder each one of a copy goes back to: key in the copy -> folder now. A key only counts
+// folders in the order they were found, so another account or an older Documents folder shifts it.
+QHash<QString, SaveFolder> matching(const QJsonObject &manifest, const QList<SaveFolder> &folders) {
+    QHash<QString, SaveFolder> out;
+    QSet<QString> taken;
+    const auto pass = [&](const auto &same) {
+        for (const QJsonValue &v : manifest.value("folders").toArray()) {
+            const QString key = v.toObject().value("key").toString(), path = v.toObject().value("path").toString();
+            for (const SaveFolder &f : folders) {
+                if (!out.contains(key) && !taken.contains(f.path) && same(key, path, f)) {
+                    out.insert(key, f);
+                    taken.insert(f.path);
+                }
+            }
+        }
+    };
+    pass([](const QString &, const QString &path, const SaveFolder &f) { return f.path == path; });
+    pass([](const QString &, const QString &path, const SaveFolder &f) { return place(f.path) == place(path); });
+    // Moved altogether. Never for Steam Cloud, where the next folder is another person's.
+    pass([](const QString &key, const QString &, const SaveFolder &f) { return f.key == key && !key.startsWith("cloud"); });
+    return out;
+}
+
 } // namespace
 
 QVariantMap SaveBackup::toVariantMap() const {
@@ -340,13 +373,12 @@ bool SaveGames::restore(const GameEntry &game, const QString &steamRoot, const Q
     if (id.isEmpty() || id.contains('/') || id.startsWith('.'))
         return fail(tr("There is no such copy."));
     QHash<QString, QString> dirs;
-    const QHash<QString, QList<SavedFile>> saved = filesOf(readJson(from + "/backup.json"), &dirs);
+    const QJsonObject manifest = readJson(from + "/backup.json");
+    const QHash<QString, QList<SavedFile>> saved = filesOf(manifest, &dirs);
     if (saved.isEmpty())
         return fail(tr("There is no such copy."));
 
-    QHash<QString, SaveFolder> now;
-    for (const SaveFolder &f : locate(game, steamRoot))
-        now.insert(f.key, f);
+    const QHash<QString, SaveFolder> now = matching(manifest, locate(game, steamRoot));
     for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
         if (!now.contains(it.key()))
             return fail(tr("Modbox can't find where %1 keeps these saves now. Start the game once, quit it, and try again.").arg(game.title));

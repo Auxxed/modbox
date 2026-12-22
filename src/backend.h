@@ -524,6 +524,7 @@ private:
     QList<QueuedDownload> m_downloadQueue;
     bool m_downloading = false;
     QStringList m_failedDownloads; // Names, until the queue is empty
+    bool m_updatesLeft = false;    // "Update all" couldn't do every one
 
     struct NexusLink {
         QString url, domain, modId, fileId, query, gameId, modName;
