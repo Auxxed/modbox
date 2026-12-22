@@ -36,6 +36,7 @@
 #include "filelock.h"
 #include "fomod.h"
 #include "gamediscovery.h"
+#include "gamewatch.h"
 #include "loadorder.h"
 #include "pluginfile.h"
 #include "protonbridge.h"
@@ -931,7 +932,10 @@ GameModState Deployer::loadState(const QString &gameId) const {
 
     QFile file(stateFilePath(gameId));
     if (file.open(QIODevice::ReadOnly)) {
-        state = GameModState::fromJson(QJsonDocument::fromJson(file.readAll()).object());
+        QJsonObject stored = QJsonDocument::fromJson(file.readAll()).object();
+        if (stored.isEmpty())
+            stored = readJsonObject(stateCopyPath(gameId)); // Damaged, by a power cut or a full disk
+        state = GameModState::fromJson(stored);
         if (state.gameId.isEmpty())
             state.gameId = gameId;
     }
@@ -960,14 +964,35 @@ GameModState Deployer::loadState(const QString &gameId) const {
     return state;
 }
 
+QString Deployer::stateCopyPath(const QString &gameId) const {
+    const QString path = stateFilePath(gameId);
+    return path.isEmpty() ? QString() : path + ".copy";
+}
+
+bool Deployer::canReadState(const QString &gameId, QString *error) const {
+    const QString path = stateFilePath(gameId);
+    if (!QFileInfo::exists(path) || !readJsonObject(path).isEmpty() || !readJsonObject(stateCopyPath(gameId)).isEmpty())
+        return true;
+    if (error)
+        *error = tr("The list of this game's packs is damaged, so Modbox changes nothing: %1. Put that file back from a backup, or delete it to start over.").arg(path);
+    return false;
+}
+
 bool Deployer::saveState(const GameModState &state, QString *error) const {
+    // An empty list must never take the place of one that only couldn't be read.
+    if (!canReadState(state.gameId, error))
+        return false;
     // Paths are kept relative, so Modbox's folder can be moved or restored from a backup.
     GameModState stored = state;
     for (ProfileEntry &p : stored.profiles) {
         for (ModEntry &m : p.mods)
             m.stagingPath = toStored(m.stagingPath);
     }
-    return writeJson(stateFilePath(state.gameId), stored.toJson(), error);
+    const QJsonObject json = stored.toJson();
+    if (!writeJson(stateFilePath(state.gameId), json, error))
+        return false;
+    writeJson(stateCopyPath(state.gameId), json, nullptr);
+    return true;
 }
 
 bool Deployer::updateState(const QString &gameId, const std::function<bool(GameModState &)> &change, QString *error) const {
@@ -2338,8 +2363,17 @@ QStringList Deployer::deployedOverrides(const GameEntry &game) const {
     return profile ? ProtonBridge::inspect(game, *profile, m_dataRoot).effectiveOverrides : QStringList();
 }
 
+bool Deployer::isRunning(const GameEntry &game, QString *message) {
+    if (!GameWatch::anyRunning(game))
+        return false;
+    *message = tr("%1 is running. Quit it first: Modbox doesn't change a game's files while it uses them.").arg(game.title);
+    return true;
+}
+
 DeployResult Deployer::undeploy(const GameEntry &game, bool unpatchProton) const {
     DeployResult res;
+    if (isRunning(game, &res.message))
+        return res;
     const GameLock lock(*this, game.id);
     if (!lock.held(&res.message))
         return res;
@@ -3485,8 +3519,10 @@ DeployResult Deployer::deployProfile(const GameEntry &game, const QString &profi
         return res;
     }
 
+    if (isRunning(game, &res.message))
+        return res;
     const GameLock lock(*this, game.id);
-    if (!lock.held(&res.message))
+    if (!lock.held(&res.message) || !canReadState(game.id, &res.message))
         return res;
     if (const GameModState known = loadState(game.id); !known.findProfile(profileName)) {
         res.message = tr("There is no pack called %1.").arg(profileName);

@@ -1412,6 +1412,14 @@ QList<GameEntry> GameDiscovery::loadCustomGames(const QString &customGamesJson) 
     return results;
 }
 
+bool GameDiscovery::canReadCustomGames(const QString &customGamesJson, QString *error) {
+    QFile file(customGamesJson);
+    if (!file.exists() || (file.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(file.readAll()).isArray()))
+        return true;
+    *error = tr("The list of games you added is damaged, so Modbox changes nothing: %1. Put that file back from a backup, or delete it to start over.").arg(customGamesJson);
+    return false;
+}
+
 bool GameDiscovery::saveCustomGames(const QString &customGamesJson, const QList<GameEntry> &games) {
     QDir().mkpath(QFileInfo(customGamesJson).absolutePath());
     QJsonArray arr;

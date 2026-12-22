@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <algorithm>
 
 GameWatch::GameWatch(QObject *parent) : QObject(parent) {
     m_timer.setInterval(2000);
@@ -30,7 +31,7 @@ void GameWatch::stop() {
 }
 
 bool GameWatch::isGameProcess(const QStringList &args, const GameEntry &game) {
-    if (args.isEmpty() || QFileInfo(args.first()).fileName().startsWith("modbox"))
+    if (args.isEmpty() || QFileInfo(args.first()).fileName().startsWith("modbox", Qt::CaseInsensitive))
         return false;
     const QString appIdArg = game.appId.isEmpty() || game.source != "Steam" ? QString() : "AppId=" + game.appId;
     const QString root = QDir::cleanPath(game.installPath);
@@ -38,10 +39,14 @@ bool GameWatch::isGameProcess(const QStringList &args, const GameEntry &game) {
         return !appIdArg.isEmpty() && args.contains(appIdArg);
     QString windowsRoot = "Z:" + root;
     windowsRoot.replace('/', '\\');
-    for (const QString &arg : args) {
+    // Something else may have a file of the game open, such as an editor with a mod's settings.
+    static const QStringList programs = {".exe", ".bat", ".dll", ".sh", ".x86_64", ".x86", ".jar", ".py", ".love"};
+    for (qsizetype i = 0; i < args.size(); ++i) {
+        const QString &arg = args[i];
         if (!appIdArg.isEmpty() && arg == appIdArg)
             return true;
-        if (arg.startsWith(root + "/") || arg.startsWith(windowsRoot + "\\", Qt::CaseInsensitive))
+        if ((arg.startsWith(root + "/") || arg.startsWith(windowsRoot + "\\", Qt::CaseInsensitive))
+            && (i == 0 || std::any_of(programs.cbegin(), programs.cend(), [&](const QString &end) { return arg.endsWith(end, Qt::CaseInsensitive); })))
             return true;
     }
     return false;
@@ -50,6 +55,9 @@ bool GameWatch::isGameProcess(const QStringList &args, const GameEntry &game) {
 bool GameWatch::anyRunning(const GameEntry &game, const QString &proc) {
     const QDir dir(proc);
     const QString self = QString::number(QCoreApplication::applicationPid());
+    GameEntry real = game;
+    if (const QString folder = QFileInfo(game.installPath).canonicalFilePath(); !folder.isEmpty())
+        real.installPath = folder;
     for (const QString &pid : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (pid == self || pid.isEmpty() || !pid.at(0).isDigit())
             continue;
@@ -62,7 +70,9 @@ bool GameWatch::anyRunning(const GameEntry &game, const QString &proc) {
             if (!a.isEmpty())
                 args << QString::fromLocal8Bit(a);
         }
-        if (isGameProcess(args, game))
+        // A script in the game's folder starts it as "./Game", so where the program really is counts too.
+        const QString program = QFile::symLinkTarget(dir.filePath(pid + "/exe"));
+        if (isGameProcess(args, game) || (!program.isEmpty() && !args.isEmpty() && (isGameProcess({program}, game) || isGameProcess({program}, real))))
             return true;
     }
     return false;

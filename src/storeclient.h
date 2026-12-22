@@ -5,6 +5,8 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
+#include <functional>
+#include <QSet>
 #include <QString>
 #include <QVariantList>
 
@@ -31,10 +33,13 @@ struct ThunderstoreCommunity {
     }
 };
 
+class QThread;
+
 class StoreClient : public QObject {
     Q_OBJECT
 
 public:
+    ~StoreClient() override;
     explicit StoreClient(const QString &cacheRoot = {}, QObject *parent = nullptr);
 
     // Parse raw Thunderstore v1 package array JSON into sorted StorePackage entries.
@@ -112,9 +117,13 @@ signals:
 
 private:
     void fetchCommunitiesPage(const QUrl &url, QList<ThunderstoreCommunity> accumulated, int pagesLeft);
+    // Reads a catalog on a thread of its own, since the biggest take seconds, and then says it is
+    // ready. saveTo is where the short version goes, or empty.
+    void readCatalog(const QString &slug, const std::function<QByteArray()> &json, const QString &saveTo);
 
     QString m_cacheRoot;
     QNetworkAccessManager m_nam;
     QString m_nexusUrl = QStringLiteral("https://api.nexusmods.com");
     QPointer<QNetworkReply> m_nexusReply;
+    QSet<QThread *> m_readers;
 };

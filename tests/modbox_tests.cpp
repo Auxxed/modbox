@@ -38,6 +38,7 @@
 #include "appimage.h"
 #include "backend.h"
 #include "baldursgate.h"
+#include "cli.h"
 #include "configeditor.h"
 #include "deployer.h"
 #include "fomod.h"
@@ -1420,7 +1421,8 @@ private slots:
         QCOMPARE(mod.name, QString("RED4ext"));
         QCOMPARE(mod.version, QString("1.31.0"));
         QVERIFY2(b.deployer.installFromPath(b.game, "Default", b.dir.filePath("red4ext-1.32.1.zip"), {}, &mod, &b.error), qPrintable(b.error));
-        const ProfileEntry *pack = b.deployer.loadState("g").findProfile("Default");
+        const GameModState state = b.deployer.loadState("g");
+        const ProfileEntry *pack = state.findProfile("Default");
         QCOMPARE(pack->mods.size(), 1);
         QCOMPARE(pack->mods.first().version, QString("1.32.1"));
         QVERIFY2(b.apply(), qPrintable(b.error));
@@ -7225,6 +7227,330 @@ private slots:
         QVERIFY(!vault.restore(game, {}, first, "Default", &error));
         QVERIFY(!QFileInfo::exists(pfx + "/drive_c/users/evil"));
         QVERIFY(!vault.restore(game, {}, "../" + first, "Default", &error));
+    }
+
+    void puttingBackTheOldestSavesKeepsThatCopy() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("Hades II"), "Generic");
+        game.appId = "1145350";
+        game.protonPrefix = dir.filePath("pfx");
+        const QString saves = game.protonPrefix + "/drive_c/users/steamuser/Saved Games/Hades II";
+        SaveGames vault(dir.filePath("data/saves"));
+        const auto play = [&](const QByteArray &progress, const QString &reason = "play") {
+            QTest::qWait(3);
+            return write(saves + "/Profile1.sav", progress) && vault.backUp(game, {}, reason, "Default") == SaveGames::Result::Made;
+        };
+        for (int i = 1; i <= SaveGames::kKeep; ++i)
+            QVERIFY(play("PLAY " + QByteArray::number(i)));
+        QVERIFY(write(saves + "/Profile1.sav", "NOW"));
+        const QString oldest = vault.list(game.id).last().id;
+        QString error;
+        QVERIFY2(vault.restore(game, {}, oldest, "Default", &error), qPrintable(error));
+        QCOMPARE(read(saves + "/Profile1.sav"), QByteArray("PLAY 1"));
+        const auto has = [&](const QString &id) {
+            const QList<SaveBackup> all = vault.list(game.id);
+            return std::any_of(all.cbegin(), all.cend(), [&](const SaveBackup &b) { return b.id == id; });
+        };
+        QVERIFY(has(oldest)); // It may be wanted again
+
+        // A copy the player asked for doesn't go because the game was played often since.
+        QVERIFY(play("BEFORE THE BOSS", "hand"));
+        const QString byHand = vault.list(game.id).first().id;
+        for (int i = 0; i < SaveGames::kKeep + 5; ++i)
+            QVERIFY(play("LATER " + QByteArray::number(i)));
+        QVERIFY(has(byHand));
+        QCOMPARE(vault.list(game.id).size(), SaveGames::kKeep + 1);
+    }
+
+    void savesStayAsTheyAreWhenACopyCantBePutBack() {
+        QTemporaryDir dir;
+        GameEntry game = customGame(dir.filePath("Hades II"), "Generic");
+        game.appId = "1145350";
+        game.protonPrefix = dir.filePath("pfx");
+        const QString saves = game.protonPrefix + "/drive_c/users/steamuser/Saved Games/Hades II";
+        SaveGames vault(dir.filePath("data/saves"));
+        for (const char *name : {"a.sav", "b.sav", "c.sav"})
+            QVERIFY(write(saves + "/" + name, "OLD"));
+        SaveBackup old;
+        QCOMPARE(vault.backUp(game, {}, "play", "Default", &old), SaveGames::Result::Made);
+        QTest::qWait(3);
+        for (const char *name : {"a.sav", "b.sav", "c.sav", "d.sav"})
+            QVERIFY(write(saves + "/" + name, "NEWER"));
+        const auto before = folderContents(saves);
+        const QString unreadable = vault.folder(game.id) + "/" + old.id + "/0/c.sav";
+        QVERIFY(QFile::setPermissions(unreadable, {}));
+        QString error;
+        QVERIFY(!vault.restore(game, {}, old.id, "Default", &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(folderContents(saves), before); // Not half old, half new
+    }
+
+    void aRunningGameIsLeftAlone() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("game"), program = game + "/Game.x86_64";
+        QVERIFY(write(game + "/hero.txt", "original"));
+        QVERIFY(QFile::copy(QStandardPaths::findExecutable("bash"), program));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "Generic", "", "alpha", "touch started-again"));
+        for (const char *name : {"one", "two"}) {
+            QVERIFY(write(dir.filePath(QString("mods/%1/%1.txt").arg(name)), name));
+            QVERIFY(backend.installLocalMod(dir.filePath(QString("mods/%1").arg(name))));
+        }
+        QVERIFY(QFileInfo::exists(game + "/one.txt"));
+        const auto idOf = [&](const QString &name) {
+            for (const QVariant &v : backend.mods())
+                if (v.toMap().value("name") == name)
+                    return v.toMap().value("id").toString();
+            return QString();
+        };
+
+        QProcess running;
+        const auto quit = qScopeGuard([&] { running.kill(); running.waitForFinished(); });
+        running.setWorkingDirectory(game);
+        running.start(program, {"--norc", "-c", "read waiting"}); // Until it is closed
+        QVERIFY(running.waitForStarted());
+
+        // Nothing in its folder changes under it, but the pack does.
+        backend.toggleMod(idOf("one"));
+        QVERIFY(QFileInfo::exists(game + "/one.txt"));
+        QVERIFY2(backend.statusMessage().contains("Alpha is running"), qPrintable(backend.statusMessage()));
+        QVERIFY(!backend.mods().first().toMap().value("enabled").toBool() || !backend.mods().last().toMap().value("enabled").toBool());
+        backend.removeMod(idOf("two"));
+        QCOMPARE(read(game + "/two.txt"), QByteArray("two")); // Its file is still there to be read
+        QVERIFY(write(dir.filePath("mods/three/three.txt"), "three"));
+        QVERIFY(backend.installLocalMod(dir.filePath("mods/three")));
+        QVERIFY(!QFileInfo::exists(game + "/three.txt"));
+        backend.undeployCurrentGame();
+        QVERIFY(QFileInfo::exists(game + "/one.txt"));
+        QVERIFY(backend.statusError());
+        backend.launchCurrentGame(); // Not a second time
+        QTest::qWait(150);
+        QVERIFY(!QFileInfo::exists(game + "/started-again"));
+        const QString data = dir.filePath("data"), id = backend.selectedGameId();
+        QCOMPARE(Cli::run({"modbox", "deploy", id}, paths, data), 1);
+        QCOMPARE(Cli::run({"modbox", "undeploy", id}, paths, data), 1);
+        QCOMPARE(Cli::run({"modbox", "launch", id}, paths, data), 1);
+        QVERIFY(QFileInfo::exists(game + "/one.txt"));
+
+        // Once it is closed, everything goes in by itself.
+        running.kill();
+        QVERIFY(running.waitForFinished());
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(game + "/one.txt"), 8000);
+        QTRY_VERIFY(!QFileInfo::exists(game + "/two.txt"));
+        QTRY_COMPARE(read(game + "/three.txt"), QByteArray("three"));
+        QCOMPARE(read(game + "/hero.txt"), QByteArray("original"));
+    }
+
+    void lookingIntoAGamesFolderIsNotPlayingIt() {
+        GameEntry game;
+        game.source = "Custom";
+        game.installPath = "/games/Alpha";
+        QVERIFY(!GameWatch::isGameProcess({"nvim", "/games/Alpha/BepInEx/config/a.cfg"}, game));
+        QVERIFY(!GameWatch::isGameProcess({"/usr/bin/nautilus", "/games/Alpha/"}, game));
+        QVERIFY(!GameWatch::isGameProcess({"tail", "-f", "/games/Alpha/BepInEx/LogOutput.log"}, game));
+        QVERIFY(!GameWatch::isGameProcess({"/home/me/Modbox-x86_64.AppImage", "/games/Alpha/Alpha.exe"}, game));
+        QVERIFY(GameWatch::isGameProcess({"wine", "/games/Alpha/Alpha.exe"}, game));
+        QVERIFY(GameWatch::isGameProcess({"/bin/sh", "/games/Alpha/start.sh"}, game));
+        QVERIFY(GameWatch::isGameProcess({"dotnet", "/games/Alpha/Alpha.dll"}, game));
+        QVERIFY(GameWatch::isGameProcess({"/games/Alpha/Alpha"}, game));
+    }
+
+    void theWindowStaysAliveWhileAModIsAdded() {
+        QTemporaryDir dir;
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        QVERIFY(write(dir.filePath("game/hero.txt"), "original"));
+        QVERIFY(write(dir.filePath("mods/big/big.txt"), QByteArray(60 * 1024 * 1024, 'x')));
+        QVERIFY(zip(dir.filePath("mods/big"), dir.filePath("big.zip")));
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("game"), "Generic", "", "alpha", ""));
+        int ticks = 0;
+        bool busy = false;
+        QTimer timer; // Stands for the window's own redrawing
+        connect(&timer, &QTimer::timeout, this, [&] { ++ticks; busy = busy || backend.busy(); });
+        timer.start(5);
+        QVERIFY2(backend.installLocalMod(dir.filePath("big.zip")), qPrintable(backend.statusMessage()));
+        QVERIFY2(ticks > 2, qPrintable(QString("%1 ticks").arg(ticks)));
+        QVERIFY(busy); // So the window can show that it works on something
+        QVERIFY(!backend.busy());
+        QVERIFY(QFileInfo::exists(dir.filePath("game/big.txt")));
+    }
+
+    void hugeCatalogsAreReadBesideTheWindow() {
+        QTemporaryDir dir;
+        QByteArray json = "[";
+        const QByteArray filler(600, 'y');
+        for (int i = 0; i < 20000; ++i) {
+            json += (i ? "," : "") + QByteArray("{\"full_name\":\"A-Mod") + QByteArray::number(i) + "\",\"name\":\"Mod\",\"owner\":\"A\",\"versions\":[{\"version_number\":\"1.0.0\","
+                    "\"download_url\":\"https://x/\",\"description\":\"" + filler + "\"}]}";
+        }
+        json += "]";
+        QVERIFY(write(dir.filePath("thunderstore-demo.json"), json));
+        StoreClient store(dir.path());
+        int ticks = 0;
+        qsizetype found = -1;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, this, [&] { ticks += found < 0; });
+        connect(&store, &StoreClient::catalogReady, this, [&](const QString &, const QString &slug, const QList<StorePackage> &packages) {
+            QCOMPARE(slug, QString("demo"));
+            found = packages.size();
+        });
+        timer.start(2);
+        store.fetchThunderstoreCatalog("demo", false);
+        QTRY_COMPARE(found, qsizetype(20000));
+        QVERIFY2(ticks > 2, qPrintable(QString("%1 ticks").arg(ticks)));
+    }
+
+    void catalogsAreReadTheSameHoweverTheyAreWritten() {
+        const QByteArray one = "{\"full_name\":\"A-One\",\"name\":\"One\",\"versions\":[{\"version_number\":\"1.0.0\",\"download_url\":\"u\",\"description\":\"a \\\"}] [{ \\\\\"}]}";
+        const QByteArray two = "{\"full_name\":\"A-Two\",\"name\":\"Two\",\"versions\":[{\"version_number\":\"2.0.0\",\"download_url\":\"u\",\"dependencies\":[\"A-One-1.0.0\"]}]}";
+        const auto read = [](const QByteArray &json) { return names(StoreClient::parseThunderstoreCatalog(json)); };
+        const QStringList both = {"A-One", "A-Two"};
+        QCOMPARE(read("[" + one + "," + two + "]"), both);
+        QCOMPARE(read(" \n[ " + one + " ,\r\n\t" + two + " ] \n"), both);
+        QCOMPARE(StoreClient::parseThunderstoreCatalog("[" + one + "]").first().description, QString("a \"}] [{ \\"));
+        QCOMPARE(read("[]"), QStringList());
+        QCOMPARE(read(""), QStringList());
+        QCOMPARE(read(one), QStringList());
+        // Half a download is no catalog.
+        QCOMPARE(read("[" + one + "," + two.chopped(5)), QStringList());
+        QCOMPARE(read("[" + one + "," + two), QStringList());
+        QCOMPARE(read("[" + one + ",{nonsense}]"), QStringList());
+    }
+
+    void nothingEndsAHuntWithModsLeftOff() {
+        QTemporaryDir dir;
+        const QString game = dir.filePath("game");
+        QVERIFY(write(game + "/hero.txt", "original"));
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", game, "Generic", "", "alpha", ""));
+        const auto add = [&](const QString &name) {
+            return write(dir.filePath("mods/" + name + "/" + name + ".txt"), "x") && backend.installLocalMod(dir.filePath("mods/" + name));
+        };
+        for (const char *name : {"a", "b", "c", "d"})
+            QVERIFY(add(name));
+        const auto onNames = [&] {
+            QStringList on;
+            for (const QVariant &v : backend.mods())
+                if (v.toMap().value("enabled").toBool())
+                    on << v.toMap().value("name").toString();
+            on.sort();
+            return on;
+        };
+
+        // The one it found is removed instead of turned off: a natural thing to do.
+        backend.startHunt();
+        while (backend.hunt().value("found").toString().isEmpty())
+            backend.huntAnswer(true);
+        const QString found = backend.hunt().value("found").toString();
+        QCOMPARE(onNames(), QStringList{found});
+        backend.removeMod(backend.hunt().value("foundId").toString());
+        QStringList rest = {"a", "b", "c", "d"};
+        rest.removeAll(found);
+        QCOMPARE(onNames(), rest);
+        for (const QString &name : rest)
+            QVERIFY2(QFileInfo::exists(game + "/" + name + ".txt"), qPrintable(name));
+        QVERIFY(!backend.hunt().value("running").toBool());
+
+        // A mod added in the middle stays on, and the button of another mod can't turn on more than the test has.
+        backend.startHunt();
+        QVERIFY(add("new"));
+        const QStringList testing = onNames();
+        for (const QVariant &v : backend.mods())
+            if (!v.toMap().value("enabled").toBool())
+                backend.enableMods({v.toMap().value("id").toString()});
+        QCOMPARE(onNames(), testing);
+        backend.huntAnswer(false);
+        QVERIFY(onNames().contains("new"));
+        backend.finishHunt(false);
+        QCOMPARE(onNames(), rest + QStringList{"new"});
+
+        // Looking in another pack doesn't forget the first search.
+        backend.startHunt();
+        QVERIFY(backend.createProfile("Second", false));
+        QVERIFY(add("e") && add("f"));
+        backend.startHunt();
+        QVERIFY(backend.statusError());
+        QCOMPARE(onNames(), QStringList({"e", "f"}));
+        backend.finishHunt(false);
+        backend.selectProfile("Default");
+        QCOMPARE(onNames(), rest + QStringList{"new"});
+
+        // Nor does another name for the pack.
+        backend.selectProfile("Second");
+        backend.startHunt();
+        QCOMPARE(onNames().size(), 1);
+        QVERIFY2(backend.renameProfile("Second", "Third"), qPrintable(backend.statusMessage()));
+        QVERIFY(backend.hunt().value("running").toBool());
+        backend.finishHunt(false);
+        QCOMPARE(onNames(), QStringList({"e", "f"}));
+    }
+
+    void aDamagedListOfPacksIsNeverReplacedByAnEmptyOne() {
+        QTemporaryDir dir;
+        const GameEntry game = customGame(dir.filePath("game"), "Generic");
+        QVERIFY(write(game.installPath + "/hero.txt", "original"));
+        const Deployer deployer(dir.filePath("data"));
+        const QString file = dir.filePath("data/state/" + game.id + ".json");
+        const auto mods = [&](const Deployer &d) {
+            QStringList out;
+            const GameModState state = d.loadState(game.id);
+            for (const ModEntry &m : state.findProfile("Default")->mods)
+                out << m.name;
+            return out;
+        };
+        for (const char *name : {"one", "two"}) {
+            QVERIFY(write(dir.filePath(QString("mods/%1/%1.txt").arg(name)), name));
+            QVERIFY(deployer.installFromPath(game, "Default", dir.filePath(QString("mods/%1").arg(name)), ModEntry{}));
+        }
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+
+        // A PC that lost power can leave an empty file, a full disk half of one.
+        for (const QByteArray &damaged : {QByteArray(), read(file).left(100)}) {
+            QVERIFY(write(file, damaged));
+            QCOMPARE(mods(deployer), QStringList({"one", "two"}));
+            QString error;
+            QVERIFY2(deployer.createProfile(game.id, "Extra" + QString::number(damaged.size()), {}, &error), qPrintable(error));
+            QCOMPARE(mods(deployer), QStringList({"one", "two"}));
+            QVERIFY(QJsonDocument::fromJson(read(file)).isObject());
+        }
+        QVERIFY(deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(read(game.installPath + "/one.txt"), QByteArray("one"));
+
+        // With nothing left to read, nothing is changed: not the file, not the game.
+        for (const QFileInfo &f : QDir(dir.filePath("data/state")).entryInfoList(QDir::Files))
+            QVERIFY(write(f.filePath(), "{ \"half"));
+        QString error;
+        QVERIFY(!deployer.createProfile(game.id, "More", {}, &error));
+        QVERIFY2(error.contains(file), qPrintable(error));
+        QVERIFY(!deployer.deployProfile(game, "Default").ok);
+        QCOMPARE(read(file), QByteArray("{ \"half"));
+        QCOMPARE(read(game.installPath + "/one.txt"), QByteArray("one"));
+        QVERIFY(deployer.undeploy(game).ok); // The original game doesn't need that list
+        QVERIFY(!QFileInfo::exists(game.installPath + "/one.txt"));
+        QCOMPARE(read(game.installPath + "/hero.txt"), QByteArray("original"));
+        QCOMPARE(read(file), QByteArray("{ \"half"));
+        QVERIFY(QFile::remove(file)); // Starting over is the player's choice
+        QVERIFY(mods(deployer).isEmpty());
+        QVERIFY(deployer.createProfile(game.id, "More", {}, &error));
+    }
+
+    void aDamagedGameListIsNotReplaced() {
+        QTemporaryDir dir;
+        DiscoveryPaths paths;
+        paths.customGamesJson = dir.filePath("custom.json");
+        QVERIFY(QDir().mkpath(dir.filePath("Alpha")) && QDir().mkpath(dir.filePath("Beta")));
+        Backend backend(paths, dir.filePath("data"), true);
+        QVERIFY(backend.addCustomGame("Alpha", dir.filePath("Alpha"), "Generic", "", "", ""));
+        const QByteArray half = read(paths.customGamesJson).chopped(10);
+        QVERIFY(write(paths.customGamesJson, half));
+        QVERIFY(!backend.addCustomGame("Beta", dir.filePath("Beta"), "Generic", "", "", ""));
+        QVERIFY2(backend.statusMessage().contains(paths.customGamesJson), qPrintable(backend.statusMessage()));
+        QCOMPARE(read(paths.customGamesJson), half);
     }
 
     void oldSaveCopiesGoButEachPacksNewestStays() {

@@ -206,7 +206,7 @@ QList<SaveFolder> SaveGames::locate(const GameEntry &game, const QString &steamR
 }
 
 SaveGames::Result SaveGames::backUp(const GameEntry &game, const QString &steamRoot, const QString &reason, const QString &pack,
-                                    SaveBackup *made, QString *error) const {
+                                    SaveBackup *made, QString *error, const QString &spare) const {
     const auto fail = [&](const QString &why) {
         if (error)
             *error = why;
@@ -297,7 +297,7 @@ SaveGames::Result SaveGames::backUp(const GameEntry &game, const QString &steamR
         return fail(tr("Couldn't finish the copy in %1.").arg(gameDir));
     if (made)
         *made = {id, when, pack, reason, total, bytes};
-    prune(game.id);
+    prune(game.id, spare);
     return Result::Made;
 }
 
@@ -317,14 +317,16 @@ QList<SaveBackup> SaveGames::list(const QString &gameId) const {
     return out;
 }
 
-void SaveGames::prune(const QString &gameId) const {
-    const QList<SaveBackup> all = list(gameId);
+void SaveGames::prune(const QString &gameId, const QString &spare) const {
     QSet<QString> packsKept;
-    for (int i = 0; i < all.size(); ++i) {
-        const bool newestOfPack = !packsKept.contains(all[i].pack);
-        packsKept.insert(all[i].pack);
-        if (i >= kKeep && !newestOfPack)
-            QDir(folder(gameId) + "/" + all[i].id).removeRecursively(); // Files the newer copies link to stay
+    int byHand = 0, automatic = 0;
+    for (const SaveBackup &copy : list(gameId)) {
+        const bool newestOfPack = !packsKept.contains(copy.pack);
+        packsKept.insert(copy.pack);
+        // Playing often must not push out a copy the player made on purpose.
+        const int newer = copy.reason == "hand" ? byHand++ : automatic++;
+        if (newer >= kKeep && !newestOfPack && copy.id != spare)
+            QDir(folder(gameId) + "/" + copy.id).removeRecursively(); // Files the newer copies link to stay
     }
 }
 
@@ -356,9 +358,20 @@ bool SaveGames::restore(const GameEntry &game, const QString &steamRoot, const Q
 
     // What is there now is kept too, in case this was the wrong copy.
     QString why;
-    if (backUp(game, steamRoot, "restore", pack, nullptr, &why) == Result::Failed)
+    if (backUp(game, steamRoot, "restore", pack, nullptr, &why, id) == Result::Failed)
         return fail(why);
 
+    // Every file is brought next to its place first, so a full disk or a copy that can't be read
+    // leaves the saves as they were.
+    struct Incoming {
+        QString temp, to, rel;
+    };
+    QList<Incoming> incoming;
+    QStringList madeSince; // Files that copy doesn't have
+    auto dropIncoming = qScopeGuard([&] {
+        for (const Incoming &f : std::as_const(incoming))
+            QFile::remove(f.temp);
+    });
     for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
         const SaveFolder target = now.value(it.key());
         const QString root = QFileInfo(target.path).canonicalFilePath();
@@ -367,11 +380,9 @@ bool SaveGames::restore(const GameEntry &game, const QString &steamRoot, const Q
             keep.insert(f.rel);
         QList<SavedFile> current;
         scan(target, &current);
-        for (const SavedFile &f : current) {
-            if (!keep.contains(f.rel)) {
-                QFile::remove(target.path + "/" + f.rel);
-                Deployer::removeEmptyParents(target.path + "/" + f.rel, target.path);
-            }
+        for (const SavedFile &f : std::as_const(current)) {
+            if (!keep.contains(f.rel))
+                madeSince << target.path + "/" + f.rel;
         }
         for (const SavedFile &f : it.value()) {
             const QString to = target.path + "/" + f.rel;
@@ -380,12 +391,22 @@ bool SaveGames::restore(const GameEntry &game, const QString &steamRoot, const Q
             const QString realParent = QFileInfo(parent).canonicalFilePath();
             if (QFileInfo(to).isSymLink() || !(realParent == root || realParent.startsWith(root + "/")))
                 continue; // Never through a link out of the folder
-            const QString temp = to + ".modbox-part";
-            if (!copyKeepingTime(from + "/" + dirs.value(it.key()) + "/" + f.rel, temp, f.mtime))
-                return fail(tr("Couldn't put back %1. Is the disk full? The saves from before are kept as the newest copy.").arg(f.rel));
-            QFile::remove(to);
-            if (!QFile::rename(temp, to))
-                return fail(tr("Couldn't put back %1.").arg(f.rel));
+            incoming.append({to + ".modbox-part", to, f.rel});
+            if (!copyKeepingTime(from + "/" + dirs.value(it.key()) + "/" + f.rel, incoming.last().temp, f.mtime))
+                return fail(tr("Couldn't read or copy %1. Is the disk full? Your saves are as they were.").arg(f.rel));
+        }
+    }
+    dropIncoming.dismiss();
+    for (const Incoming &f : std::as_const(incoming)) {
+        // In one step, so there is never a moment without that save.
+        if (::rename(QFile::encodeName(f.temp).constData(), QFile::encodeName(f.to).constData()) != 0)
+            return fail(tr("Couldn't put back %1.").arg(f.rel));
+    }
+    for (const QString &file : std::as_const(madeSince)) {
+        QFile::remove(file);
+        for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+            if (const QString top = now.value(it.key()).path; file.startsWith(top + "/"))
+                Deployer::removeEmptyParents(file, top);
         }
     }
     return true;

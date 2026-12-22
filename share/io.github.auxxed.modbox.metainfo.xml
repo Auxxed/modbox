@@ -40,6 +40,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.1" date="2026-12-21">
+      <description>
+        <p>Fixes for five serious problems. Putting back your oldest save copy no longer deletes it. Modbox leaves a game's files alone while the game runs, and puts your changes in when you quit it. The window no longer freezes while big mods are added or long mod lists are read. A search for a broken mod can't end with your other mods left off. And a damaged list of mod packs is no longer replaced by an empty one. Also three security fixes for links, folder names and Lutris games.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-17">
       <description>
         <p>Copies your saves before each play, and puts a copy back with a click. When a game closes right after it starts, Modbox names the mod its logs point at, and Find the broken mod narrows it down in a few short tests. Mod settings with fixed choices or a range get a list or a slider. Adds Elden Ring and the other FromSoftware games through me3, Hades II through Hell2Modding, one click for the script extender of Bethesda games, updates for Stardew Valley mods from SMAPI's own server, and fixes for Palworld.</p>

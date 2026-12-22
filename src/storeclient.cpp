@@ -17,7 +17,9 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
+#include <QThread>
 #include <algorithm>
+#include <cctype>
 #include <memory>
 
 namespace {
@@ -31,6 +33,43 @@ bool isModManagerPackage(const StorePackage &pkg) {
     return managers.contains(pkg.fullName.toLower());
 }
 
+// Every object in a list, one at a time: the biggest game's mods as one document took 1.5 GB of
+// memory. False when the text isn't a whole list of objects.
+bool eachObject(const QByteArray &json, const std::function<void(const QJsonObject &)> &take) {
+    qsizetype i = 0;
+    while (i < json.size() && std::isspace(uchar(json[i])))
+        ++i;
+    if (i == json.size() || json[i] != '[')
+        return false;
+    qsizetype start = -1;
+    int depth = 0;
+    bool inText = false;
+    for (++i; i < json.size(); ++i) {
+        const char c = json[i];
+        if (inText) {
+            if (c == '\\')
+                ++i;
+            else if (c == '"')
+                inText = false;
+        } else if (c == '"') {
+            inText = true;
+        } else if (c == '{' || c == '[') {
+            if (depth++ == 0)
+                start = i;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0)
+                return c == ']';
+            if (--depth == 0) {
+                const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromRawData(json.constData() + start, i - start + 1));
+                if (!doc.isObject())
+                    return false;
+                take(doc.object());
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 StoreClient::StoreClient(const QString &cacheRoot, QObject *parent)
@@ -40,6 +79,13 @@ StoreClient::StoreClient(const QString &cacheRoot, QObject *parent)
                       : cacheRoot) {
     if (m_cacheRoot.isEmpty())
         m_cacheRoot = QDir::homePath() + "/.cache/modbox";
+}
+
+StoreClient::~StoreClient() {
+    for (QThread *reader : std::as_const(m_readers)) {
+        reader->wait();
+        delete reader;
+    }
 }
 
 QString StoreClient::stripVersionFromDepString(const QString &depString) {
@@ -80,17 +126,10 @@ QList<ThunderstoreCommunity> StoreClient::parseThunderstoreCommunities(const QBy
 
 QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &jsonBytes) {
     QList<StorePackage> out;
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
-    if (!doc.isArray())
-        return out;
-
-    const QJsonArray arr = doc.array();
-    out.reserve(arr.size());
-    for (const QJsonValue &val : arr) {
-        const QJsonObject obj = val.toObject();
+    const bool whole = eachObject(jsonBytes, [&](const QJsonObject &obj) {
         const QJsonArray versions = obj.value("versions").toArray();
         if (versions.isEmpty())
-            continue;
+            return;
         const QJsonObject latest = versions.first().toObject();
 
         StorePackage pkg;
@@ -121,8 +160,8 @@ QList<StorePackage> StoreClient::parseThunderstoreCatalog(const QByteArray &json
 
         if (!pkg.fullName.isEmpty() && !pkg.downloadUrl.isEmpty())
             out.append(pkg);
-    }
-    return out;
+    });
+    return whole ? out : QList<StorePackage>(); // Half a download is no catalog
 }
 
 // The catalog in Thunderstore's own layout, but only what Modbox reads: the full answer lists every
@@ -569,7 +608,15 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
         if (fi.exists() && fi.lastModified().secsTo(QDateTime::currentDateTime()) < 900) {
             QFile cached(cachePath);
             if (cached.open(QIODevice::ReadOnly)) {
-                emit catalogReady(QStringLiteral("thunderstore"), slug, parseThunderstoreCatalog(cached.readAll()));
+                if (fi.size() < 2 * 1024 * 1024) { // At once, without a flash of "Loading"
+                    emit catalogReady(QStringLiteral("thunderstore"), slug, parseThunderstoreCatalog(cached.readAll()));
+                    return;
+                }
+                cached.close();
+                readCatalog(slug, [cachePath] {
+                    QFile file(cachePath);
+                    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+                }, {});
                 return;
             }
         }
@@ -601,24 +648,36 @@ void StoreClient::fetchThunderstoreCatalog(const QString &communitySlug, bool fo
             return;
         }
 
-        const QList<StorePackage> parsed = parseThunderstoreCatalog(payload);
-        if (parsed.isEmpty()) {
-            emit catalogUnavailable(
-                QStringLiteral("thunderstore"),
-                slug,
-                QStringLiteral("No mods are currently listed in the '%1' Thunderstore community.").arg(slug));
-            return;
-        }
+        readCatalog(slug, [payload] { return payload; }, cachePath);
+    });
+}
 
-        QDir().mkpath(QFileInfo(cachePath).absolutePath());
-        QSaveFile out(cachePath);
+void StoreClient::readCatalog(const QString &slug, const std::function<QByteArray()> &json, const QString &saveTo) {
+    auto packages = std::make_shared<QList<StorePackage>>();
+    QThread *reader = QThread::create([packages, json, saveTo] {
+        *packages = parseThunderstoreCatalog(json());
+        if (saveTo.isEmpty() || packages->isEmpty())
+            return;
+        QDir().mkpath(QFileInfo(saveTo).absolutePath());
+        QSaveFile out(saveTo);
         out.setDirectWriteFallback(false);
         if (out.open(QIODevice::WriteOnly)) {
-            out.write(thunderstoreJson(parsed));
+            out.write(thunderstoreJson(*packages));
             out.commit();
         }
-        emit catalogReady(QStringLiteral("thunderstore"), slug, parsed);
     });
+    m_readers.insert(reader);
+    auto locker = std::make_shared<QEventLoopLocker>();
+    connect(reader, &QThread::finished, this, [this, reader, packages, slug, locker] {
+        m_readers.remove(reader);
+        reader->deleteLater();
+        if (packages->isEmpty())
+            emit catalogUnavailable(QStringLiteral("thunderstore"), slug,
+                                    QStringLiteral("No mods are currently listed in the '%1' Thunderstore community.").arg(slug));
+        else
+            emit catalogReady(QStringLiteral("thunderstore"), slug, *packages);
+    });
+    reader->start(QThread::LowPriority);
 }
 
 void StoreClient::fetchNexusCatalog(const QString &nexusDomain, const QString &query, const QString &sortBy) {

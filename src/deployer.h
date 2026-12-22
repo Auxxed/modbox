@@ -68,6 +68,9 @@ public:
     // The me3 program in the pack's enabled mods, or "".
     static QString me3Program(const ProfileEntry &pack);
     QString stateFilePath(const QString &gameId) const;
+    QString stateCopyPath(const QString &gameId) const; // The same once more, for when that one is damaged
+    // False when a game's packs are on the disk but can't be read, so nothing may be saved over them.
+    bool canReadState(const QString &gameId, QString *error = nullptr) const;
 
     // Load/save per-game profile & mod state (always guarantees Vanilla + Default exist).
     GameModState loadState(const QString &gameId) const;
@@ -113,6 +116,9 @@ public:
     // Non-destructive symlink deployment & clean vanilla rollback.
     DeployResult deployProfile(const GameEntry &game, const QString &profileName, bool autoPatchProton = false) const;
     DeployResult undeploy(const GameEntry &game, bool unpatchProton = false) const;
+    // A running game has its files open, and Proton writes its own settings over Modbox's when it
+    // quits, so neither of the two above touches one.
+    static bool isRunning(const GameEntry &game, QString *message);
 
     // The folder a game's mods are in right now, or "" when none are or the record is from before it
     // kept the path. Mods can make a folder look like another game's root, so this one goes first.

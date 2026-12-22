@@ -4,6 +4,8 @@ Buttons and tabs are in **bold**. **Advanced** means **Share & Settings > Advanc
 
 - [My mods don't load](#my-mods-dont-load)
 - [The game crashes with mods](#the-game-crashes-with-mods)
+- [Changing mods while the game runs](#changing-mods-while-the-game-runs)
+- [Modbox says a list is damaged](#modbox-says-a-list-is-damaged)
 - [Saves](#saves)
 - [Modbox can't find the Proton prefix](#modbox-cant-find-the-proton-prefix)
 - [Skyrim, Fallout, Starfield and Webfishing](#skyrim-fallout-starfield-and-webfishing)
@@ -51,15 +53,25 @@ If no mod is named, or that wasn't it, click **Find the broken mod**:
 3. Say **Still broken** or **Works now**. Modbox keeps the half that the crash is in and splits it again.
 4. When one mod is left, the card says **Found it**. **Turn it off** turns that mod off, and mods that only work with it, and turns everything else back on as it was. **Put everything back** ends the search without changing anything.
 
-While the search runs it decides which mods are on, so mods can't be turned on, off or moved until it ends. Closing Modbox halfway is fine: the search goes on where it was.
+While the search runs it decides which mods are on, so mods can't be turned on, off or moved until it ends. Closing Modbox halfway is fine: the search goes on where it was. A mod you add meanwhile stays on. If you remove the mod it found, the search ends and the other mods go back on.
 
 If two mods only crash together, the search ends at one of them. Turn that one off, and if the crash stays, search again.
 
+## Changing mods while the game runs
+
+You can turn mods on and off, add them and remove them while a game runs, but Modbox doesn't touch the game's files until you quit it. Leave Modbox open and the changes go in by themselves, a few seconds after the game closed. If you closed Modbox, they go in the next time you click **Play with Mods**.
+
+If Modbox says that a game is running when it isn't, a part of it is still there. Steam then shows **Stop** instead of **Play**: click it. Outside Steam, close what is left of it in your system monitor.
+
+## Modbox says a list is damaged
+
+A power cut or a full disk can leave a file half written. Modbox keeps a second copy of each game's packs and uses that by itself. Only when both are damaged, or the list of games you added by hand is, Modbox says so and changes nothing. The message names the file. Put it back from a backup if you have one, or delete it to start over. Click **Restore clean game** first if the game still has mods in it.
+
 ## Saves
 
-Each time you click **Play with Mods** or **Play Original**, or start a game with `modbox launch`, Modbox first copies the game's saves, if they changed since the last copy. Files that didn't change aren't copied twice. It keeps the last 25 copies, and the newest one for each mod pack.
+Each time you click **Play with Mods** or **Play Original**, or start a game with `modbox launch`, Modbox first copies the game's saves, if they changed since the last copy. Files that didn't change aren't copied twice. It keeps the last 25 copies, and the newest one for each mod pack. Of the copies you make yourself in the **Saves** window, it keeps the last 25 as well.
 
-**Saves** at the bottom of **My Mods** lists the copies. **Put back** first makes a copy of the saves there are now, then puts the old ones back. Close the game first: Modbox refuses while it runs.
+**Saves** at the bottom of **My Mods** lists the copies. **Put back** first makes a copy of the saves there are now, then puts the old ones back. If that copy can't be read or the disk is full, your saves stay as they are. Close the game first: Modbox refuses while it runs.
 
 Modbox knows where these keep their saves:
 
@@ -234,7 +246,7 @@ Everything is in `~/.local/share/modbox`:
 | `staging` | Your mods. The game folder only has links to these files. |
 | `backups` | Original game files that a mod replaced |
 | `deployments` | What Modbox put in each game folder, so that it can take it out again |
-| `state` | Your mod packs, one file for each game |
+| `state` | Your mod packs, one file for each game, and a `.copy` of it that Modbox reads when the first one is damaged |
 | `downloads`, `cache` | Downloaded files and mod lists. Safe to delete while Modbox is closed. |
 | `packs` | Pack files you saved to share |
 | `launchers` | Small start scripts, one for each game |

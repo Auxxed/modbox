@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFileSystemWatcher>
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QSet>
@@ -226,7 +227,7 @@ public:
     QString gameFilter() const { return m_gameFilter; }
     void setGameFilter(const QString &filter);
 
-    bool busy() const { return m_busy; }
+    bool busy() const { return m_busy || m_working; }
     QString statusMessage() const { return m_statusMessage; }
     bool statusError() const { return m_statusError; }
 
@@ -367,6 +368,22 @@ private:
     void reloadConfigs();
     void setStatus(const QString &message, bool isError = false);
     void setBusy(bool busy);
+    // Runs a long job on a thread of its own and waits for it. Meanwhile the window draws and shows
+    // that it is busy, but takes no clicks, and what arrives from the internet waits in m_later.
+    void work(const QString &label, const std::function<void()> &job);
+    // A slot that never runs in the middle of work().
+    template <typename F>
+    auto whenFree(F slot) {
+        return [this, slot](const auto &...args) {
+            if (m_working)
+                m_later.append([slot, args...] { slot(args...); });
+            else
+                slot(args...);
+        };
+    }
+    void catchUp();
+    bool m_working = false;
+    QList<std::function<void()>> m_later;
     void loadSettings();
     void saveSettings() const;
     void processDownloadQueue();
@@ -378,7 +395,9 @@ private:
     GameWatch m_watch;
     QVariantMap m_gameExit;
     QString huntPath(const QString &gameId) const;
-    void loadHunt(const QString &gameId);
+    // True when it changed the pack: every mod under suspicion was removed, so the rest is back on.
+    bool loadHunt(const QString &gameId);
+    bool refusedForHunt();
     void saveHunt();
     // Turns on what the hunt tries now, and only that, and puts it into the game.
     bool applyHunt(const QStringList &on, QString *error);
@@ -457,7 +476,12 @@ private:
     QString installedFolder(const QString &gameId, const QString &profile, const QString &modId) const;
     void noticeOutsideChanges();
     // Like the Deployer's, and what it has to tell the user goes into the next status.
+    // While the game runs it waits until the game is closed.
     DeployResult deploy(const GameEntry &game, const QString &profile, bool autoPatchProton = false);
+    void deployWaiting();
+    QHash<QString, qint64> m_waitingGames; // Game id -> when it was last seen running
+    QTimer m_waitingTimer;
+    bool refusedForRunning(const GameEntry &game);
     DeployResult undeploy(const GameEntry &game, bool unpatchProton = false);
     QString m_notice;
     bool refusedForAntiCheat(const GameEntry &game);

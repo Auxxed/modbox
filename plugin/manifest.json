@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "auxxed.modbox",
   "name": "Modbox",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "author": "Auxxed",
   "license": "MIT",
   "description": "See which games have mods on, and switch a game between its mod packs or back to the original, from the Omarchy bar. Needs the Modbox app.",

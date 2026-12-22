@@ -1014,12 +1014,20 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
                 err << "Proton prefix user.reg not found for " << game.title << "\n";
                 return 1;
             }
+            if (Deployer::isRunning(game, &error)) {
+                err << error << "\n";
+                return 1;
+            }
             if (!ProtonBridge::patchUserReg(report.userRegPath, game.id, report.effectiveOverrides, &error)) {
                 err << error << "\n";
                 return 1;
             }
             report = ProtonBridge::inspect(game, prof ? *prof : ProfileEntry{}, deployer.dataRoot());
         } else if (arguments.contains("--unpatch")) {
+            if (Deployer::isRunning(game, &error)) {
+                err << error << "\n";
+                return 1;
+            }
             if (report.prefixExists && !ProtonBridge::unpatchUserReg(report.userRegPath, game.id, &error, report.effectiveOverrides)) {
                 err << error << "\n";
                 return 1;
@@ -1176,6 +1184,10 @@ int Cli::run(const QStringList &arguments, const DiscoveryPaths &paths, const QS
         }
         GameEntry game;
         if (!findGame(games, pos[1], &game, err)) {
+            return 1;
+        }
+        if (GameWatch::anyRunning(game)) {
+            err << game.title << " is already running.\n";
             return 1;
         }
         const QString prof = packNamed(deployer.loadState(game.id), optionValue(arguments, "--profile", game.activeProfile));

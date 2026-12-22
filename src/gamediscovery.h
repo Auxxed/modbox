@@ -42,6 +42,8 @@ public:
     // is not a single token. The command is run with sh -c, so anything else would be more commands.
     static QString lutrisLaunchCommand(const QString &flatpakId, const QString &slug);
     static QList<GameEntry> loadCustomGames(const QString &customGamesJson);
+    // False when the file is there and damaged, so saving would lose the games in it.
+    static bool canReadCustomGames(const QString &customGamesJson, QString *error);
     static bool saveCustomGames(const QString &customGamesJson, const QList<GameEntry> &games);
 
     // Inspect a game directory to infer engine/loader type and storefront slugs.
